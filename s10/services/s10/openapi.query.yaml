@@ -1,0 +1,1315 @@
+openapi: 3.1.0
+info:
+  title: s10-query API
+  version: "2.1.0"
+  description: |
+    The s10 **read path**. Every route reads Postgres `raw_envelopes` (plus the
+    issue-state, alert-state and ingest-integrity tables) and returns JSON.
+    The console and the MCP server are both clients of this API.
+
+    ## Authentication
+
+    There are three kinds of bearer key. Each route below says which one it takes.
+
+    | Key | Resolves to | Used by |
+    |---|---|---|
+    | **Role key** (`roleAuth`) | a principal: `operator` (all tenants), `tenant_admin` or `viewer` (one tenant) | almost every route |
+    | **Tenant query key** (`queryKeyAuth`) | one tenant | `/v1/timeseries`, `GET /v1/bugs` |
+    | **Admin key** (`adminAuth`) | cross-tenant operator | `/v1/admin/rejections`, `/v1/admin/scrub-events`, `/v1/admin/logs` |
+
+    Tenant scoping is enforced on the server. For tenant-scoped principals the
+    server substitutes the key's own tenant; naming any other tenant returns
+    `403 tenant_scope`. Operators must name a tenant on routes that analyse a
+    single tenant (funnel, retention, breakdown and so on), and get
+    `400 tenant_required` if they don't.
+
+    **Viewers** see their own envelopes in full and coworkers' envelopes
+    anonymized (`anonymized: true`). They cannot filter on attributes, and
+    prompt/completion text is withheld from them (`text_redacted: true`).
+
+    ## Previewing a lower role
+
+    A caller may downgrade, never escalate, for one request with
+    `X-S10-Act-As: tenant_admin|viewer`. An operator acting as a scoped role
+    must also send `X-S10-Act-As-Tenant`.
+
+    ## Result envelope
+
+    Analytics routes return a common wrapper:
+    `{ shape, meta: { tenant, from_ms, to_ms, truncated, notes[] }, data }`.
+    `shape` tells a renderer how to draw `data` (`timeseries`, `categorical`,
+    `funnel`, `matrix`, `stickiness`, `metrics`, `dimensions`, `issues`,
+    `alerts`, `trace_tree`, `correlation`, `llm_cost`).
+
+    ## Time
+
+    All times are epoch **milliseconds**. Windows are half-open `[from_ms, to_ms)`.
+    When omitted, most routes default to the last 24 hours. Row limits are
+    clamped to 1000.
+  license:
+    name: Source-available — see repository
+servers:
+  - url: http://localhost:8080
+    description: local s10-query (listens on $PORT, default 8080 — same default as ingest, so set PORT when running both)
+  - url: https://query.s10.example.com
+    description: production (replace with your deployment; normally internal-only)
+
+security:
+  - roleAuth: []
+
+tags:
+  - name: health
+    description: Liveness (no auth)
+  - name: product
+    description: Product analytics — funnels, retention, stickiness, breakdowns
+  - name: errors
+    description: Issues (grouped errors), raw bug reports, triage state
+  - name: telemetry
+    description: Time series, span metrics, traces, correlation, signal logs
+  - name: llm
+    description: LLM cost, generations, AI operation reliability
+  - name: ops
+    description: Alerts, infrastructure logs, ingest integrity
+  - name: explore
+    description: Envelope search and aggregation (role-scoped)
+  - name: releases
+    description: Sentry-compatible release endpoints (stubs)
+
+x-tagGroups:
+  - name: Analytics
+    tags: [product, telemetry, llm]
+  - name: Operations
+    tags: [errors, ops, explore, releases, health]
+
+paths:
+  /health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: Liveness + database reachability
+      security: []
+      responses:
+        "200":
+          description: always 200; `db` reports whether Postgres answered a ping
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, db]
+                properties:
+                  status: { type: string, const: ok }
+                  db: { type: string, enum: [ok, unreachable] }
+
+  # ── Product analytics ──────────────────────────────────────────────────────
+
+  /v1/funnel:
+    get:
+      tags: [product]
+      operationId: getFunnel
+      summary: Ordered multi-step conversion funnel
+      description: |
+        Counts distinct identities that perform each step in order, each step
+        within `window_hours` of entering the funnel. Uses the first occurrence
+        of each step. Events with an empty `distinct_id` are excluded.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: steps, required: true, schema: { type: string }, example: "page_view,signup,checkout_complete", description: Comma-separated ordered event names (2+). }
+        - { in: query, name: window_hours, schema: { type: integer, default: 24, minimum: 1, maximum: 720 } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: per-step counts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: funnel }
+                      data:
+                        type: object
+                        properties:
+                          window_hours: { type: integer }
+                          steps:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                name: { type: string }
+                                count: { type: integer }
+                                pct_of_prev: { type: number, description: "0–100" }
+                                pct_of_start: { type: number, description: "0–100" }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/retention:
+    get:
+      tags: [product]
+      operationId: getRetention
+      summary: Cohort retention matrix
+      description: |
+        Groups identities into cohorts by the period in which they first did
+        `cohort_event`, then counts how many return (`return_event`, or any
+        event) in each later period. Lookback is capped at 90 days.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: cohort_event, required: true, schema: { type: string }, example: signup }
+        - { in: query, name: return_event, schema: { type: string, default: any } }
+        - { in: query, name: granularity, schema: { type: string, enum: [day, week], default: week } }
+        - { in: query, name: periods, schema: { type: integer, default: 8, minimum: 1, maximum: 52 } }
+        - $ref: '#/components/parameters/FromMs'
+      responses:
+        "200":
+          description: cohort × period matrix
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: matrix }
+                      data:
+                        type: object
+                        properties:
+                          granularity: { type: string, enum: [day, week] }
+                          period_labels: { type: array, items: { type: string } }
+                          cohorts:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                cohort: { type: string, description: Cohort period label }
+                                sizes: { type: array, items: { type: integer }, description: "Index 0 = cohort size, then returners per period" }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/stickiness:
+    get:
+      tags: [product]
+      operationId: getStickiness
+      summary: How many periods each user was active in
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: event, schema: { type: string, default: any }, description: Event that counts as activity. }
+        - { in: query, name: granularity, schema: { type: string, enum: [day, week], default: day } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: active-period histogram and per-period actives
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: stickiness }
+                      data:
+                        type: object
+                        properties:
+                          granularity: { type: string }
+                          total_periods: { type: integer }
+                          users_total: { type: integer }
+                          stickiness_ratio: { type: number, description: Mean active periods / total periods }
+                          histogram:
+                            type: array
+                            items: { type: object, properties: { active_periods: { type: integer }, users: { type: integer } } }
+                          period_active:
+                            type: array
+                            items: { type: object, properties: { t: { type: integer, format: int64 }, active: { type: integer } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/breakdown:
+    get:
+      tags: [product]
+      operationId: getBreakdown
+      summary: Top values of one dimension
+      description: |
+        Groups envelopes of one `kind` by a dimension and returns the top
+        values. `dim` is allowlisted; an unknown dimension returns 400.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: kind, schema: { type: string, enum: [event, bug, page, metric], default: event } }
+        - { in: query, name: dim, schema: { type: string, default: name }, description: "`name`, `source`, `kind`, `received_via`, or `attributes.<key>` / `context.<key>` from `/v1/dimensions`.", example: context.pathname }
+        - { in: query, name: measure, schema: { type: string, enum: [events, uniques], default: events }, description: "`uniques` = exact distinct identities per value." }
+        - { in: query, name: limit, schema: { type: integer, default: 25, maximum: 100 } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: rows sorted by count
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: categorical }
+                      data:
+                        type: object
+                        properties:
+                          dimension: { type: string }
+                          rows: { type: array, items: { $ref: '#/components/schemas/KeyCount' } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/dimensions:
+    get:
+      tags: [product]
+      operationId: getDimensions
+      summary: What can be queried for a tenant
+      description: Event names, kinds and categories seen in the window, plus the allowlisted breakdown dimensions. Use it to build pickers.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: dimension catalog
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: dimensions }
+                      data:
+                        type: object
+                        properties:
+                          event_names: { type: array, items: { type: string } }
+                          kinds: { type: array, items: { type: string } }
+                          categories: { type: array, items: { type: string } }
+                          breakdown_dims: { type: array, items: { type: string } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  # ── Telemetry ──────────────────────────────────────────────────────────────
+
+  /v1/timeseries:
+    get:
+      tags: [telemetry]
+      operationId: getTimeseries
+      summary: Envelope counts per time bucket
+      security: [{ queryKeyAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+        - { in: query, name: event, schema: { type: string }, description: Only count envelopes with this name. }
+        - { in: query, name: granularity, schema: { type: string, enum: [minute, hour, day], default: hour } }
+      responses:
+        "200":
+          description: bucketed counts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: timeseries }
+                      data:
+                        type: object
+                        properties:
+                          interval: { type: string, enum: [minute, hour, day] }
+                          points:
+                            type: array
+                            items: { type: object, properties: { t: { type: integer, format: int64, description: Bucket start }, count: { type: integer } } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/metrics/aggregate:
+    get:
+      tags: [telemetry]
+      operationId: aggregateMetric
+      summary: Count / error count / avg / sum of a span duration or measurement
+      description: |
+        Aggregates one numeric value from envelopes named `name`, grouped by an
+        attribute or a time bucket. Use it for latency (`span_duration_ms`) or
+        any `measurements.<key>` (e.g. web vitals).
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: name, required: true, schema: { type: string }, example: http.server.request }
+        - { in: query, name: kind, schema: { type: string, default: span } }
+        - { in: query, name: value, schema: { type: string, default: span_duration_ms }, description: "`span_duration_ms` or `measurements.<key>`" }
+        - { in: query, name: group_by, schema: { type: string, default: "bucket:hour" }, description: "`attributes.<key>` or `bucket:minute|hour|day`" }
+        - { in: query, name: limit, schema: { type: integer, default: 50, maximum: 1000 } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: one row per group
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: metrics }
+                      data:
+                        type: object
+                        properties:
+                          rows:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                key: { type: string }
+                                count: { type: integer }
+                                error_count: { type: integer }
+                                avg: { type: [number, "null"] }
+                                sum: { type: [number, "null"] }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/trace/{trace_id}:
+    get:
+      tags: [telemetry]
+      operationId: getTraceTree
+      summary: Every envelope in one trace, ready to draw as a tree
+      parameters:
+        - { in: path, name: trace_id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: trace nodes (link them by `span_id` / `parent_span_id`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shape: { const: trace_tree }
+                  meta:
+                    type: object
+                    properties:
+                      role: { $ref: '#/components/schemas/Role' }
+                      trace_id: { type: string }
+                      count: { type: integer }
+                      truncated: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      nodes:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            signal_id: { type: string }
+                            tenant_id: { type: string }
+                            kind: { $ref: '#/components/schemas/SignalKind' }
+                            name: { type: [string, "null"] }
+                            span_id: { type: [string, "null"] }
+                            parent_span_id: { type: [string, "null"] }
+                            start_time: { type: [integer, "null"], format: int64 }
+                            end_time: { type: [integer, "null"], format: int64 }
+                            status: { type: [string, "null"] }
+                            span_kind: { type: [string, "null"] }
+                            ingested_at_ms: { type: integer, format: int64 }
+                            attributes: { type: object }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/correlate:
+    get:
+      tags: [telemetry]
+      operationId: correlate
+      summary: Everything that happened around one trace or one user
+      description: |
+        Give exactly one anchor. With `trace_id`, returns every envelope in
+        that trace. With `distinct_id`, returns that identity's envelopes in
+        `window_ms` (default 24h). Results are grouped by kind so a client can
+        show page views, logs, spans and errors side by side.
+      parameters:
+        - { in: query, name: trace_id, schema: { type: string } }
+        - { in: query, name: distinct_id, schema: { type: string } }
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: window_ms, schema: { type: integer, format: int64, default: 86400000 } }
+        - { in: query, name: limit, schema: { type: integer, maximum: 1000 } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: correlated envelopes, pivoted by kind
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shape: { const: correlation }
+                  meta:
+                    type: object
+                    properties:
+                      role: { $ref: '#/components/schemas/Role' }
+                      anchor:
+                        type: object
+                        properties:
+                          type: { type: string, enum: [trace_id, distinct_id] }
+                          value: { type: string }
+                      count: { type: integer }
+                  data:
+                    type: object
+                    properties:
+                      by_kind: { type: object, additionalProperties: { type: array, items: { type: object } } }
+                      summary:
+                        type: object
+                        properties:
+                          kind_breakdown: { type: object, additionalProperties: { type: integer } }
+                          total: { type: integer }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/log-signals:
+    get:
+      tags: [telemetry]
+      operationId: listLogSignals
+      summary: Application log lines sent as `kind=log` envelopes
+      description: Logs your app sent to s10. Not the same as `/v1/logs`, which reads container logs from the cloud provider.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+        - { in: query, name: limit, schema: { type: integer, default: 200, maximum: 1000 } }
+        - $ref: '#/components/parameters/Order'
+      responses:
+        "200":
+          description: log records
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  tenant: { type: [string, "null"] }
+                  count: { type: integer }
+                  logs: { type: array, items: { $ref: '#/components/schemas/LogRecord' } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  # ── Errors ─────────────────────────────────────────────────────────────────
+
+  /v1/issues:
+    get:
+      tags: [errors]
+      operationId: listIssues
+      summary: Errors grouped by fingerprint, with triage state
+      description: |
+        Groups `kind=bug` envelopes (and classified AI failures, fingerprint
+        prefix `ai-`) into issues. A resolved issue that fires again comes back
+        with `regressed: true`.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: limit, schema: { type: integer, default: 100, maximum: 1000 } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: issue groups
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: issues }
+                      data:
+                        type: object
+                        properties:
+                          issues: { type: array, items: { $ref: '#/components/schemas/Issue' } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/issues/state:
+    post:
+      tags: [errors]
+      operationId: setIssueState
+      summary: Resolve, ignore or reopen an issue
+      description: Viewers get 403. Operators must name `tenant_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint, status]
+              properties:
+                tenant_id: { type: string }
+                fingerprint: { type: string }
+                status: { $ref: '#/components/schemas/IssueStatus' }
+      responses:
+        "200":
+          description: state saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  tenant: { type: string }
+                  fingerprint: { type: string }
+                  status: { $ref: '#/components/schemas/IssueStatus' }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/bugs:
+    get:
+      tags: [errors]
+      operationId: listBugs
+      summary: Latest 50 raw bug envelopes for the key's tenant
+      security: [{ queryKeyAuth: [] }]
+      responses:
+        "200":
+          description: raw bug envelopes, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bugs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        signal_id: { type: string }
+                        ingested_at_ms: { type: integer, format: int64 }
+                        envelope: { description: "Parsed envelope, or null if it no longer parses" }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  # ── LLM ────────────────────────────────────────────────────────────────────
+
+  /v1/llm/cost:
+    get:
+      tags: [llm]
+      operationId: getLlmCost
+      summary: Calls, tokens and USD cost by model, provider, operation or day
+      description: Missing `cost_usd` is estimated from `pricing.yaml`. Operators may omit the tenant to see every tenant.
+      parameters:
+        - { in: query, name: tenant_id, schema: { type: string } }
+        - { in: query, name: group_by, schema: { type: string, enum: [model, provider, model_provider, operation, day], default: model } }
+        - { in: query, name: limit, schema: { type: integer, default: 25, maximum: 100 } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: cost rollup
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      shape: { const: llm_cost }
+                      data:
+                        type: object
+                        properties:
+                          dimension: { type: string }
+                          rows:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                key: { type: string }
+                                calls: { type: integer }
+                                input_tokens: { type: integer }
+                                output_tokens: { type: integer }
+                                total_tokens: { type: integer }
+                                cost_usd: { type: number }
+                          totals:
+                            type: object
+                            properties:
+                              calls: { type: integer }
+                              total_tokens: { type: integer }
+                              cost_usd: { type: number }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/llm/operation-metrics:
+    get:
+      tags: [llm]
+      operationId: getLlmOperationMetrics
+      summary: Success rate, retries, latency and cost per AI operation
+      description: |
+        Groups `ai.operation` spans and `ai.generation` attempts by tenant and
+        `ai.operation_id`, then rolls them up by `group_by`. An operation is
+        charged to the model of its last attempt. Window is capped at 30 days.
+        Never returns prompts or completions.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - { in: query, name: group_by, schema: { type: string, enum: [service, operation, release, model], default: service } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: totals plus one entry per group, each with trace samples
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  totals: { type: object, description: "Operation count; success, failure and retry counts; latency means with sample counts; measured, estimated and unknown cost" }
+                  groups: { type: array, items: { type: object } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/llm/generations:
+    get:
+      tags: [llm]
+      operationId: listLlmGenerations
+      summary: Log of individual LLM calls (`ai.generation` spans)
+      description: |
+        Producer contract: `kind=span`, `name=ai.generation`, attributes
+        `ai.provider` / `ai.model` / `ai.operation`, measurements
+        `input_tokens` / `output_tokens` (optionally `cost_usd`),
+        `span.start_time` / `end_time` in epoch ms, `trace_context`, and an
+        optional body `{prompt, completion}`. Bodies are PII-scrubbed at
+        ingest and withheld from viewers.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - { in: query, name: model, schema: { type: string } }
+        - { in: query, name: operation, schema: { type: string } }
+        - { in: query, name: service, schema: { type: string } }
+        - { in: query, name: release, schema: { type: string } }
+        - { in: query, name: issue, schema: { type: string }, description: Failure fingerprint from `/v1/issues`. }
+        - { in: query, name: trace_id, schema: { type: string } }
+        - { in: query, name: limit, schema: { type: integer, default: 50, maximum: 1000 } }
+        - { in: query, name: offset, schema: { type: integer, default: 0 } }
+        - $ref: '#/components/parameters/Order'
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: generation records
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  tenant: { type: [string, "null"] }
+                  count: { type: integer }
+                  generations: { type: array, items: { $ref: '#/components/schemas/Generation' } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/llm/generations/{signal_id}:
+    get:
+      tags: [llm]
+      operationId: getLlmGeneration
+      summary: One LLM call, with its operation timeline
+      parameters:
+        - { in: path, name: signal_id, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/Tenant'
+      responses:
+        "200":
+          description: one generation, plus `operation_trace` when it belongs to a recorded operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  generation: { $ref: '#/components/schemas/Generation' }
+                  operation_trace: { oneOf: [{ $ref: '#/components/schemas/OperationTrace' }, { type: "null" }] }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /v1/llm/operations:
+    get:
+      tags: [llm]
+      operationId: findLlmOperation
+      summary: Find an AI operation by operation ID or provider request ID
+      description: |
+        Give exactly one of `operation_id` or `provider_request_id`. Operators
+        must name `tenant`. A provider request ID lookup also returns
+        `matched_signal_id`; an attempt with no recorded operation spans
+        returns that ID and `operation_trace: null`.
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - { in: query, name: operation_id, schema: { type: string } }
+        - { in: query, name: provider_request_id, schema: { type: string }, example: req_011CX… }
+      responses:
+        "200":
+          description: metadata-only operation trace
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  operation_trace: { oneOf: [{ $ref: '#/components/schemas/OperationTrace' }, { type: "null" }] }
+                  matched_signal_id: { type: string }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409":
+          description: more than one attempt has this provider request ID
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Error' } }
+
+  # ── Operations ─────────────────────────────────────────────────────────────
+
+  /v1/alerts:
+    get:
+      tags: [ops]
+      operationId: listAlerts
+      summary: Current state of every alert rule the caller can see
+      description: Rules are defined as code (`services/s10/alerts/`) and evaluated by s10-sentinel; this returns their latest state.
+      responses:
+        "200":
+          description: alert states
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shape: { const: alerts }
+                  meta:
+                    type: object
+                    properties:
+                      count: { type: integer }
+                      firing: { type: integer }
+                  data:
+                    type: object
+                    properties:
+                      alerts: { type: array, items: { $ref: '#/components/schemas/AlertState' } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/logs:
+    get:
+      tags: [ops]
+      operationId: getLogsAroundSignal
+      summary: Container log lines around the time of one envelope
+      description: |
+        Reads the cloud provider's container logs in a time window around
+        `signal_id` and PII-scrubs each line. Viewers get 403. Returns 422
+        when the log workspace isn't configured.
+      parameters:
+        - { in: query, name: signal_id, required: true, schema: { type: string } }
+        - { in: query, name: window_ms, schema: { type: integer, format: int64 } }
+        - { in: query, name: tenant_id, schema: { type: string } }
+      responses:
+        "200":
+          description: scrubbed log lines
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  correlation: { const: time_window }
+                  window_ms: { type: integer }
+                  tenant: { type: string }
+                  signal_id: { type: string }
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        time: { type: string }
+                        container: { type: string }
+                        log: { type: string }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "422":
+          description: log workspace not configured
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Error' } }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/admin/logs:
+    post:
+      tags: [ops]
+      operationId: runAdminLogQuery
+      summary: Run one of four fixed infrastructure log queries
+      description: |
+        Operator-only. Callers pick a fixed query; they cannot send query text.
+        The only free-text input, `service`, is reduced to `[A-Za-z0-9_-]`.
+        Text columns are PII-scrubbed.
+      security: [{ adminAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query_id]
+              properties:
+                query_id: { type: string, enum: [container_app_stdout, container_app_errors, activity_log_errors, app_traces] }
+                hours: { type: integer, default: 24, minimum: 1, maximum: 168 }
+                service: { type: string, description: Container app name filter (stdout/errors queries only) }
+                limit: { type: integer, default: 200, maximum: 1000 }
+      responses:
+        "200":
+          description: rows keyed by column name
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query_id: { type: string }
+                  workspace_id: { type: string }
+                  row_count: { type: integer }
+                  rows: { type: array, items: { type: object } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/admin/rejections:
+    get:
+      tags: [ops]
+      operationId: listRejections
+      summary: Envelopes ingest refused (e.g. cardinality guard)
+      security: [{ adminAuth: [] }]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, default: 100, maximum: 1000 } }
+      responses:
+        "200":
+          description: recent rejections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  rejections:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tenant_id: { type: string }
+                        kind: { type: string }
+                        name: { type: string }
+                        reason: { type: string }
+                        signal_id: { type: string }
+                        distinct_combos: { type: integer }
+                        attribute_keys: { type: array, items: { type: string } }
+                        rejected_at_ms: { type: integer, format: int64 }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/admin/scrub-events:
+    get:
+      tags: [ops]
+      operationId: listScrubEvents
+      summary: Which PII scrub rules fired, and how often
+      security: [{ adminAuth: [] }]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, default: 100, maximum: 1000 } }
+      responses:
+        "200":
+          description: recent scrub hits (never the scrubbed values)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  scrub_events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tenant_id: { type: string }
+                        kind: { type: string }
+                        signal_id: { type: string }
+                        rule_label: { type: string, example: anthropic_key }
+                        hits: { type: integer }
+                        occurred_at_ms: { type: integer, format: int64 }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  # ── Explore (role-scoped envelope access) ──────────────────────────────────
+
+  /v1/admin/query:
+    post:
+      tags: [explore]
+      operationId: queryEnvelopes
+      summary: Search envelopes
+      description: |
+        Despite the path, every role may call this. Results are scoped to the
+        caller's role (viewers get coworkers' rows anonymized).
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: '#/components/schemas/EnvelopeQuery' } }
+      responses:
+        "200":
+          description: matching envelopes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  count: { type: integer }
+                  rows: { type: array, items: { type: object } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "502": { $ref: '#/components/responses/DbError' }
+
+  /v1/admin/aggregate:
+    post:
+      tags: [explore]
+      operationId: aggregateEnvelopes
+      summary: Count envelopes grouped by tenant, kind, name, hour or day
+      description: Same filters as `/v1/admin/query`; `group_by` is required. For viewers, `group_by=name` counts only their own envelopes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EnvelopeQuery'
+                - type: object
+                  required: [group_by]
+      responses:
+        "200":
+          description: groups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  group_by: { type: string }
+                  groups: { type: array, items: { $ref: '#/components/schemas/KeyCount' } }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/admin/tenants:
+    get:
+      tags: [explore]
+      operationId: listTenants
+      summary: Tenants the caller can see, with 24h envelope counts
+      description: Served from a cached snapshot; `snapshot_age_s` says how old it is.
+      responses:
+        "200":
+          description: tenants
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  count_window_ms: { type: integer, const: 86400000 }
+                  snapshot_age_s: { type: integer }
+                  tenants:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tenant_id: { type: string }
+                        count: { type: integer }
+                        first_seen_ms: { type: integer, format: int64 }
+                        last_seen_ms: { type: integer, format: int64 }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/admin/envelope/{signal_id}:
+    get:
+      tags: [explore]
+      operationId: getEnvelope
+      summary: One envelope by signal ID
+      parameters:
+        - { in: path, name: signal_id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: the envelope (anonymized for viewers when it isn't theirs)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  role: { $ref: '#/components/schemas/Role' }
+                  signal_id: { type: string }
+                  envelope: { type: object }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  # ── Releases (stubs) ───────────────────────────────────────────────────────
+
+  /v2/releases:
+    post:
+      tags: [releases]
+      operationId: createRelease
+      summary: "Stub: create a release"
+      description: Reserved for Sentry-compatible release flows. **Not implemented** — always returns 201 with an empty body and stores nothing.
+      deprecated: true
+      security: []
+      responses:
+        "201": { description: accepted (no-op) }
+
+  /v2/releases/{release_id}/files:
+    post:
+      tags: [releases]
+      operationId: uploadReleaseFile
+      summary: "Stub: upload a source map"
+      description: '**Not implemented** — always returns 201 with an empty body and stores nothing.'
+      deprecated: true
+      security: []
+      parameters:
+        - { in: path, name: release_id, required: true, schema: { type: string } }
+      responses:
+        "201": { description: accepted (no-op) }
+
+components:
+  securitySchemes:
+    roleAuth:
+      type: http
+      scheme: bearer
+      description: Role key → `operator`, `tenant_admin` or `viewer` principal.
+    queryKeyAuth:
+      type: http
+      scheme: bearer
+      description: Legacy per-tenant query key → one tenant.
+    adminAuth:
+      type: http
+      scheme: bearer
+      description: Cross-tenant admin key (operators only).
+
+  parameters:
+    TenantId:
+      in: query
+      name: tenant_id
+      schema: { type: string }
+      description: Operators must set it; scoped principals may omit it or must match their own tenant.
+    Tenant:
+      in: query
+      name: tenant
+      schema: { type: string }
+      description: Same as `tenant_id` (this route spells it `tenant`).
+    FromMs:
+      in: query
+      name: from_ms
+      schema: { type: integer, format: int64 }
+      description: Window start, epoch ms (default 24h ago).
+    ToMs:
+      in: query
+      name: to_ms
+      schema: { type: integer, format: int64 }
+      description: Window end, epoch ms, exclusive (default now).
+    Order:
+      in: query
+      name: order
+      schema: { type: string, enum: [newest, oldest], default: newest }
+
+  responses:
+    BadRequest:
+      description: Invalid parameter, missing required tenant (`tenant_required`), or unknown act-as role
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+    Unauthorized:
+      description: Missing or unknown bearer key
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' }, example: { error: unauthorized } }
+    Forbidden:
+      description: Out-of-scope tenant (`tenant_scope`), act-as escalation, or an action the role can't take
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+    NotFound:
+      description: No such record in the caller's scope
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' }, example: { error: not_found } }
+    DbError:
+      description: Postgres or the upstream log store failed
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: Machine-readable code }
+        detail: { type: string }
+
+    Role:
+      type: string
+      enum: [operator, tenant_admin, viewer]
+
+    SignalKind:
+      type: string
+      enum: [event, page, identify, alias, group, log, metric, span, bug, raw]
+
+    ResultEnvelope:
+      type: object
+      required: [shape, meta, data]
+      properties:
+        shape: { type: string }
+        meta:
+          type: object
+          properties:
+            tenant: { type: [string, "null"] }
+            from_ms: { type: integer, format: int64 }
+            to_ms: { type: integer, format: int64 }
+            truncated: { type: boolean }
+            notes: { type: array, items: { type: string } }
+        data: { type: object }
+
+    KeyCount:
+      type: object
+      properties:
+        key: { type: string }
+        count: { type: integer }
+
+    IssueStatus:
+      type: string
+      enum: [open, resolved, ignored]
+
+    Issue:
+      type: object
+      properties:
+        fingerprint: { type: string }
+        title: { type: string }
+        count: { type: integer }
+        first_seen_ms: { type: integer, format: int64 }
+        last_seen_ms: { type: integer, format: int64 }
+        affected_users: { type: integer }
+        latest_signal_id: { type: string }
+        severity: { type: [string, "null"] }
+        status: { $ref: '#/components/schemas/IssueStatus' }
+        status_updated_ms: { type: [integer, "null"], format: int64 }
+        regressed: { type: boolean, description: "Resolved, then seen again" }
+
+    AlertState:
+      type: object
+      properties:
+        rule_id: { type: string }
+        tenant_id: { type: [string, "null"] }
+        status: { type: string, description: e.g. ok / firing }
+        since_ms: { type: integer, format: int64 }
+        last_value: { type: [number, "null"] }
+        last_eval_ms: { type: integer, format: int64 }
+        last_notified_ms: { type: [integer, "null"], format: int64 }
+        title: { type: string }
+        severity: { type: string }
+        runbook_url: { type: string, format: uri }
+        threshold: { type: number }
+        comparison: { type: string }
+
+    LogRecord:
+      type: object
+      properties:
+        signal_id: { type: string }
+        tenant_id: { type: string }
+        occurred_at_ms: { type: integer, format: int64 }
+        ingested_at_ms: { type: integer, format: int64 }
+        severity: { type: [string, "null"] }
+        category: { type: [string, "null"] }
+        source: { type: [string, "null"] }
+        message: { type: [string, "null"] }
+        body: {}
+        stack: { type: [string, "null"] }
+        structured_body: {}
+        attributes: { type: [object, "null"] }
+
+    Generation:
+      type: object
+      description: One `ai.generation` attempt. `prompt`/`completion` are absent when `text_redacted` is true.
+      properties:
+        signal_id: { type: string }
+        tenant_id: { type: string }
+        occurred_at_ms: { type: integer, format: int64 }
+        ingested_at_ms: { type: integer, format: int64 }
+        provider: { type: [string, "null"] }
+        model: { type: [string, "null"] }
+        operation: { type: [string, "null"] }
+        operation_id: { type: [string, "null"] }
+        attempt: { type: [integer, "null"] }
+        outcome: { type: [string, "null"], enum: [retry, success, failure, null] }
+        input_tokens: { type: [number, "null"] }
+        output_tokens: { type: [number, "null"] }
+        total_tokens: { type: [number, "null"] }
+        cost_usd: { type: [number, "null"] }
+        cost_estimated: { type: boolean }
+        cost_source: { type: string, enum: [measured, estimated, unknown] }
+        missing_usage: { type: boolean }
+        first_output_ms: { type: [number, "null"] }
+        duration_ms: { type: [number, "null"] }
+        service: { type: [string, "null"] }
+        release: { type: [string, "null"] }
+        status: {}
+        trace_id: {}
+        span_id: {}
+        parent_span_id: {}
+        text_redacted: { type: boolean }
+        prompt: {}
+        completion: {}
+        failure:
+          type: object
+          properties:
+            reason: { type: string, description: "e.g. usage_limit, context_overflow, invalid_tool_schema, unknown" }
+            stage: { type: string, enum: [queue, request, stream, tool] }
+            disposition: { type: string, enum: [park, fail, retry] }
+            provider_type: { type: string }
+            http_status: { type: [integer, "null"] }
+            release: { type: [string, "null"] }
+
+    OperationTrace:
+      type: object
+      properties:
+        operation_id: { type: string }
+        outcome: { type: [string, "null"] }
+        truncated: { type: boolean }
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string, enum: [ai.operation, ai.queue, ai.generation, ai.tool] }
+              signal_id: { type: string }
+              trace_id: { type: [string, "null"] }
+              span_id: { type: [string, "null"] }
+              parent_span_id: { type: [string, "null"] }
+              started_at_ms: { type: [integer, "null"], format: int64 }
+              duration_ms: { type: [integer, "null"] }
+              attempt: { type: [integer, "null"] }
+              provider_request_id: { type: [string, "null"] }
+              outcome: { type: [string, "null"] }
+              status: { type: [string, "null"] }
+              failure_reason: { type: [string, "null"] }
+              http_status: { type: [integer, "null"] }
+              queue_wait_ms: { type: [number, "null"] }
+              provider_latency_ms: { type: [number, "null"] }
+              first_output_ms: { type: [number, "null"] }
+              tool_ms: { type: [number, "null"] }
+
+    EnvelopeQuery:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        tenant_exclusions: { type: array, items: { type: string }, description: Tenants to leave out (cross-tenant reports). }
+        kind: { $ref: '#/components/schemas/SignalKind' }
+        name: { type: string }
+        from_ms: { type: integer, format: int64 }
+        to_ms: { type: integer, format: int64 }
+        attribute_filters:
+          type: object
+          additionalProperties: { type: string }
+          description: "Equality filters on `name`, `severity`, `identity.distinct_id` or `attributes.<key>`. Viewers may not use them."
+          example: { "attributes.route": "/checkout" }
+        limit: { type: integer, maximum: 1000 }
+        offset: { type: integer }
+        order: { type: string, enum: [newest, oldest], default: newest }
+        group_by: { type: string, enum: [tenant, kind, name, hour, day], description: Required by `/v1/admin/aggregate`. }

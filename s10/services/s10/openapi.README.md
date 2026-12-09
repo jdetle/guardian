@@ -1,42 +1,36 @@
 # s10 OpenAPI
 
-`openapi.yaml` is the hand-curated OpenAPI 3.1 spec for the s10 ingest +
-query surfaces. It is the source of truth that downstream tooling
-generates from — never hand-edit a generated client; edit the YAML.
+Two hand-written OpenAPI 3.1 specs, one per service. They are separate because
+the services share paths that mean different things (`/health`, `/v1/logs`,
+`/v1/bugs`).
 
-## What's covered
+| File | Service | Operations |
+|---|---|---|
+| [`openapi.ingest.yaml`](openapi.ingest.yaml) | s10-ingest (write path) | 11: envelopes, legacy v1, Sentry DSN, OTLP, webhooks |
+| [`openapi.query.yaml`](openapi.query.yaml) | s10-query (read path) | 30: product analytics, errors, telemetry, LLM, ops, explore |
 
-| Service | Routes |
-|---|---|
-| s10-ingest | `/health`, `/ready`, `/v2/envelopes`, `/v1/track`, `/v1/identify`, `/v1/bugs`, `/api/{project_id}/envelope/`, `/v1/traces`, `/v1/metrics`, `/v1/logs`, `/v2/sources/{source}/webhook` |
-| s10-query  | `/v1/timeseries`, `/v1/funnel`, `/v1/retention`, `/v1/breakdown`, `/v1/bugs`, `/v2/releases`, `/v2/releases/{release_id}/files` |
+## Check them
 
-## Validate locally
+From `s10/`:
 
-```bash
-# Quick syntax check (the trailing-slash rule is disabled because the
-# Sentry SDK DSN endpoint REQUIRES /api/{project_id}/envelope/ ).
-npx --yes @redocly/cli@latest lint services/s10/openapi.yaml \
-  --skip-rule no-path-trailing-slash
+```sh
+# Every routed operation is documented, and nothing else is.
+python3 scripts/check-openapi-routes.py
 
-# Render an HTML preview
-npx --yes @redocly/cli@latest preview-docs services/s10/openapi.yaml
+# Schema lint. The Sentry DSN path needs its trailing slash.
+npx --yes @redocly/cli@latest lint services/s10/openapi.*.yaml \
+  --skip-rule no-path-trailing-slash --skip-rule no-server-example.com
+
+# Browse the query API
+npx --yes @redocly/cli@latest preview-docs services/s10/openapi.query.yaml
 ```
 
-## Keep it in sync
+## Keep them in sync
 
-When you add or change a route in `services/s10/s10-ingest/src/server.rs`
-or `services/s10/s10-query/src/main.rs`:
+When you add or change a route in `s10-ingest/src/server.rs` or
+`s10-query/src/lib.rs`, update the matching spec in the same PR and run the
+route check. Response shapes come from the handler's `json!` bodies in
+`handlers.rs`. Bump `info.version` on a breaking change.
 
-1. Update `services/s10/openapi.yaml`
-2. Regenerate any clients that consume it (none yet; future `@s10/client`
-   package will be generated)
-3. Bump `info.version` if the change is breaking
-
-## Contract
-
-- The path set MUST match the `Router::new().route(...)` calls in the two
-  services. CI gate to enforce this is a future task.
-- Bearer `securitySchemes` is global except for `/health` and `/ready`.
-- `SignalEnvelope` schema is the canonical write shape — keep it in sync
-  with `services/s10/s10-schema/src/envelope.rs`.
+The `SignalEnvelope` schema in `openapi.ingest.yaml` must match
+`s10-schema/src/envelope.rs`.

@@ -1,0 +1,480 @@
+openapi: 3.1.0
+info:
+  title: s10-ingest API
+  version: "2.1.0"
+  description: |
+    The s10 **write path**. Accepts `SignalEnvelope` JSON (one per line for
+    batch routes), legacy v1 typed routes, the Sentry DSN-compatible envelope
+    endpoint, OTLP/HTTP (stored raw, not yet parsed), and signed source
+    webhook relays.
+
+    Every accepted envelope is appended to the write-ahead log (WAL) before it
+    is written to Postgres, so an accepted write survives a Postgres outage and
+    is replayed later (`scripts/wal-replay.sh`). Request bodies may be gzip- or
+    zstd-compressed and are capped at 8 MiB after decompression.
+
+    Reads live in a separate service; see `openapi.query.yaml`. The ingest
+    service answers the query paths (`/v1/timeseries`, `/v1/funnel`,
+    `/v1/retention`, `/v1/breakdown`, `/v1/stickiness`) with `501` so a
+    misrouted client fails loudly instead of silently.
+  license:
+    name: Source-available — see repository
+servers:
+  - url: http://localhost:8080
+    description: local s10-ingest
+  - url: https://ingest.s10.example.com
+    description: production (replace with your deployment)
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: health
+    description: Liveness + readiness checks (no auth)
+  - name: ingest
+    description: Envelopes, legacy v1, OTLP, webhooks
+  - name: sentry-compat
+    description: Sentry SDK DSN compatibility
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [health]
+      summary: Dependency status
+      description: Always returns 200; reports whether the WAL and Postgres answered a ping.
+      security: []
+      responses:
+        "200":
+          description: status of each dependency
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [blob, db]
+                properties:
+                  blob: { type: string, enum: [ok, error], description: WAL storage }
+                  db: { type: string, enum: [ok, error] }
+
+  /ready:
+    get:
+      operationId: getReady
+      tags: [health]
+      summary: Readiness probe
+      description: 200 only when both the WAL and Postgres respond; otherwise 503.
+      security: []
+      responses:
+        "200":
+          description: ready
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Readiness' } }
+        "503":
+          description: WAL or Postgres unavailable
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Readiness' } }
+
+
+  /v2/envelopes:
+    post:
+      operationId: ingestEnvelopes
+      tags: [ingest]
+      summary: Ingest a batch of SignalEnvelope JSON lines
+      description: |
+        Canonical write path. Body is **NDJSON** (`application/x-ndjson`):
+        one `SignalEnvelope` per line. The handler scrubs PII per
+        `services/s10/scrub-rules.yaml`, applies the per-tenant cardinality
+        guard, writes to WAL (must succeed), then best-effort writes to
+        Postgres. Returns 202 on accept; the body lists per-row
+        rejections without failing the whole batch.
+
+        Compression: `Content-Encoding: gzip` and `zstd` are accepted
+        and decompressed before parsing.
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              type: string
+              description: NDJSON body — one SignalEnvelope per line
+              x-ndjson-item: { $ref: '#/components/schemas/SignalEnvelope' }
+            examples:
+              event:
+                value: |
+                  {"schema_version":"s10/2","signal_id":"01HXY...","occurred_at":"2026-05-10T12:00:00Z","kind":"event","name":"checkout_completed","attributes":{"plan":"pro"},"measurements":{"value":99.0}}
+      responses:
+        "202":
+          description: Batch accepted. `rejected[]` lists lines that were dropped (malformed, consent withheld, or over the 500-combo cardinality cap per `(tenant, kind, name)`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestResponse' }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "413":
+          description: Body larger than 8 MiB after decompression
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Error' } }
+
+  /v1/track:
+    post:
+      operationId: trackEvents
+      tags: [ingest]
+      summary: Legacy v1 track event (PostHog/Segment-shaped)
+      description: |
+        Backward-compat for clients that pre-date `/v2/envelopes`. Body is
+        a JSON `EventBatch`. Internally translated to `SignalEnvelope`
+        with `kind=event`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventBatch' }
+      responses:
+        "202": { description: accepted }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/identify:
+    post:
+      operationId: identify
+      tags: [ingest]
+      summary: Legacy v1 identify
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdentifyPayload' }
+      responses:
+        "202": { description: accepted }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/bugs:
+    post:
+      operationId: reportBug
+      tags: [ingest]
+      summary: Legacy v1 bug report (use Sentry DSN endpoint for new clients)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BugReport' }
+      responses:
+        "202": { description: accepted }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /api/{project_id}/envelope/:
+    post:
+      operationId: sentryEnvelope
+      tags: [sentry-compat]
+      summary: Sentry SDK envelope endpoint (DSN-compatible)
+      description: |
+        Drop-in replacement for the Sentry envelope ingest. Any Sentry
+        SDK pointed at a DSN of the form
+        `https://<key>@ingest.s10.platform.example/<project_id>` will land
+        events here. The body is a Sentry envelope (header line + items).
+        We parse it via `services/s10/s10-ingest/src/adapters/sentry.rs`,
+        scrub PII, and write each event as a `SignalEnvelope` with
+        `kind=bug`.
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string }
+          description: Sentry project id from the DSN — opaque to s10
+      requestBody:
+        required: true
+        content:
+          application/x-sentry-envelope:
+            schema: { type: string, description: Sentry envelope (multi-line) }
+      responses:
+        "200":
+          description: accepted (Sentry SDKs expect 200, not 202)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+        "400": { $ref: '#/components/responses/BadRequest' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/traces:
+    post:
+      operationId: otlpTraces
+      tags: [ingest]
+      summary: OTLP HTTP traces
+      description: OpenTelemetry HTTP/protobuf or HTTP/JSON. Lands as `kind=span` envelopes.
+      requestBody:
+        required: true
+        content:
+          application/x-protobuf:
+            schema: { type: string, format: binary }
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": { description: accepted }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/metrics:
+    post:
+      operationId: otlpMetrics
+      tags: [ingest]
+      summary: OTLP HTTP metrics
+      requestBody: { required: true, content: { application/x-protobuf: { schema: { type: string, format: binary } } } }
+      responses:
+        "200": { description: accepted }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v1/logs:
+    post:
+      operationId: otlpLogs
+      tags: [ingest]
+      summary: OTLP HTTP logs
+      requestBody: { required: true, content: { application/x-protobuf: { schema: { type: string, format: binary } } } }
+      responses:
+        "200": { description: accepted }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+
+  /v2/sources/{source}/webhook:
+    post:
+      operationId: sourceWebhook
+      tags: [ingest]
+      summary: Vendor webhook intake (Stripe, Segment, GitHub, …)
+      description: |
+        Inbound webhook receiver. Per-source signature verification per
+        `plans/s10-source-forwarding.md`:
+          * `stripe` — Stripe-Signature HMAC-SHA256 + 300s skew
+          * `github` — X-Hub-Signature-256
+          * `segment` — X-Signature
+        Unknown source returns 404. Bad signature returns 401 and zero
+        envelopes are written. Body is the vendor's native payload.
+      parameters:
+        - in: path
+          name: source
+          required: true
+          schema:
+            type: string
+            enum: [stripe, segment, github, posthog, ga4, meta, mixpanel]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object } }
+      responses:
+        "202":
+          description: accepted
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/IngestResponse' } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "404": { description: unknown source }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: |
+        Tenant ingest key. The key resolves to exactly one tenant; the
+        server stamps that tenant on every accepted envelope, ignoring any
+        tenant the body claims.
+
+  responses:
+    BadRequest:
+      description: Malformed body
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+    Unauthorized:
+      description: Missing or invalid bearer token
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Error' } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        detail: { type: string }
+        signal_id:
+          type: string
+          description: When applicable, the envelope id this error refers to
+
+    IngestResponse:
+      type: object
+      required: [accepted, rejected]
+      properties:
+        accepted:
+          type: integer
+          description: Number of envelopes durably enqueued (WAL succeeded)
+        rejected:
+          type: array
+          items: { $ref: '#/components/schemas/RejectedItem' }
+
+    RejectedItem:
+      type: object
+      required: [index, reason]
+      properties:
+        index:
+          type: integer
+          description: Zero-based row index in the NDJSON body
+        reason:
+          type: string
+          description: Human-readable rejection reason
+        signal_id:
+          type: string
+          description: Present when the row parsed enough to extract its id
+
+    SignalKind:
+      type: string
+      enum: [event, identify, alias, group, page, log, metric, span, bug, raw]
+
+    SignalEnvelope:
+      type: object
+      required: [schema_version, signal_id, occurred_at, kind]
+      additionalProperties: true
+      description: |
+        One envelope = one signal. Versioned (`schema_version=s10/2`).
+        Additive: new fields don't break old consumers.
+      properties:
+        schema_version:
+          type: string
+          enum: ["s10/2"]
+        signal_id:
+          type: string
+          description: ULID minted by the SDK; serves as cross-store idempotency key
+        occurred_at:
+          type: string
+          format: date-time
+        ingested_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Server-injected on accept
+        tenant_id:
+          type: string
+          readOnly: true
+          description: Server-injected from bearer; ignored if client sets
+        kind: { $ref: '#/components/schemas/SignalKind' }
+        name:
+          type: string
+          description: Signal name (event/metric/span name)
+        severity:
+          type: string
+          enum: [trace, debug, info, warn, error, fatal]
+        body:
+          oneOf:
+            - { type: string }
+            - { type: object }
+            - { type: array }
+        attributes:
+          type: object
+          additionalProperties: true
+          description: OTel-shaped key/value attributes
+        measurements:
+          type: object
+          additionalProperties: { type: number }
+        identity:
+          $ref: '#/components/schemas/SignalIdentity'
+        context:
+          type: object
+          description: Browser / OS / network context
+        resource:
+          type: object
+          description: OTel resource attributes (service.name, version, …)
+        trace_context:
+          type: object
+          properties:
+            trace_id: { type: string }
+            span_id: { type: string }
+            parent_span_id: { type: string }
+            trace_flags: { type: integer }
+        metric:
+          $ref: '#/components/schemas/MetricInfo'
+        span:
+          type: object
+        log:
+          type: object
+        bug:
+          type: object
+        # ── Source-aware fields (PR #25 / migration 006) ──
+        source:
+          type: string
+          description: One of `posthog`, `ga4`, `meta`, `stripe`, `segment`, `mixpanel`, `amplitude`, `slack`, `github`, `own`
+        source_event_id:
+          type: string
+          description: Vendor-native event id; serves as dedup key with `source`
+        received_via:
+          type: string
+          enum: [blob_export, webhook, pull, tee_client, tee_server]
+        consent:
+          type: object
+          properties:
+            analytics: { type: boolean }
+            marketing: { type: boolean }
+            performance: { type: boolean }
+            functional: { type: boolean }
+
+    SignalIdentity:
+      type: object
+      properties:
+        distinct_id: { type: string }
+        anonymous_id: { type: string }
+        session_id: { type: string }
+        project_id: { type: string }
+
+    MetricInfo:
+      type: object
+      properties:
+        metric_type:
+          type: string
+          enum: [counter, gauge, histogram, summary]
+        unit: { type: string }
+        aggregation_temporality:
+          type: string
+          enum: [delta, cumulative]
+
+    EventBatch:
+      type: object
+      description: Legacy v1 event batch shape
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            type: object
+            required: [name, timestamp]
+            properties:
+              event_id: { type: string }
+              name: { type: string }
+              timestamp: { type: string, format: date-time }
+              distinct_id: { type: string }
+              properties:
+                type: object
+                additionalProperties: true
+
+    IdentifyPayload:
+      type: object
+      required: [distinct_id]
+      properties:
+        distinct_id: { type: string }
+        anonymous_id: { type: string }
+        traits:
+          type: object
+          additionalProperties: true
+
+    BugReport:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        stack: { type: string }
+        release: { type: string }
+        url: { type: string }
+        user_agent: { type: string }
+
+
+    Readiness:
+      type: object
+      required: [wal, db]
+      properties:
+        wal: { type: string, enum: [ok, error] }
+        db: { type: string, enum: [ok, error] }
