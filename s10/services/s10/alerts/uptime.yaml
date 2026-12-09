@@ -16,21 +16,22 @@ checks:
     expected_status: 200
     timeout_ms: 10000
 
+  # The sentinel runs inside the Container Apps environment, so app names
+  # resolve over internal ingress. These checks prove the apps are up; to also
+  # cover public TLS + external ingress, point S10_UPTIME_CHECKS_PATH at a copy
+  # of this file that uses your deployment's public FQDNs.
   - name: s10-ingest
-    url: https://ca-s10-ingest.purplewave-fe0ae338.eastus2.azurecontainerapps.io/health
+    url: http://ca-s10-ingest/health
     expected_status: 200
     timeout_ms: 10000
 
-  # Internal FQDN — the sentinel job runs inside the Container Apps
-  # Environment, so the internal ingress resolves.
   - name: s10-query
     url: http://ca-s10-query/health
     expected_status: 200
     timeout_ms: 10000
 
-  # /login renders unauthenticated (/" would 307 there anyway); probing the
-  # public FQDN covers TLS + external ingress end-to-end.
+  # /login renders unauthenticated ("/" would 307 there anyway).
   - name: s10-console
-    url: https://ca-s10-console.purplewave-fe0ae338.eastus2.azurecontainerapps.io/login
+    url: http://ca-s10-console/login
     expected_status: 200
     timeout_ms: 10000
