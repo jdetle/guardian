@@ -1,0 +1,149 @@
+# s10 alert rules — evaluated by s10-sentinel (cron Container Apps Job)
+# against Postgres every cycle.
+#
+# This file supersedes the aspirational ClickHouse rule YAMLs that used to
+# live in this directory (service-error-rate, backup-stale and friends).
+# ClickHouse has been retired (Postgres is the store; see GROWTH.md Path 1) —
+# so rules here are written against the Postgres query surface s10 actually
+# runs: envelope counts, LLM cost rollups, metrics aggregates, absence
+# (dead-man) checks, and uptime availability. The three ClickHouse-only rules
+# (clickhouse-disk-low, collector-refused-spans, dedup-drift) were dropped
+# with their backing store; service-error-rate and backup-stale live on below
+# as `rust-blog-bug-spike` and `rust-blog-pipeline-silent`.
+#
+# Contract (CI-gated in s10-sentinel/src/rules.rs): every rule MUST carry a
+# unique id, a title, and a non-empty runbook_url. `source.type` is one of:
+#   timeseries — count of matching envelopes in the window
+#   llm_cost   — total LLM spend (USD) in the window
+#   ai_release_failure_rate — failure fraction per service, operation, and release
+#   metric     — a /v1/metrics/aggregate statistic (p50|p95|p99|avg|count|error_rate)
+#   absence    — minutes since the newest matching envelope (dead-man)
+#   uptime     — mean of measurements.ok for one uptime.check (1.0 = up)
+#
+# Notifications fan out to S10_ALERT_WEBHOOK_URLS (generic JSON by default;
+# `discord:` / `slack:` / `ntfy:` prefixes select vendor payloads) on every
+# ok→firing and firing→ok transition, re-notifying every `renotify_minutes`
+# while firing. Each transition also lands in s10 itself as an
+# `alert.fired` / `alert.resolved` event under the `_platform` tenant.
+version: 1
+
+rules:
+  - id: rust-blog-ai-release-failure-rate
+    title: AI generation failure rate
+    severity: warning
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: rust-blog
+    source: { type: ai_release_failure_rate, min_attempts: 20 }
+    comparison: gte
+    threshold: 0.20
+    window_minutes: 60
+    renotify_minutes: 240
+
+  # Ports the old service-error-rate rule: a burst of crash envelopes from
+  # the blog is the canonical "go look" signal.
+  - id: rust-blog-bug-spike
+    title: rust-blog bug spike
+    severity: warning
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: rust-blog
+    source: { type: timeseries, kind: bug }
+    comparison: gt
+    threshold: 5
+    window_minutes: 60
+    renotify_minutes: 240
+
+  # LLM spend guardrail — avatar generation + summarization are the only
+  # callers, so a runaway loop shows up here first.
+  - id: rust-blog-llm-spend-daily
+    title: rust-blog daily LLM spend over budget
+    severity: warning
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: rust-blog
+    source: { type: llm_cost }
+    comparison: gt
+    threshold: 5
+    window_minutes: 1440
+    renotify_minutes: 720
+
+  # Ports the old backup-stale spirit as pipeline freshness: jdetle.com sends
+  # page signals continuously; six silent hours means the site, the SDK
+  # tunnel, or ingest itself is down.
+  - id: rust-blog-pipeline-silent
+    title: rust-blog signal pipeline silent
+    severity: critical
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: rust-blog
+    source: { type: absence, kind: page }
+    comparison: gt
+    threshold: 360
+    window_minutes: 360
+    renotify_minutes: 240
+
+  # ── Uptime (samples from alerts/uptime.yaml, run by this same job) ────────
+  # Availability over 30 minutes per check — six 5-minute samples, so one
+  # blip stays sub-threshold and two consecutive failures fire.
+  - id: uptime-jdetle-com
+    title: jdetle.com down
+    severity: critical
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: _platform
+    source: { type: uptime, check: jdetle-com }
+    comparison: lt
+    threshold: 0.99
+    window_minutes: 30
+    renotify_minutes: 120
+
+  - id: uptime-s10-ingest
+    title: s10-ingest health check failing
+    severity: critical
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: _platform
+    source: { type: uptime, check: s10-ingest }
+    comparison: lt
+    threshold: 0.99
+    window_minutes: 30
+    renotify_minutes: 120
+
+  - id: uptime-s10-query
+    title: s10-query health check failing
+    severity: warning
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: _platform
+    source: { type: uptime, check: s10-query }
+    comparison: lt
+    threshold: 0.99
+    window_minutes: 30
+    renotify_minutes: 120
+
+  - id: uptime-s10-console
+    title: s10-console login page failing
+    severity: warning
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: _platform
+    source: { type: uptime, check: s10-console }
+    comparison: lt
+    threshold: 0.99
+    window_minutes: 30
+    renotify_minutes: 120
+
+  # Dead-man for the sentinel itself: uptime.check samples land every cycle;
+  # 15 silent minutes means the cron job (or ingest) stopped.
+  - id: sentinel-dead-man
+    title: s10-sentinel stopped sampling
+    severity: critical
+    runbook_url: https://github.com/jdetle/platform/blob/main/services/s10/GROWTH.md
+    owner: jdetle
+    tenant_id: _platform
+    source: { type: absence, kind: event, name: uptime.check }
+    comparison: gt
+    threshold: 15
+    window_minutes: 15
+    renotify_minutes: 120

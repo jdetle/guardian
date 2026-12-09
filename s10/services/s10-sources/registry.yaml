@@ -1,0 +1,109 @@
+# Source forwarding registry.
+# Every active source requires: name, tenant_id, transport, enabled, owner.
+sources:
+  - name: stripe
+    tenant_id: platform
+    transport: webhook
+    enabled: true
+    owner: platform
+    quota_bytes_per_day: 104857600  # 100 MB
+    schema_version: "stripe-2024-12-18"
+    description: "Stripe payment events via webhook"
+
+  - name: segment
+    tenant_id: platform
+    transport: webhook
+    enabled: true
+    owner: platform
+    quota_bytes_per_day: 209715200  # 200 MB
+    schema_version: "segment-1.0"
+    description: "Segment CDP events"
+
+  - name: github
+    tenant_id: platform
+    transport: webhook
+    enabled: true
+    owner: platform
+    quota_bytes_per_day: 52428800   # 50 MB
+    schema_version: "github-2022-11-28"
+    description: "GitHub repo events"
+
+  - name: plausible
+    tenant_id: rust-blog
+    transport: pull
+    enabled: true
+    owner: jdetle
+    quota_bytes_per_day: 10485760   # 10 MB — aggregate daily rows only
+    schema_version: "plausible-stats-v1"
+    description: "Plausible Stats API daily aggregates for jdetle.com"
+
+  - name: posthog
+    tenant_id: rust-blog
+    transport: blob_export
+    enabled: true
+    owner: jdetle
+    quota_bytes_per_day: 209715200  # 200 MB
+    schema_version: "posthog-batch-export-1"
+    description: "PostHog Batch Export NDJSON dropped to s10-sources-inbound"
+
+  - name: ga4
+    tenant_id: rust-blog
+    transport: blob_export
+    enabled: true
+    owner: jdetle
+    quota_bytes_per_day: 209715200  # 200 MB
+    schema_version: "ga4-bigquery-export-1"
+    description: "GA4 BigQuery export NDJSON dropped to s10-sources-inbound"
+
+  - name: meta
+    tenant_id: rust-blog
+    transport: pull
+    enabled: false
+    owner: jdetle
+    quota_bytes_per_day: 10485760   # 10 MB — aggregate ad insights only
+    schema_version: "meta-insights-v20.0"
+    description: "Meta Marketing API ad insights (enable once an ad account is wired)"
+
+  - name: mixpanel
+    tenant_id: rust-blog
+    transport: pull
+    enabled: false
+    owner: jdetle
+    quota_bytes_per_day: 104857600  # 100 MB
+    schema_version: "mixpanel-export-2.0"
+    description: "Mixpanel raw-event Export API (disabled — not currently in use)"
+
+  - name: lighthouse
+    tenant_id: rust-blog
+    transport: pull
+    enabled: true
+    owner: jdetle
+    quota_bytes_per_day: 10485760   # 10 MB — a handful of reports per run
+    schema_version: "lighthouse-json-1"
+    description: "Scheduled synthetic Lighthouse audits (S10_PULL_SOURCE=audit)"
+
+  - name: axe
+    tenant_id: rust-blog
+    transport: pull
+    enabled: true
+    owner: jdetle
+    quota_bytes_per_day: 10485760   # 10 MB — accessibility violations only
+    schema_version: "axe-core-4"
+    description: "Scheduled synthetic axe-core a11y audits (S10_PULL_SOURCE=audit)"
+
+# Reverse ETL targets — opt-in, gated by --confirm-reverse-etl at runtime.
+# Listing a target here is necessary but not sufficient: the source-runner
+# binary refuses to run reverse-etl mode unless --confirm-reverse-etl is
+# also supplied (or S10_CONFIRM_REVERSE_ETL=1). This double-gate exists
+# because reverse ETL means s10 becomes a source of truth feeding the
+# vendor's ad-targeting / pixel surfaces — irreversible from our side.
+reverse_etl:
+  - name: meta-capi
+    tenant_id: platform
+    enabled: false
+    owner: platform
+    target: "https://graph.facebook.com/v20.0/<pixel_id>/events"
+    rate_limit_per_second: 5
+    batch_size: 1000
+    description: "Forward s10 conversion events to Meta Conversions API"
+    audit_table: "s10.reverse_etl_audit"

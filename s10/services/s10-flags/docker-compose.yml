@@ -1,0 +1,14 @@
+version: "3.9"
+services:
+  flagd:
+    build: .
+    ports:
+      - "8013:8013"
+      - "8014:8014"
+    environment:
+      - FLAGD_SYNC_URI=file:/etc/flagd/flags.json
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8014/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3

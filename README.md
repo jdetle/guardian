@@ -1,5 +1,7 @@
 # Guardian
 
+[**S10**](s10/README.md) is a sibling project in this repository. It collects and queries telemetry in Postgres.
+
 **Agent resource monitor for AI coding agents** — **Cursor**, **OpenAI Codex**, and **Claude Code** are supported today.
 
 **Keep agents useful—and keep your Mac from melting down.**

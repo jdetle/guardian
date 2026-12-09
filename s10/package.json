@@ -1,0 +1,16 @@
+{
+  "name": "s10",
+  "private": true,
+  "workspaces": [
+    "packages/s10-node",
+    "packages/s10-openfeature",
+    "packages/s10-schema",
+    "packages/s10-web"
+  ],
+  "scripts": {
+    "test:schema": "bun test packages/s10-schema/src/__tests__",
+    "test:web": "bun test packages/s10-web/src/__tests__",
+    "test:node": "cd packages/s10-node && bun run test",
+    "test:all-ts": "bun test packages"
+  }
+}

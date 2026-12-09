@@ -1,0 +1,584 @@
+//! `PostgresRawStore` against a real Postgres.
+//!
+//! Most of s10's analytics live in SQL, which unit tests and the in-memory
+//! store can't check. These tests can.
+//!
+//! Set `S10_TEST_DATABASE_URL` to a server you can create databases on, e.g.
+//!
+//!     S10_TEST_DATABASE_URL=postgres://localhost/postgres cargo test -p s10-core --test pg_store
+//!
+//! Each test makes its own throwaway database, runs the migrations, and drops
+//! it afterwards. Without the variable the tests print a note and pass, so
+//! `cargo test` still works on a laptop with no Postgres.
+
+use chrono::{TimeZone, Utc};
+use s10_core::pg_store::{run_migrations, PostgresRawStore};
+use s10_core::raw_row::RawEnvelopeRow;
+use s10_core::store::{RawStore, TimeBucket};
+use serde_json::json;
+use sqlx::{Connection, PgConnection};
+
+/// A fresh database for one test. Dropped when `cleanup` is called.
+struct TestDb {
+    admin_url: String,
+    name: String,
+    store: PostgresRawStore,
+}
+
+impl TestDb {
+    async fn new() -> Option<Self> {
+        let Ok(admin_url) = std::env::var("S10_TEST_DATABASE_URL") else {
+            eprintln!("skipping: set S10_TEST_DATABASE_URL to run Postgres tests");
+            return None;
+        };
+        let name = format!("s10_test_{}", uuid::Uuid::new_v4().simple());
+        let mut admin = PgConnection::connect(&admin_url)
+            .await
+            .expect("connect admin");
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&mut admin)
+            .await
+            .expect("create test database");
+
+        let url = with_database(&admin_url, &name);
+        let store = PostgresRawStore::connect(&url)
+            .await
+            .expect("connect test db");
+        run_migrations(store.pool()).await.expect("migrations");
+        Some(Self {
+            admin_url,
+            name,
+            store,
+        })
+    }
+
+    async fn cleanup(self) {
+        self.store.pool().close().await;
+        let mut admin = PgConnection::connect(&self.admin_url).await.unwrap();
+        sqlx::query(&format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.name
+        ))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    }
+}
+
+/// Swap the database name in a `postgres://.../dbname?params` URL.
+fn with_database(url: &str, db: &str) -> String {
+    let (base, query) = url
+        .split_once('?')
+        .map_or((url, None), |(b, q)| (b, Some(q)));
+    let base = base.rsplit_once('/').map_or(base, |(b, _)| b);
+    match query {
+        Some(q) => format!("{base}/{db}?{q}"),
+        None => format!("{base}/{db}"),
+    }
+}
+
+/// 2026-10-01 00:00 UTC, plus `minutes`.
+fn at(minutes: i64) -> i64 {
+    Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0)
+        .unwrap()
+        .timestamp_millis()
+        + minutes * 60_000
+}
+
+fn row(
+    tenant: &str,
+    signal_id: &str,
+    kind: &str,
+    ingested_at_ms: i64,
+    envelope: serde_json::Value,
+) -> RawEnvelopeRow {
+    RawEnvelopeRow {
+        tenant_id: tenant.to_string(),
+        ingested_at_ms,
+        signal_id: signal_id.to_string(),
+        kind: kind.to_string(),
+        envelope: envelope.to_string(),
+        source: "own".to_string(),
+        source_event_id: String::new(),
+        received_via: "sdk".to_string(),
+    }
+}
+
+/// An `event` signal named `name` from user `uid`.
+async fn event(db: &TestDb, id: &str, uid: &str, name: &str, minutes: i64) {
+    let env =
+        json!({"signal_id": id, "kind": "event", "name": name, "identity": {"distinct_id": uid}});
+    db.store
+        .insert_raw(&row("acme", id, "event", at(minutes), env))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn migrations_can_run_twice() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // Every deploy runs them again on boot; the second run must be a no-op.
+    run_migrations(db.store.pool()).await.unwrap();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn inserts_are_deduplicated() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let env = json!({"name": "x"});
+
+    // Same (tenant, signal_id) twice → one row.
+    db.store
+        .insert_raw(&row("acme", "s1", "event", at(0), env.clone()))
+        .await
+        .unwrap();
+    db.store
+        .insert_raw(&row("acme", "s1", "event", at(1), env.clone()))
+        .await
+        .unwrap();
+
+    // Same (tenant, source, source_event_id) under new signal ids → one row.
+    for id in ["s2", "s3"] {
+        let mut r = row("acme", id, "event", at(2), env.clone());
+        r.source = "stripe".into();
+        r.source_event_id = "evt_1".into();
+        db.store.insert_raw(&r).await.unwrap();
+    }
+
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM raw_envelopes")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn get_envelope_respects_tenant_scope() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    db.store
+        .insert_raw(&row(
+            "acme",
+            "s1",
+            "event",
+            at(0),
+            json!({"name": "secret"}),
+        ))
+        .await
+        .unwrap();
+
+    assert!(db
+        .store
+        .get_envelope(Some("acme"), "s1")
+        .await
+        .unwrap()
+        .is_some());
+    assert!(db
+        .store
+        .get_envelope(Some("other"), "s1")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(db.store.get_envelope(None, "s1").await.unwrap().is_some());
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn timeseries_buckets_by_the_requested_granularity() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // Three signups across two hours of one day, plus noise.
+    event(&db, "a", "u1", "signup", 5).await;
+    event(&db, "b", "u2", "signup", 50).await;
+    event(&db, "c", "u3", "signup", 70).await;
+    event(&db, "d", "u4", "page_view", 10).await;
+
+    let (from, to) = (at(0), at(24 * 60));
+    let hourly = db
+        .store
+        .timeseries("acme", from, to, Some("signup"), TimeBucket::Hour)
+        .await
+        .unwrap();
+    assert_eq!(hourly, vec![(at(0), 2), (at(60), 1)]);
+
+    let daily = db
+        .store
+        .timeseries("acme", from, to, Some("signup"), TimeBucket::Day)
+        .await
+        .unwrap();
+    assert_eq!(daily, vec![(at(0), 3)]);
+
+    let all_events = db
+        .store
+        .timeseries("acme", from, to, None, TimeBucket::Day)
+        .await
+        .unwrap();
+    assert_eq!(all_events, vec![(at(0), 4)]);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn funnel_counts_users_who_finish_each_step_in_order() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // u1: view → cart → buy. u2: view → cart. u3: cart before view (doesn't count).
+    event(&db, "1", "u1", "view", 0).await;
+    event(&db, "2", "u1", "cart", 1).await;
+    event(&db, "3", "u1", "buy", 2).await;
+    event(&db, "4", "u2", "view", 0).await;
+    event(&db, "5", "u2", "cart", 3).await;
+    event(&db, "6", "u3", "cart", 0).await;
+    event(&db, "7", "u3", "view", 1).await;
+
+    let steps: Vec<String> = ["view", "cart", "buy"].map(String::from).to_vec();
+    let counts = db
+        .store
+        .funnel("acme", &steps, 24, at(-60), at(60))
+        .await
+        .unwrap();
+    assert_eq!(counts, vec![3, 2, 1]);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn funnel_repeated_step_needs_a_second_event() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // u1 viewed twice, u2 once. "view,view" should convert 1 of 2, not 2 of 2.
+    event(&db, "1", "u1", "view", 0).await;
+    event(&db, "2", "u1", "view", 5).await;
+    event(&db, "3", "u2", "view", 0).await;
+
+    let steps: Vec<String> = ["view", "view"].map(String::from).to_vec();
+    let counts = db
+        .store
+        .funnel("acme", &steps, 24, at(-60), at(60))
+        .await
+        .unwrap();
+    assert_eq!(counts, vec![2, 1]);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn issues_group_by_fingerprint_and_show_the_verdict() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    for (id, uid, minute) in [("b1", "u1", 0), ("b2", "u2", 1), ("b3", "u1", 2)] {
+        let env = json!({
+            "signal_id": id, "kind": "bug", "name": "TypeError",
+            "identity": {"distinct_id": uid},
+            "bug": {"fingerprint": "fp-1"},
+        });
+        db.store
+            .insert_raw(&row("acme", id, "bug", at(minute), env))
+            .await
+            .unwrap();
+    }
+    db.store
+        .upsert_issue_state("acme", "fp-1", "resolved")
+        .await
+        .unwrap();
+
+    let issues = db.store.issues("acme", at(-60), at(60), 10).await.unwrap();
+    assert_eq!(issues.len(), 1);
+    let issue = &issues[0];
+    assert_eq!(issue.fingerprint, "fp-1");
+    assert_eq!(issue.count, 3);
+    assert_eq!(issue.affected_users, 2);
+    assert_eq!(issue.latest_signal_id, "b3");
+    assert_eq!(issue.status, "resolved");
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn nul_characters_do_not_make_the_insert_fail() {
+    // Postgres jsonb rejects `\u0000`. A client sending one must not be able
+    // to make its own (or anyone's) writes fail.
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let env = json!({"name": "a\u{0000}b", "body": {"k\u{0000}": "v\u{0000}"}});
+    db.store
+        .insert_raw(&row("acme", "nul", "event", at(0), env))
+        .await
+        .unwrap();
+    let got = db
+        .store
+        .get_envelope(Some("acme"), "nul")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(got["name"].as_str().unwrap().starts_with('a'));
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn hostile_strings_in_filters_are_just_data() {
+    // Breakdown and attribute filters take caller text. It must be bound,
+    // never spliced into SQL.
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    event(&db, "1", "u1", "signup", 0).await;
+    let evil = "x'); DROP TABLE raw_envelopes; --";
+    let _ = db
+        .store
+        .breakdown(
+            "acme",
+            "event",
+            evil,
+            Default::default(),
+            at(-60),
+            at(60),
+            10,
+        )
+        .await;
+    let _ = db
+        .store
+        .timeseries("acme", at(-60), at(60), Some(evil), TimeBucket::Hour)
+        .await;
+    let q = s10_core::store::EnvelopeQuery {
+        tenant_id: Some("acme".into()),
+        attribute_filters: vec![
+            (format!("attributes.{evil}"), evil.into()),
+            ("name".into(), evil.into()),
+        ],
+        limit: 10,
+        ..Default::default()
+    };
+    let _ = db.store.query_envelopes(&q).await;
+    let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM raw_envelopes")
+        .fetch_one(db.store.pool())
+        .await
+        .expect("table still exists");
+    assert_eq!(count, 1);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn notify_cursor_starts_empty_then_round_trips() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = &db.store;
+    assert_eq!(s.get_notify_cursor("sms-bugs:t").await.unwrap(), None);
+    s.set_notify_cursor("sms-bugs:t", 1_000).await.unwrap();
+    s.set_notify_cursor("sms-bugs:t", 2_000).await.unwrap();
+    s.set_notify_cursor("sms-bugs:other", 5).await.unwrap();
+    assert_eq!(
+        s.get_notify_cursor("sms-bugs:t").await.unwrap(),
+        Some(2_000)
+    );
+    assert_eq!(
+        s.get_notify_cursor("sms-bugs:other").await.unwrap(),
+        Some(5)
+    );
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn classified_generation_failures_group_across_requests_and_keep_release_occurrences() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let now = Utc::now().timestamp_millis();
+    let emit = |id: &str, operation: &str, release: &str, outcome: &str, reason: &str, at| {
+        row(
+            "acme",
+            id,
+            "span",
+            at,
+            json!({
+                "name": "ai.generation",
+                "resource": { "service_name": "studio", "service_version": release },
+                "attributes": {
+                    "ai.operation": operation,
+                    "ai.outcome": outcome,
+                    "ai.failure.reason": reason,
+                    "request.id": id,
+                },
+            }),
+        )
+    };
+    for i in 0..100 {
+        db.store
+            .insert_raw(&emit(
+                &format!("request-{i:03}"),
+                "compose",
+                "v2",
+                "failure",
+                "tool_schema",
+                now - 1000 + i,
+            ))
+            .await
+            .unwrap();
+    }
+    let single_issue = db
+        .store
+        .issues("acme", now - 2000, now + 1, 25)
+        .await
+        .unwrap();
+    assert_eq!(single_issue.len(), 1);
+    assert_eq!(single_issue[0].count, 100);
+
+    for (id, release, outcome, reason) in [
+        ("billing", "v2", "failure", "billing"),
+        ("isolated", "v1", "failure", "tool_schema"),
+        ("retry", "v2", "retry", "tool_schema"),
+        ("success", "v2", "success", ""),
+    ] {
+        db.store
+            .insert_raw(&emit(id, "compose", release, outcome, reason, now))
+            .await
+            .unwrap();
+    }
+    let issues = db
+        .store
+        .issues("acme", now - 2000, now + 1, 25)
+        .await
+        .unwrap();
+    assert_eq!(issues.len(), 2);
+    let issue = issues
+        .iter()
+        .find(|issue| issue.title.ends_with("tool_schema"))
+        .unwrap();
+    assert_eq!(
+        (issue.count, issue.latest_signal_id.as_str()),
+        (101, "isolated")
+    );
+
+    let attempts = db
+        .store
+        .query_envelopes(&s10_core::store::EnvelopeQuery {
+            tenant_id: Some("acme".into()),
+            kind: Some("span".into()),
+            attribute_filters: vec![
+                ("ai_issue_fingerprint".into(), issue.fingerprint.clone()),
+                ("resource.service_version".into(), "v2".into()),
+            ],
+            limit: 110,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(attempts.len(), 100);
+
+    let cohorts = db
+        .store
+        .ai_release_cohorts("acme", now - 2000, now + 1, 20)
+        .await
+        .unwrap();
+    assert_eq!(cohorts.len(), 1);
+    assert_eq!(
+        (
+            cohorts[0].release.as_str(),
+            cohorts[0].attempts,
+            cohorts[0].failures
+        ),
+        ("v2", 102, 101)
+    );
+
+    db.store
+        .upsert_issue_state("acme", &issue.fingerprint, "resolved")
+        .await
+        .unwrap();
+    let resolved = db
+        .store
+        .issues("acme", now - 2000, now + 1, 25)
+        .await
+        .unwrap();
+    let resolved_issue = resolved
+        .iter()
+        .find(|row| row.fingerprint == issue.fingerprint)
+        .unwrap();
+    assert_eq!(resolved_issue.status, "resolved");
+    let recurrence_ms = resolved_issue.status_updated_ms.max(now) + 1;
+    db.store
+        .insert_raw(&emit(
+            "recurrence",
+            "compose",
+            "v3",
+            "failure",
+            "tool_schema",
+            recurrence_ms,
+        ))
+        .await
+        .unwrap();
+    let issues = db
+        .store
+        .issues("acme", now - 2000, recurrence_ms + 1, 25)
+        .await
+        .unwrap();
+    assert_eq!(issues[0].fingerprint, issue.fingerprint);
+    assert!(issues[0].last_seen_ms > issues[0].status_updated_ms);
+    assert_eq!(issues[1].status, "open");
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn operation_signals_are_scoped_to_linked_generations_in_the_window() {
+    use s10_core::llm_operations::{report, OperationDimension};
+    use s10_core::store::EnvelopeQuery;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let linked = json!({
+        "name": "ai.generation",
+        "attributes": {"ai.operation_id": "shared", "ai.attempt": 1, "ai.outcome": "success"},
+        "resource": {"service_name": "generator"},
+        "measurements": {"cost_usd": 0.02, "input_tokens": 1, "output_tokens": 0},
+        "trace_context": {"trace_id": "trace-a"}
+    });
+    for (tenant, id, minute, env) in [
+        ("acme", "a", 1, linked.clone()),
+        ("acme", "a", 1, linked.clone()),
+        ("other", "a", 1, linked.clone()),
+        ("acme", "b", 2, linked.clone()),
+        ("acme", "c", 1, json!({"name": "ai.generation"})),
+        (
+            "acme",
+            "d",
+            1,
+            json!({"name": "other.span", "attributes": linked["attributes"]}),
+        ),
+    ] {
+        db.store
+            .insert_raw(&row(tenant, id, "span", at(minute), env))
+            .await
+            .unwrap();
+    }
+    let rows = db
+        .store
+        .operation_signals(&EnvelopeQuery {
+            tenant_id: Some("acme".into()),
+            kind: Some("span".into()),
+            name: Some("ai.generation".into()),
+            from_ms: Some(at(1)),
+            to_ms: Some(at(2)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let data = serde_json::to_value(report(rows, OperationDimension::Service)).unwrap();
+    db.cleanup().await;
+
+    assert_eq!(data["totals"]["operations"], 1);
+    assert_eq!(data["totals"]["attempts"], 1);
+    assert_eq!(data["totals"]["known_cost_per_completed_usd"], 0.02);
+    assert_eq!(data["groups"][0]["key"], "generator");
+    assert_eq!(
+        data["groups"][0]["sample_traces"][0],
+        json!({"tenant_id": "acme", "trace_id": "trace-a"})
+    );
+}

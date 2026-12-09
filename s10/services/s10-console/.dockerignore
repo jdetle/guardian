@@ -1,0 +1,17 @@
+node_modules
+.next
+.git
+*.md
+!content/*.md
+.env*
+
+# Playwright generated output / test tooling — never needed in the image.
+# playwright.config.ts must be excluded along with e2e/: tsconfig includes
+# **/*.ts, so a context that keeps the config but drops e2e/ and the
+# @playwright/test devDependency fails `next build` type-checking.
+test-results
+playwright-report
+blob-report
+e2e
+playwright.config.ts
+*.tsbuildinfo

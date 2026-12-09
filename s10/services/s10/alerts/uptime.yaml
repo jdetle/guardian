@@ -1,0 +1,36 @@
+# Uptime / synthetics checks — run by s10-sentinel at the top of every cycle
+# (before rule evaluation, so `uptime` and `absence` rules see fresh samples).
+#
+# Each check is one HTTP request with a timeout; the result lands in s10 as a
+# `kind=event, name=uptime.check` envelope under the `_platform` tenant with
+# `attributes.check`/`attributes.url` and `measurements.{ok, latency_ms,
+# status_code}`. Availability = mean(ok) over a window — queryable via
+# /v1/metrics/aggregate and rendered on the console /alerts page.
+#
+# Baked into the s10-sentinel binary; S10_UPTIME_CHECKS_PATH overrides.
+version: 1
+
+checks:
+  - name: jdetle-com
+    url: https://jdetle.com/
+    expected_status: 200
+    timeout_ms: 10000
+
+  - name: s10-ingest
+    url: https://ca-s10-ingest.purplewave-fe0ae338.eastus2.azurecontainerapps.io/health
+    expected_status: 200
+    timeout_ms: 10000
+
+  # Internal FQDN — the sentinel job runs inside the Container Apps
+  # Environment, so the internal ingress resolves.
+  - name: s10-query
+    url: http://ca-s10-query/health
+    expected_status: 200
+    timeout_ms: 10000
+
+  # /login renders unauthenticated (/" would 307 there anyway); probing the
+  # public FQDN covers TLS + external ingress end-to-end.
+  - name: s10-console
+    url: https://ca-s10-console.purplewave-fe0ae338.eastus2.azurecontainerapps.io/login
+    expected_status: 200
+    timeout_ms: 10000

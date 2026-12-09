@@ -1,0 +1,53 @@
+{
+  "title": "s10 Source Forwarding Coverage",
+  "version": 2,
+  "owner": "platform-oncall",
+  "refresh_seconds": 60,
+  "description": "Per-source ingest health for third-party adapters (PostHog, GA4, Meta, Stripe, Segment, GitHub, Mixpanel, Sentry-DSN, own).",
+  "panels": [
+    {
+      "id": "events-per-source",
+      "title": "Events / hour, by source",
+      "type": "timeseries",
+      "y_axis": "count",
+      "query": "SELECT toStartOfHour(toDateTime(ingested_at_ms/1000)) AS t, JSONExtractString(envelope, 'source') AS source, count() FROM s10.raw_envelopes WHERE toDateTime(ingested_at_ms/1000) > now() - INTERVAL 24 HOUR GROUP BY t, source ORDER BY t"
+    },
+    {
+      "id": "transport-mix",
+      "title": "Transport mix (received_via)",
+      "type": "pie",
+      "query": "SELECT JSONExtractString(envelope, 'received_via') AS via, count() FROM s10.raw_envelopes WHERE toDateTime(ingested_at_ms/1000) > now() - INTERVAL 6 HOUR GROUP BY via"
+    },
+    {
+      "id": "webhook-latency",
+      "title": "Webhook ingest latency p95 (ms)",
+      "type": "stat",
+      "query": "SELECT quantile(0.95)(ingested_at_ms - toInt64(toUnixTimestamp(toDateTime(JSONExtractString(envelope, 'occurred_at')))*1000)) FROM s10.raw_envelopes WHERE toDateTime(ingested_at_ms/1000) > now() - INTERVAL 1 HOUR AND JSONExtractString(envelope, 'received_via') = 'webhook'"
+    },
+    {
+      "id": "consent-block-rate",
+      "title": "Envelopes rejected at adapter (consent gate) - last 24h",
+      "type": "stat",
+      "query": "SELECT count() FROM s10.raw_envelopes_rejections WHERE reason = 'consent_blocked' AND toDateTime(rejected_at_ms/1000) > now() - INTERVAL 24 HOUR"
+    },
+    {
+      "id": "watermark-state",
+      "title": "Pull-worker watermark age, per (source, tenant)",
+      "type": "table",
+      "query": "SELECT source, tenant_id, last_cursor, dateDiff('minute', last_run_at, now()) AS minutes_since_run FROM s10.forwarding_state ORDER BY minutes_since_run DESC"
+    },
+    {
+      "id": "dedup-drift",
+      "title": "Dedup drift: count(by_source) - count(raw_final), last hour",
+      "type": "stat",
+      "thresholds": { "warn_pct": 0.1, "crit_pct": 0.5 },
+      "query": "WITH (SELECT count() FROM s10.raw_envelopes_by_source WHERE ingested_at_ms > (now() - INTERVAL 1 HOUR) * 1000) AS bs, (SELECT count() FROM s10.raw_envelopes WHERE ingested_at_ms > (now() - INTERVAL 1 HOUR) * 1000) AS final SELECT bs - final AS drift, round(100 * (bs - final) / nullIf(bs, 0), 3) AS drift_pct"
+    },
+    {
+      "id": "source-event-id-coverage",
+      "title": "% of envelopes with source_event_id, by source",
+      "type": "table",
+      "query": "SELECT JSONExtractString(envelope, 'source') AS source, round(100 * countIf(JSONExtractString(envelope, 'source_event_id') != '') / count(), 2) AS coverage_pct, count() AS total FROM s10.raw_envelopes WHERE toDateTime(ingested_at_ms/1000) > now() - INTERVAL 24 HOUR GROUP BY source ORDER BY total DESC"
+    }
+  ]
+}

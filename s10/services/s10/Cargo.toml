@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["s10-core", "s10-ingest", "s10-query", "s10-schema", "s10-rust", "s10-sentinel", "s10-source-runner", "s10-mcp"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.80"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.7", features = ["macros"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "chrono", "json"] }
+reqwest = { version = "0.12", features = ["json"] }
+sentry = { version = "0.48.2", default-features = false, features = ["backtrace", "contexts", "panic", "reqwest", "rustls", "tracing"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.6", features = ["trace", "cors", "limit", "decompression-gzip", "decompression-zstd"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+s10-schema = { path = "s10-schema" }
+pin-project-lite = "0.2"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"

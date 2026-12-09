@@ -1,0 +1,45 @@
+# Per-model USD rates for estimating LLM spend from token counts.
+#
+# Loaded once at process start by s10-core (`pricing.rs`); the baked-in copy is
+# the default and `S10_PRICING_PATH` overrides it. Semantics mirror the
+# console's `lib/llm-cost.ts`: rates are USD per 1M tokens (input / output),
+# matched by provider + longest model-id prefix, with an explicit fallback so
+# estimated spend is never silently zero for an unknown model. Estimates are
+# applied at query time only when a signal carries no recorded `cost_usd`
+# measurement — recorded costs always win.
+#
+# Editing a rate: change it here AND keep the per-row fixture test in
+# `s10-core/src/pricing.rs` in sync — CI fails if any row has no fixture.
+version: 1
+
+# Used when no (provider, model_prefix) row matches. Sonnet-class pricing —
+# the same fallback the console uses.
+fallback:
+  input_per_m: 3
+  output_per_m: 15
+
+rates:
+  # ── Anthropic ──────────────────────────────────────────────────────────────
+  - { provider: anthropic, model_prefix: claude-opus-4, input_per_m: 15, output_per_m: 75 }
+  - { provider: anthropic, model_prefix: claude-sonnet-4, input_per_m: 3, output_per_m: 15 }
+  - { provider: anthropic, model_prefix: claude-haiku-4, input_per_m: 1, output_per_m: 5 }
+  - { provider: anthropic, model_prefix: claude-3-7-sonnet, input_per_m: 3, output_per_m: 15 }
+  - { provider: anthropic, model_prefix: claude-3-5-sonnet, input_per_m: 3, output_per_m: 15 }
+  - { provider: anthropic, model_prefix: claude-3-5-haiku, input_per_m: 0.8, output_per_m: 4 }
+  - { provider: anthropic, model_prefix: claude-3-opus, input_per_m: 15, output_per_m: 75 }
+  - { provider: anthropic, model_prefix: claude-3-haiku, input_per_m: 0.25, output_per_m: 1.25 }
+
+  # ── OpenAI ─────────────────────────────────────────────────────────────────
+  # gpt-4o-mini must sort before gpt-4o by prefix length (longest wins).
+  - { provider: openai, model_prefix: gpt-4o-mini, input_per_m: 0.15, output_per_m: 0.6 }
+  - { provider: openai, model_prefix: gpt-4o, input_per_m: 2.5, output_per_m: 10 }
+  - { provider: openai, model_prefix: gpt-4.1-mini, input_per_m: 0.4, output_per_m: 1.6 }
+  - { provider: openai, model_prefix: gpt-4.1-nano, input_per_m: 0.1, output_per_m: 0.4 }
+  - { provider: openai, model_prefix: gpt-4.1, input_per_m: 2, output_per_m: 8 }
+  - { provider: openai, model_prefix: gpt-5-mini, input_per_m: 0.25, output_per_m: 2 }
+  - { provider: openai, model_prefix: gpt-5-nano, input_per_m: 0.05, output_per_m: 0.4 }
+  - { provider: openai, model_prefix: gpt-5, input_per_m: 1.25, output_per_m: 10 }
+  - { provider: openai, model_prefix: o4-mini, input_per_m: 1.1, output_per_m: 4.4 }
+  - { provider: openai, model_prefix: o3, input_per_m: 2, output_per_m: 8 }
+  - { provider: openai, model_prefix: text-embedding-3-small, input_per_m: 0.02, output_per_m: 0 }
+  - { provider: openai, model_prefix: text-embedding-3-large, input_per_m: 0.13, output_per_m: 0 }

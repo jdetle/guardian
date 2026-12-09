@@ -1,0 +1,40 @@
+# Production image for s10-query.
+# Build context: services/s10/  (az acr build --file services/s10/Dockerfile.query services/s10/)
+# Pin to the bookworm variant so the binary's glibc matches the bookworm-slim
+# runtime below — the unpinned `slim` tag tracks newer Debian (trixie) and
+# produces a GLIBC_2.38 dependency the runtime cannot satisfy.
+FROM rust:1.89-slim-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY s10-core/ s10-core/
+COPY s10-ingest/ s10-ingest/
+COPY s10-query/ s10-query/
+COPY s10-schema/ s10-schema/
+COPY s10-rust/ s10-rust/
+COPY s10-sentinel/ s10-sentinel/
+COPY s10-source-runner/ s10-source-runner/
+COPY s10-mcp/ s10-mcp/
+COPY scrub-rules.yaml ./
+COPY pricing.yaml ./
+COPY migrations/ migrations/
+
+RUN cargo build --release -p s10-query
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/target/release/s10-query /usr/local/bin/s10-query
+
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=5s --retries=5 \
+    CMD curl -sf http://localhost:8080/health || exit 1
+
+USER nobody
+CMD ["s10-query"]

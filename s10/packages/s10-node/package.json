@@ -1,0 +1,40 @@
+{
+  "name": "@jdetle/s10-node",
+  "version": "2.0.0-alpha.4",
+  "description": "S10 Node/Bun server SDK \u2014 v2 ingest client for /v2/envelopes",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build:deps": "cd ../s10-schema && bun run build",
+    "test": "bun run build:deps && bun test src/__tests__",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "bun run build:deps && tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@jdetle/s10-schema": "2.0.0-alpha.2"
+  },
+  "devDependencies": {
+    "bun-types": "latest",
+    "typescript": "^5"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jdetle/guardian.git",
+    "directory": "s10/packages/s10-node"
+  }
+}

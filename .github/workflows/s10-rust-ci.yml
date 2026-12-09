@@ -1,0 +1,69 @@
+name: s10-rust-ci
+
+# Checks every PR that touches s10/services/s10: formatting, clippy, a full type
+# check, and all the tests (unit, HTTP, property, adversarial, and Postgres
+# against a real database). Every step blocks the merge.
+#
+
+on:
+  pull_request:
+    paths:
+      - "s10/services/s10/**"
+      - ".github/workflows/s10-rust-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "s10/services/s10/**"
+      - ".github/workflows/s10-rust-ci.yml"
+
+concurrency:
+  group: s10-rust-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: s10/services/s10
+    # A real Postgres for s10-core/tests/pg_store.rs. Same major version as prod.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: s10
+          POSTGRES_PASSWORD: s10
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U s10"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      S10_TEST_DATABASE_URL: postgres://s10:s10@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable + rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: s10/services/s10
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: cargo check
+        run: cargo check --workspace --all-targets --all-features
+
+      - name: cargo test
+        run: cargo test --workspace --all-features

@@ -1,0 +1,59 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  batch:
+    send_batch_size: 512
+    timeout: 1s
+    send_batch_max_size: 1024
+  filter/drop_health_checks:
+    error_mode: ignore
+    traces:
+      span:
+        - 'attributes["http.route"] == "/health" or attributes["http.route"] == "/ready" or attributes["http.route"] == "/healthz"'
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    policies:
+      - name: errors
+        type: status_code
+        status_code: {status_codes: [ERROR]}
+      - name: slow
+        type: latency
+        latency: {threshold_ms: 500}
+      - name: probabilistic
+        type: probabilistic
+        probabilistic: {sampling_percentage: 25}
+  transform/cardinality_cap:
+    error_mode: ignore
+    metric_statements:
+      - context: metric
+        statements:
+          - limit(attributes, 500, ["service.name", "http.method", "http.status_code", "http.route"])
+
+exporters:
+  otlphttp/s10:
+    endpoint: "${S10_INGEST_URL}"
+    headers:
+      Authorization: "Bearer ${S10_INGEST_KEY}"
+    compression: zstd
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, filter/drop_health_checks, tail_sampling]
+      exporters: [otlphttp/s10]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, transform/cardinality_cap]
+      exporters: [otlphttp/s10]

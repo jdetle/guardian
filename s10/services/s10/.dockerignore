@@ -1,0 +1,14 @@
+# Files not needed in the Rust service build contexts.
+# The Dockerfiles use explicit COPY for: Cargo.toml, Cargo.lock, s10-*/,
+# scrub-rules.yaml, pricing.yaml, migrations/, and alerts/ (rules.yaml +
+# uptime.yaml are include_str!-ed into the s10-sentinel binary) — everything
+# else is noise.
+
+dashboards/
+backup/
+collector/
+openapi.yaml
+openapi.README.md
+GROWTH.md
+tests/
+target/
