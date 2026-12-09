@@ -782,7 +782,7 @@ async function handle(req: Request): Promise<Response> {
       "trace: aggregate query plan = scan + filter",
     ];
     const activity = [
-      { caller: "jdetle@live.com", op: "Microsoft.App/containerApps/restart/action", status: "Failed" },
+      { caller: "operator@example.com", op: "Microsoft.App/containerApps/restart/action", status: "Failed" },
       { caller: "id-aca-runner", op: "Microsoft.KeyVault/vaults/secrets/read", status: "PartialFailure" },
     ];
 

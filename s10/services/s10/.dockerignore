@@ -7,7 +7,7 @@
 dashboards/
 backup/
 collector/
-openapi.yaml
+openapi.*.yaml
 openapi.README.md
 GROWTH.md
 tests/

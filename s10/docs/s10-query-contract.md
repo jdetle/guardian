@@ -3,6 +3,8 @@
 > All shipped query paths run against Postgres `raw_envelopes`. ClickHouse has been
 > retired; the scale-out path is a Postgres scale-out (see `services/s10/GROWTH.md`).
 
+> **Superseded:** the full, current contract is [`services/s10/openapi.query.yaml`](../services/s10/openapi.query.yaml). The table below is historical — funnel, retention and breakdown are live.
+
 Source of truth for routes and handlers until OpenAPI is generated:
 
 ```46:57:services/s10/s10-query/src/main.rs
