@@ -1,0 +1,39 @@
+{
+  "$schema": "https://flagd.dev/schema/v0/flags.json",
+  "flags": {
+    "new-checkout": {
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "off",
+      "targeting": {}
+    },
+    "api-rate-limit-v2": {
+      "state": "ENABLED",
+      "variants": {
+        "low": 100,
+        "medium": 500,
+        "high": 1000
+      },
+      "defaultVariant": "medium",
+      "targeting": {}
+    },
+    "blog-dark-mode": {
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "off",
+      "targeting": {
+        "if": [
+          { "in": [{ "var": "email" }, ["john@example.com"]] },
+          "on",
+          "off"
+        ]
+      }
+    }
+  }
+}

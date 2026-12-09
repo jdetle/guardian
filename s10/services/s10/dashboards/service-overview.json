@@ -1,0 +1,68 @@
+{
+  "title": "s10 Service Overview",
+  "version": 2,
+  "owner": "platform-oncall",
+  "refresh_seconds": 30,
+  "description": "First-look dashboard for s10 ingest + ClickHouse health. Open this when paged.",
+  "panels": [
+    {
+      "id": "envelopes-per-tenant",
+      "title": "Envelopes ingested / 5 min, per tenant",
+      "type": "timeseries",
+      "y_axis": "count",
+      "query": "SELECT toStartOfFiveMinutes(toDateTime(ingested_at_ms/1000)) AS t, tenant_id, count() AS n FROM s10.raw_envelopes WHERE ingested_at_ms > (now() - INTERVAL 6 HOUR) * 1000 GROUP BY t, tenant_id ORDER BY t"
+    },
+    {
+      "id": "kind-breakdown",
+      "title": "Signal kinds (last 1h)",
+      "type": "pie",
+      "query": "SELECT kind, count() FROM s10.raw_envelopes WHERE toDateTime(ingested_at_ms/1000) > now() - INTERVAL 1 HOUR GROUP BY kind"
+    },
+    {
+      "id": "error-rate",
+      "title": "Bug + error signals / 5 min",
+      "type": "timeseries",
+      "y_axis": "count",
+      "query": "SELECT toStartOfFiveMinutes(toDateTime(ingested_at_ms/1000)) AS t, count() FROM s10.raw_envelopes WHERE kind='bug' AND toDateTime(ingested_at_ms/1000) > now() - INTERVAL 6 HOUR GROUP BY t ORDER BY t"
+    },
+    {
+      "id": "rejections",
+      "title": "Cardinality / parse rejections / 5 min",
+      "type": "timeseries",
+      "y_axis": "count",
+      "query": "SELECT toStartOfFiveMinutes(toDateTime(rejected_at_ms/1000)) AS t, reason, count() FROM s10.raw_envelopes_rejections WHERE toDateTime(rejected_at_ms/1000) > now() - INTERVAL 6 HOUR GROUP BY t, reason ORDER BY t"
+    },
+    {
+      "id": "scrub-events",
+      "title": "PII redactions / hour, by rule",
+      "type": "timeseries",
+      "y_axis": "count",
+      "query": "SELECT toStartOfHour(occurred_at) AS t, rule_label, sum(hits) AS hits FROM s10.raw_envelopes_scrub_events WHERE occurred_at > now() - INTERVAL 24 HOUR GROUP BY t, rule_label ORDER BY t"
+    },
+    {
+      "id": "ch-disk-free",
+      "title": "ClickHouse disk free %",
+      "type": "stat",
+      "thresholds": { "warn_below_pct": 30, "crit_below_pct": 20 },
+      "query": "SELECT name, round(100 * free_space / total_space, 1) AS free_pct FROM system.disks"
+    },
+    {
+      "id": "table-row-counts",
+      "title": "Live row counts by table",
+      "type": "table",
+      "query": "SELECT database || '.' || table AS t, sum(rows) AS rows, formatReadableSize(sum(bytes_on_disk)) AS size FROM system.parts WHERE active AND database = 's10' GROUP BY t ORDER BY rows DESC"
+    },
+    {
+      "id": "ttl-tiered-rows",
+      "title": "Rows by storage tier (raw_envelopes)",
+      "type": "table",
+      "query": "SELECT disk_name, sum(rows) AS rows, formatReadableSize(sum(bytes_on_disk)) AS size FROM system.parts WHERE active AND database = 's10' AND table = 'raw_envelopes' GROUP BY disk_name"
+    },
+    {
+      "id": "merge-backlog",
+      "title": "Merge backlog (parts > 5GB unmerged)",
+      "type": "stat",
+      "query": "SELECT count() FROM system.parts WHERE active AND database='s10' AND bytes_on_disk > 5*1024*1024*1024"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "name": "@jdetle/s10-web",
+  "version": "2.0.0-alpha.4",
+  "description": "S10 browser + Edge SDK \u2014 the v2 ingest contract client for web apps",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "test": "bun test src/__tests__",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "bun run build:bundle && bun run build:types",
+    "build:bundle": "bun build ./src/index.ts --outfile dist/index.js --minify --target browser",
+    "build:types": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@jdetle/s10-schema": "2.0.0-alpha.2",
+    "web-vitals": "^4.2.4"
+  },
+  "devDependencies": {
+    "bun-types": "latest",
+    "typescript": "^5"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jdetle/guardian.git",
+    "directory": "s10/packages/s10-web"
+  }
+}

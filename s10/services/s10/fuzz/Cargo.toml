@@ -1,0 +1,52 @@
+[package]
+name = "s10-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+# Coverage-guided fuzzing of the parsers that read untrusted bytes.
+# Needs nightly and cargo-fuzz:
+#   cargo +nightly fuzz run sentry_envelope -- -max_total_time=60
+# See README.md in this directory.
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+s10-core = { path = "../s10-core" }
+s10-ingest = { path = "../s10-ingest" }
+s10-schema = { path = "../s10-schema" }
+serde_json = "1"
+
+# Not part of the main workspace: it builds with nightly + sanitizers.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "sentry_envelope"
+path = "fuzz_targets/sentry_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope_json"
+path = "fuzz_targets/envelope_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scrub_and_fingerprint"
+path = "fuzz_targets/scrub_and_fingerprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vendor_lines"
+path = "fuzz_targets/vendor_lines.rs"
+test = false
+doc = false
+bench = false

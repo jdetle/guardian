@@ -1,0 +1,33 @@
+name: s10-sdk-ci
+
+on:
+  pull_request:
+    paths:
+      - "s10/packages/**"
+      - "s10/package.json"
+      - "s10/bun.lock"
+      - "s10/tsconfig.base.json"
+      - ".github/workflows/s10-sdk-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "s10/packages/**"
+      - "s10/package.json"
+      - "s10/bun.lock"
+      - "s10/tsconfig.base.json"
+      - ".github/workflows/s10-sdk-ci.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: s10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/s10-schema build
+      - run: bun run test:all-ts

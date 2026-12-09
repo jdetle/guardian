@@ -1,0 +1,25 @@
+# Every active flag. CI rejects flags missing required fields.
+flags:
+  - key: new-checkout
+    owner: platform
+    ticket: PLATFORM-42
+    created: 2026-04-17
+    expires: 2026-07-17
+    state: created
+    description: New checkout flow experiment
+
+  - key: api-rate-limit-v2
+    owner: platform
+    ticket: PLATFORM-43
+    created: 2026-04-17
+    expires: 2026-07-17
+    state: created
+    description: Updated API rate limit tiers
+
+  - key: blog-dark-mode
+    owner: platform
+    ticket: PLATFORM-44
+    created: 2026-04-17
+    expires: 2026-07-17
+    state: created
+    description: Dark mode toggle for rust-blog

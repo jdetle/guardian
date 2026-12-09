@@ -1,0 +1,49 @@
+# Production image for s10-source-runner (Container Apps Job — no HTTP server).
+# Build context: services/s10/  (az acr build --file services/s10/Dockerfile.source-runner services/s10/)
+# Pin to the bookworm variant so the binary's glibc matches the bookworm-slim
+# runtime below — the unpinned `slim` tag tracks newer Debian (trixie) and
+# produces a GLIBC_2.38 dependency the runtime cannot satisfy.
+FROM rust:1.89-slim-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY s10-core/ s10-core/
+COPY s10-ingest/ s10-ingest/
+COPY s10-query/ s10-query/
+COPY s10-schema/ s10-schema/
+COPY s10-rust/ s10-rust/
+COPY s10-sentinel/ s10-sentinel/
+COPY s10-source-runner/ s10-source-runner/
+COPY s10-mcp/ s10-mcp/
+COPY scrub-rules.yaml ./
+COPY pricing.yaml ./
+COPY migrations/ migrations/
+
+RUN cargo build --release -p s10-source-runner
+
+FROM debian:bookworm-slim
+
+# Chromium + Node + the Lighthouse / axe-core CLIs are only needed by the
+# synthetic-audit mode (S10_PULL_SOURCE=audit). They add ~500 MB to the image;
+# the audit Job runs on a cron at minExecutions:0 so the cost is the scheduled
+# pull, not a standing replica. Blob / queue / pull modes ignore these binaries.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl chromium chromium-driver \
+    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g --no-audit --no-fund lighthouse @axe-core/cli \
+    && apt-get purge -y curl && apt-get autoremove -y \
+    && npm cache clean --force \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
+
+ENV CHROME_PATH=/usr/bin/chromium
+ENV CHROME_BIN=/usr/bin/chromium
+
+COPY --from=builder /src/target/release/s10-source-runner /usr/local/bin/s10-source-runner
+
+USER nobody
+CMD ["s10-source-runner"]
