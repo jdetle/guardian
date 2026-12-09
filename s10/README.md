@@ -78,3 +78,7 @@ npx playwright test -c playwright.tour.config.ts
 ```
 
 The S10 SDKs retain the license declarations in their package manifests.
+
+## Guardian alerts
+
+Deploy the updated console with its existing Microsoft Entra and S10 Query settings. Guardian uses the console’s device-code sign-in and stores its own eight-hour alert session in the macOS login Keychain. The console keeps the S10 Query admin key on the server. Alerts appear after Sentinel writes its first rule states.

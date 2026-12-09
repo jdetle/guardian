@@ -19,6 +19,10 @@ function newSignalId(): string {
 
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  // These native endpoints handle their own authentication and are polled by Guardian.
+  if (pathname === "/api/guardian/device" || pathname === "/api/guardian/alerts") {
+    return NextResponse.next();
+  }
   const start = Date.now();
 
   // ── Auth guard ───────────────────────────────────────────────────────────
