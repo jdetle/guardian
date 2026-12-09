@@ -23,7 +23,10 @@ import type { SessionClaims } from "@/lib/session";
 
 type FlowStatus = "pending" | "ok" | "error";
 
+type FlowClient = "console" | "guardian";
+
 type Flow = {
+  client: FlowClient;
   userCode: string;
   verificationUri: string;
   message: string;
@@ -69,7 +72,7 @@ export type StartedFlow = {
   message: string;
 };
 
-export async function startDeviceCode(): Promise<StartedFlow> {
+export async function startDeviceCode(client: FlowClient = "console"): Promise<StartedFlow> {
   sweep();
   const flowId = randomUUID();
 
@@ -83,6 +86,7 @@ export async function startDeviceCode(): Promise<StartedFlow> {
       scopes: ["User.Read"],
       deviceCodeCallback: (info) => {
         flows.set(flowId, {
+          client,
           userCode: info.userCode,
           verificationUri: info.verificationUri,
           message: info.message,
@@ -115,6 +119,7 @@ export async function startDeviceCode(): Promise<StartedFlow> {
     .catch((err: unknown) => {
       const flow = flows.get(flowId);
       flows.set(flowId, {
+        client,
         userCode: flow?.userCode ?? "",
         verificationUri: flow?.verificationUri ?? "",
         message: flow?.message ?? "",
@@ -143,9 +148,9 @@ export type PollResult =
   | { status: "ok"; claims: SessionClaims }
   | { status: "error"; error: string };
 
-export function pollDeviceCode(flowId: string): PollResult {
+export function pollDeviceCode(flowId: string, client: FlowClient = "console"): PollResult {
   const flow = flows.get(flowId);
-  if (!flow) return { status: "error", error: "unknown_flow" };
+  if (!flow || flow.client !== client || Date.now() - flow.createdAt >= FLOW_TTL_MS) return { status: "error", error: "unknown_flow" };
   if (flow.status === "ok" && flow.claims) {
     flows.delete(flowId);
     return { status: "ok", claims: flow.claims };

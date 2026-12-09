@@ -31,7 +31,7 @@ export async function verifySession(token: string | undefined): Promise<SessionC
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, key());
-    if (!payload.sub) return null;
+    if (!payload.sub || payload.aud !== undefined) return null;
     return { sub: payload.sub, name: String(payload.name ?? payload.sub) };
   } catch {
     return null;

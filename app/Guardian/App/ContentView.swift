@@ -17,6 +17,10 @@ struct ContentView: View {
                 .tabItem {
                     Label("Docker", systemImage: "shippingbox")
                 }
+            S10AlertsView()
+                .tabItem {
+                    Label("S10 Alerts", systemImage: "bell")
+                }
             SettingsView()
                 .tabItem {
                     Label("Settings", systemImage: "gear")

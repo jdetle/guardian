@@ -2,6 +2,8 @@
 
 [**S10**](s10/README.md) is a sibling project in this repository. It collects and queries telemetry in Postgres.
 
+In the Guardian dashboard, open **S10 Alerts**, enter your S10 console URL, and choose **Sign In with Microsoft**. After you complete the device-code sign-in, Guardian shows the current Sentinel rule states, with firing alerts first. It refreshes once a minute while the tab is open. Both the macOS app and the S10 console need the version that includes this integration.
+
 **Agent resource monitor for AI coding agents** — **Cursor**, **OpenAI Codex**, and **Claude Code** are supported today.
 
 **Keep agents useful—and keep your Mac from melting down.**
