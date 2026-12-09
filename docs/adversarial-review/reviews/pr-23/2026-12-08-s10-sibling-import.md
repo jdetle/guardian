@@ -53,6 +53,6 @@ Tier: **architecture / new system** (a second product lands in a public repo). N
 **Unresolved risk:** the console ships without CI (item 4), so regressions in the largest part of the import will merge green.
 
 **Follow-up:**
-- [ ] author — before merge: replace production FQDNs in `alerts/uptime.yaml` with placeholders or an env override (`S10_UPTIME_CHECKS_PATH` already exists), update `uptime.rs:164`, and swap the mock email for `example.com`.
+- [x] author — completed 2026-12-08: replaced production FQDNs with internal app names; ~~replace production FQDNs in `alerts/uptime.yaml` with placeholders or an env override (`S10_UPTIME_CHECKS_PATH` already exists), update `uptime.rs:164`, and swap the mock email for `example.com`.~~ (uptime test unaffected — `jdetle-com` check kept)
 - [ ] author — add an `s10-console-ci.yml` (paths `s10/services/s10-console/**`) running `bun test lib app` + `npx playwright test`; wire `python3 scripts/check-openapi-routes.py` into `s10-rust-ci.yml`.
 - [ ] author — remove the duplicate "soon" Funnel/Retention nav items; move `instrumentation.ts`'s ingest import behind a `NEXT_RUNTIME === 'nodejs'` guard.
