@@ -33,7 +33,7 @@ S10 is a self-hosted telemetry platform. One service takes in product analytics,
 **Act on it**
 
 - `s10-sentinel` evaluates alert rules and uptime checks and sends notifications. It can text a digest of new or spiking issues, with an optional one-line guess from Claude at the user impact.
-- The [console](services/s10-console/) is a Next.js UI covering all of the above. It includes an **Ask** panel where Claude answers questions in plain English using read-only query tools and returns a chart you can pin to a board.
+- The [console](services/s10-console/) is a Next.js UI covering all of the above. It also serves a token-protected feed of live prod errors (`GET /api/guardian/prod-errors`) for Guardian's **Prod Errors** dashboard tab. The feed is off unless `S10_CONSOLE_GUARDIAN_TOKEN` is set; `S10_CONSOLE_PUBLIC_URL` sets the base of its deep links. It includes an **Ask** panel where Claude answers questions in plain English using read-only query tools and returns a chart you can pin to a board.
 - `s10-mcp` gives coding agents the same read access (`query_signals`, `aggregate_signals`, `recent_bugs`, `get_bug_context`, `get_logs`, `list_tenants`). `switch_mode` lets an agent preview what a lower role can see.
 - Feature flags use OpenFeature ([`@s10/openfeature`](packages/s10-openfeature/)). Flags are evaluated by flagd from versioned JSON, and a baked-in snapshot is used when flagd is unavailable.
 - Reverse ETL can send conversions back to Meta's Conversions API. It is off by default.

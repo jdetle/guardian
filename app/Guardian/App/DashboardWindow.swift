@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The full dashboard (System / Sessions / Docker / Settings), opened from the menu.
+/// The full dashboard (System / Sessions / Prod Errors / Docker / Settings), opened from the menu.
 /// It is an ordinary AppKit window rather than a SwiftUI `WindowGroup` scene, because a
 /// scene would open at every launch and the app is meant to start silently in the menu bar.
 @MainActor

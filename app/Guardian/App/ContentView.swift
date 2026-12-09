@@ -13,6 +13,11 @@ struct ContentView: View {
                 .tabItem {
                     Label("Sessions", systemImage: "list.bullet.rectangle")
                 }
+            ProdErrorsView()
+                .environmentObject(ProdErrorsClient.shared)
+                .tabItem {
+                    Label("Prod Errors", systemImage: "exclamationmark.octagon")
+                }
             DockerView()
                 .tabItem {
                     Label("Docker", systemImage: "shippingbox")
