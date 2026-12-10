@@ -2,9 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { SESSION_COOKIE, verifySession } from "@/lib/session";
 
-// Everything is gated behind a session except the login page. The sign-in
-// server actions post to /login itself, so no extra paths are exempted.
-const PUBLIC_PATHS = ["/login"];
+// Everything is gated behind a session except the login page and the Guardian
+// feed. The sign-in server actions post to /login itself. /api/guardian/ routes
+// check their own bearer token (S10_CONSOLE_GUARDIAN_TOKEN) instead of a cookie.
+const PUBLIC_PATHS = ["/login", "/api/guardian"];
 
 // ── ULID helper (Web Crypto — works in any Next.js runtime) ──────────────────
 
@@ -36,6 +37,9 @@ export async function proxy(req: NextRequest) {
     const loginUrl = new URL("/login", req.url);
     return NextResponse.redirect(loginUrl);
   }
+
+  // Guardian polls its feed every minute; that is machine traffic, not a page view.
+  if (pathname.startsWith("/api/guardian/")) return NextResponse.next();
 
   // ── Page view telemetry (fire-and-forget) ────────────────────────────────
   const ingestUrl = process.env.S10_INGEST_URL?.replace(/\/$/, "");

@@ -13,6 +13,9 @@ export const SESSION_COOKIE = "s10c_session";
 
 export const STORAGE_STATE = "e2e/.auth/operator.json";
 
+/** Bearer for the Guardian feed (/api/guardian/prod-errors) — test-only. */
+export const GUARDIAN_TOKEN = "playwright-guardian-token-not-a-real-secret";
+
 /** Env handed to the Next dev server so it talks to the mock backend only. */
 export const NEXT_ENV: Record<string, string> = {
   S10_QUERY_URL: MOCK_URL,
@@ -25,4 +28,5 @@ export const NEXT_ENV: Record<string, string> = {
   // Force the Ask server action into mock mode so the e2e demo doesn't need a
   // real ANTHROPIC_API_KEY and never burns credits in CI.
   S10_CONSOLE_SONNET_MOCK: "1",
+  S10_CONSOLE_GUARDIAN_TOKEN: GUARDIAN_TOKEN,
 };
