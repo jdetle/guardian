@@ -32,24 +32,24 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: Binding<Destination?>(
-                get: { destination },
-                set: { if let selection = $0 { destination = selection } }
-            )) {
-                Section("This Mac") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    sidebarHeading("This Mac")
                     entry(.system, shortcut: "1")
                     entry(.sessions, shortcut: "2")
                     entry(.docker, shortcut: "3")
-                }
-                Section("S10") {
+                    sidebarHeading("S10")
                     entry(.errors, shortcut: "4")
                     entry(.alerts, shortcut: "5")
-                }
-                Section {
+                    Rectangle()
+                        .fill(DashboardPalette.hairline)
+                        .frame(height: 1)
+                        .padding(.vertical, 10)
                     entry(.settings, shortcut: ",")
                 }
+                .padding(10)
             }
-            .listStyle(.sidebar)
+            .background(DashboardPalette.sidebar)
             .navigationSplitViewColumnWidth(min: 145, ideal: 175, max: 215)
         } detail: {
             Group {
@@ -62,20 +62,49 @@ struct ContentView: View {
                 case .settings: SettingsView()
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DashboardPalette.canvas)
             .navigationTitle(destination.title)
         }
         .frame(minWidth: 700, minHeight: 500)
+        .tint(DashboardPalette.series)
+        .buttonStyle(GuardianControlStyle())
+    }
+
+    private func sidebarHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 9)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func entry(_ item: Destination, shortcut: KeyEquivalent) -> some View {
         Button {
             destination = item
         } label: {
-            Label(item.title, systemImage: item.icon)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Image(systemName: item.icon)
+                    .frame(width: 15)
+                    .accessibilityHidden(true)
+                Text(item.title)
+            }
+            .font(.callout.weight(destination == item ? .semibold : .regular))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(destination == item ? DashboardPalette.selection : .clear)
+            .overlay(alignment: .leading) {
+                if destination == item {
+                    Rectangle().fill(DashboardPalette.series).frame(width: 2)
+                }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .tag(item)
+        .accessibilityAddTraits(destination == item ? .isSelected : [])
         .keyboardShortcut(shortcut, modifiers: .command)
     }
 }

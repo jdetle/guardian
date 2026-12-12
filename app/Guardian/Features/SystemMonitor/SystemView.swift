@@ -31,7 +31,7 @@ struct SystemDashboard: View {
     private var hasSample: Bool { !state.sampledAt.isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             statusHeader
             notices
             vitals
@@ -81,9 +81,10 @@ struct SystemDashboard: View {
         let color = live ? state.pressure.color : DashboardPalette.inactive
         return HStack(alignment: .top, spacing: 14) {
             Image(systemName: live ? state.pressure.symbol : "shield.slash")
-                .font(.system(size: 34))
+                .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(color)
-                .frame(width: 44)
+                .accessibilityHidden(true)
+                .padding(.top, 4)
             VStack(alignment: .leading, spacing: 3) {
                 Text(live ? state.pressure.title : hasSample ? "Guardian is offline" : "Waiting for the first sample")
                     .font(.title.weight(.semibold))
@@ -114,14 +115,15 @@ struct SystemDashboard: View {
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.trailing)
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(color.opacity(0.35))
-        )
+        .overlay(alignment: .leading) {
+            Rectangle().fill(color).frame(width: 2)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(DashboardPalette.hairline).frame(height: 1)
+        }
         .accessibilityElement(children: .combine)
     }
 
@@ -181,7 +183,7 @@ struct SystemDashboard: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DashboardPalette.card)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay { Rectangle().strokeBorder(DashboardPalette.hairline) }
     }
 
     // MARK: - Readings
@@ -214,10 +216,13 @@ struct SystemDashboard: View {
         Button {
             selectedMetric = reading
         } label: {
-            tile.overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(activeMetric == reading ? DashboardPalette.series : .clear, lineWidth: 2)
-            }
+            tile
+                .background(activeMetric == reading ? DashboardPalette.selection : .clear)
+                .overlay(alignment: .top) {
+                    if activeMetric == reading {
+                        Rectangle().fill(DashboardPalette.series).frame(height: 2)
+                    }
+                }
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(activeMetric == reading ? .isSelected : [])
@@ -347,8 +352,8 @@ struct SystemDashboard: View {
             if let b = state.memoryBreakdown, b.totalGb > 0 {
                 SegmentedBar(segments: [
                     BarSegment(name: "Apps", value: b.appGb, color: DashboardPalette.series, label: DashboardFormat.gb(b.appGb)),
-                    BarSegment(name: "Wired (system)", value: b.wiredGb, color: DashboardPalette.seriesOrange, label: DashboardFormat.gb(b.wiredGb)),
-                    BarSegment(name: "Compressed", value: b.compressedGb, color: DashboardPalette.seriesAqua, label: DashboardFormat.gb(b.compressedGb)),
+                    BarSegment(name: "Wired (system)", value: b.wiredGb, color: DashboardPalette.wired, label: DashboardFormat.gb(b.wiredGb)),
+                    BarSegment(name: "Compressed", value: b.compressedGb, color: DashboardPalette.compressed, label: DashboardFormat.gb(b.compressedGb)),
                     BarSegment(name: "Cached files", value: b.cachedGb, color: DashboardPalette.neutralStrong, label: DashboardFormat.gb(b.cachedGb)),
                     BarSegment(name: "Free", value: b.freeGb, color: DashboardPalette.neutralSoft, label: DashboardFormat.gb(b.freeGb)),
                 ])

@@ -125,26 +125,14 @@ struct HistoryChart: View {
 
         return Chart {
             ForEach(runs) { item in
-                AreaMark(
-                    x: .value("Time", item.point.date),
-                    y: .value(metric.axisTitle, metric.value(item.point)),
-                    series: .value("Run", item.run),
-                    stacking: .unstacked
-                )
-                .foregroundStyle(
-                    .linearGradient(
-                        colors: [DashboardPalette.series.opacity(0.22), DashboardPalette.series.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
                 LineMark(
                     x: .value("Time", item.point.date),
                     y: .value(metric.axisTitle, metric.value(item.point)),
                     series: .value("Run", item.run)
                 )
                 .foregroundStyle(DashboardPalette.series)
-                .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+                .interpolationMethod(.linear)
+                .lineStyle(StrokeStyle(lineWidth: 1.5))
             }
 
             if let limits {
@@ -153,7 +141,7 @@ struct HistoryChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 RuleMark(y: .value("Critical limit", limits.critical))
                     .foregroundStyle(DashboardPalette.critical)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
             }
 
             if let selected {
@@ -171,7 +159,8 @@ struct HistoryChart: View {
                     x: .value("Time", selected.date),
                     y: .value(metric.axisTitle, metric.value(selected))
                 )
-                .symbolSize(60)
+                .symbol(.square)
+                .symbolSize(32)
                 .foregroundStyle(DashboardPalette.series)
             }
         }
@@ -271,11 +260,8 @@ struct HistoryChart: View {
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color(nsColor: .windowBackgroundColor))
-                .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
-        )
+        .background(DashboardPalette.card)
+        .overlay { Rectangle().strokeBorder(DashboardPalette.hairline) }
     }
 
     // MARK: - Level strip
@@ -300,33 +286,49 @@ struct HistoryChart: View {
     }
 
     private var legend: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 5) {
-                Text("Level")
-                ForEach([PressureLevel.clear, .strained, .critical], id: \.self) { level in
-                    HStack(spacing: 3) {
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(level.color)
-                            .frame(width: 10, height: 4)
-                        Text(level.rawValue)
-                    }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                pressureLegend
+                thresholdLegend
             }
-            if let limits = metric.limits(thresholds) {
-                limitKey(color: DashboardPalette.warning, text: "strained \(metric.limitText(limits.strained))")
-                limitKey(color: DashboardPalette.critical, text: "critical \(metric.limitText(limits.critical))")
+            VStack(alignment: .leading, spacing: 5) {
+                pressureLegend
+                thresholdLegend
             }
-            Spacer(minLength: 0)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func limitKey(color: Color, text: String) -> some View {
+    private var pressureLegend: some View {
+        HStack(spacing: 6) {
+            Text("Level")
+            ForEach([PressureLevel.clear, .strained, .critical], id: \.self) { level in
+                HStack(spacing: 3) {
+                    Rectangle()
+                        .fill(level.color)
+                        .frame(width: 10, height: 4)
+                    Text(level.rawValue)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var thresholdLegend: some View {
+        if let limits = metric.limits(thresholds) {
+            HStack(spacing: 10) {
+                limitKey(color: DashboardPalette.warning, text: "strained \(metric.limitText(limits.strained))")
+                limitKey(color: DashboardPalette.critical, dash: [2, 3], text: "critical \(metric.limitText(limits.critical))")
+            }
+        }
+    }
+
+    private func limitKey(color: Color, dash: [CGFloat] = [5, 4], text: String) -> some View {
         HStack(spacing: 4) {
             Line()
-                .stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                .stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: dash))
                 .frame(width: 16, height: 2)
             Text(text)
         }
@@ -433,7 +435,6 @@ struct WeekChart: View {
                 width: .ratio(0.55)
             )
             .foregroundStyle(by: .value("Level", slice.level))
-            .cornerRadius(2)
         }
         .chartForegroundStyleScale(
             domain: Self.levels,

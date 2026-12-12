@@ -32,7 +32,7 @@ struct S10AlertsView: View {
                     let date = Date(timeIntervalSince1970: evaluated / 1000)
                     Text("Rules last evaluated \(date.formatted(date: .omitted, time: .shortened))")
                         .font(.caption)
-                        .foregroundStyle(Date().timeIntervalSince(date) > 900 ? Color.orange : .secondary)
+                        .foregroundStyle(Date().timeIntervalSince(date) > 900 ? DashboardPalette.warning : .secondary)
                 }
                 if message != nil && alerts.isEmpty && !refreshing {
                     ContentUnavailableView("Alerts unavailable", systemImage: "exclamationmark.triangle")
@@ -44,7 +44,7 @@ struct S10AlertsView: View {
                     List(alerts) { alert in
                         HStack {
                             Image(systemName: alert.status == "firing" ? "bell.badge.fill" : "checkmark.circle")
-                                .foregroundStyle(alert.status == "firing" ? .orange : .secondary)
+                                .foregroundStyle(alert.status == "firing" ? DashboardPalette.warning : .secondary)
                             VStack(alignment: .leading) {
                                 Text(alert.title.isEmpty ? alert.rule_id : alert.title).font(.headline)
                                 Text(alert.tenant_id).foregroundStyle(.secondary)
@@ -61,7 +61,7 @@ struct S10AlertsView: View {
                 Text("Connect to S10").font(.headline)
                 TextField("Console URL", text: $address, prompt: Text("https://console.example.com"))
                     .disabled(signIn != nil)
-                    .textFieldStyle(.roundedBorder)
+                    .guardianField()
                 if let device {
                     Text("Enter this code in Microsoft’s sign-in page.")
                     Text(device.userCode).font(.title.monospaced()).textSelection(.enabled)

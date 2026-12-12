@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The surface every dashboard section sits on.
+/// A dashboard section separated from its neighbors by a single rule.
 struct DashboardCard<Content: View>: View {
     var title: String?
     var trailing: String?
@@ -28,14 +28,11 @@ struct DashboardCard<Content: View>: View {
             }
             content
         }
-        .padding(16)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DashboardPalette.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(DashboardPalette.hairline)
-        )
+        .overlay(alignment: .top) {
+            Rectangle().fill(DashboardPalette.hairline).frame(height: 1)
+        }
     }
 }
 
@@ -68,8 +65,6 @@ struct VitalTile: View {
     let fraction: Double
     /// 0...1 positions of the limits on the meter.
     var limits: [Double] = []
-    /// 0...1 values, oldest first. Empty hides the sparkline.
-    var trend: [Double] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -83,7 +78,7 @@ struct VitalTile: View {
                 }
             }
             Text(value)
-                .font(.system(size: 26, weight: .semibold))
+                .font(.system(size: 26, weight: .medium).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
@@ -96,22 +91,14 @@ struct VitalTile: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            if trend.count > 2 {
-                Sparkline(values: trend)
-                    .frame(height: 26)
-            }
             // Tiles in a row share a height; the meter stays on the bottom edge.
             Spacer(minLength: 0)
             Meter(fraction: fraction, color: status.color, limits: limits)
         }
-        .padding(14)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DashboardPalette.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(DashboardPalette.hairline)
-        )
+        .overlay { Rectangle().strokeBorder(DashboardPalette.hairline) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title): \(value), \(statusText). \(details.joined(separator: ". "))")
     }
@@ -127,11 +114,11 @@ struct Meter: View {
         GeometryReader { geo in
             let width = geo.size.width
             ZStack(alignment: .leading) {
-                Capsule()
+                Rectangle()
                     .fill(DashboardPalette.track)
-                Capsule()
+                Rectangle()
                     .fill(color)
-                    .frame(width: max(4, width * min(max(fraction, 0), 1)))
+                    .frame(width: width * min(max(fraction, 0), 1))
                 ForEach(limits.filter { $0 > 0.02 && $0 < 0.98 }, id: \.self) { limit in
                     Rectangle()
                         .fill(Color.primary.opacity(0.55))
@@ -143,51 +130,6 @@ struct Meter: View {
         }
         .frame(height: 6)
         .padding(.vertical, 2)
-    }
-}
-
-/// A small trend line on a fixed 0...1 scale, so tiles can be compared at a glance.
-struct Sparkline: View {
-    let values: [Double]
-
-    var body: some View {
-        GeometryReader { geo in
-            let points = Self.points(values, in: geo.size)
-            if points.count > 1 {
-                ZStack {
-                    Path { path in
-                        path.move(to: CGPoint(x: points[0].x, y: geo.size.height))
-                        points.forEach { path.addLine(to: $0) }
-                        path.addLine(to: CGPoint(x: points[points.count - 1].x, y: geo.size.height))
-                        path.closeSubpath()
-                    }
-                    .fill(DashboardPalette.series.opacity(0.12))
-                    Path { path in
-                        path.move(to: points[0])
-                        points.dropFirst().forEach { path.addLine(to: $0) }
-                    }
-                    .stroke(DashboardPalette.series, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-                }
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private static func points(_ values: [Double], in size: CGSize) -> [CGPoint] {
-        guard values.count > 1, size.width > 0 else { return [] }
-        let step = size.width / CGFloat(values.count - 1)
-        // Leave a pixel at each edge so the stroke is not clipped.
-        let height = max(size.height - 2, 1)
-        return values.enumerated().map { index, value in
-            CGPoint(x: CGFloat(index) * step, y: 1 + height * (1 - min(max(value, 0), 1)))
-        }
-    }
-
-    /// At most `count` values, evenly spaced, always keeping the newest.
-    static func thin(_ values: [Double], to count: Int = 60) -> [Double] {
-        guard values.count > count, count > 1 else { return values }
-        let stride = Double(values.count - 1) / Double(count - 1)
-        return (0..<count).map { values[Int((Double($0) * stride).rounded())] }
     }
 }
 
@@ -222,14 +164,13 @@ struct SegmentedBar: View {
                     }
                 }
                 .frame(width: geo.size.width, alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
             .frame(height: 14)
 
             VStack(spacing: 5) {
                 ForEach(segments) { segment in
                     HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2)
+                        Rectangle()
                             .fill(segment.color)
                             .frame(width: 10, height: 10)
                         Text(segment.name)
@@ -274,10 +215,10 @@ struct RankedRow: View {
             .font(.callout)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(DashboardPalette.track)
-                    Capsule()
+                    Rectangle().fill(DashboardPalette.track)
+                    Rectangle()
                         .fill(DashboardPalette.series)
-                        .frame(width: max(3, geo.size.width * min(max(fraction, 0), 1)))
+                        .frame(width: geo.size.width * min(max(fraction, 0), 1))
                 }
             }
             .frame(height: 4)

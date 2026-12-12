@@ -1,46 +1,36 @@
 import AppKit
 import SwiftUI
 
-/// Colors for the dashboard. Chart series and status use separate sets, so a status color
-/// never doubles as "the third series"; each has a light and a dark step.
+/// Neutral surfaces and ink for the dashboard and menu bar.
 enum DashboardPalette {
-    /// The single-series color: trend lines, sparklines, ranked bars.
-    static let series = Color(light: 0x2A78D6, dark: 0x3987E5)
-    /// Second and third categorical colors, used where parts of a whole are told apart.
-    static let seriesOrange = Color(light: 0xEB6834, dark: 0xD95926)
-    static let seriesAqua = Color(light: 0x1BAF7A, dark: 0x199E70)
-    /// Parts that are not "in use": cached and free memory.
+    static let canvas = Color(lightGray: 0.96, darkGray: 0.10)
+    static let sidebar = Color(lightGray: 0.92, darkGray: 0.13)
+    static let card = Color(lightGray: 0.99, darkGray: 0.15)
+    static let hairline = Color(lightGray: 0.81, darkGray: 0.29)
+    static let selection = Color(lightGray: 0.89, darkGray: 0.23)
+    static let track = Color(lightGray: 0.87, darkGray: 0.21)
+
+    static let series = Color(lightGray: 0.15, darkGray: 0.88)
+    static let good = Color(lightGray: 0.48, darkGray: 0.57)
+    static let warning = Color(lightGray: 0.34, darkGray: 0.72)
+    static let critical = series
+    static let inactive = good
+
+    static let wired = Color.primary.opacity(0.64)
+    static let compressed = Color.primary.opacity(0.45)
     static let neutralStrong = Color.primary.opacity(0.30)
-    static let neutralSoft = Color.primary.opacity(0.12)
-
-    static let good = Color(light: 0x0CA30C, dark: 0x0CA30C)
-    static let warning = Color(light: 0xFAB219, dark: 0xFAB219)
-    static let critical = Color(light: 0xD03B3B, dark: 0xE66767)
-    static let inactive = Color.gray
-
-    static let card = Color(nsColor: .controlBackgroundColor)
-    static let hairline = Color.primary.opacity(0.08)
-    static let track = Color.primary.opacity(0.10)
+    static let neutralSoft = Color.primary.opacity(0.16)
 }
 
-extension Color {
-    /// A color with separate light and dark values, given as 0xRRGGBB.
-    init(light: UInt32, dark: UInt32) {
+private extension Color {
+    init(lightGray: CGFloat, darkGray: CGFloat) {
         self.init(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return NSColor(rgb: isDark ? dark : light)
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(srgbRed: dark ? darkGray : lightGray,
+                           green: dark ? darkGray : lightGray,
+                           blue: dark ? darkGray : lightGray,
+                           alpha: 1)
         })
-    }
-}
-
-private extension NSColor {
-    convenience init(rgb: UInt32) {
-        self.init(
-            srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
-            green: CGFloat((rgb >> 8) & 0xFF) / 255,
-            blue: CGFloat(rgb & 0xFF) / 255,
-            alpha: 1
-        )
     }
 }
 
@@ -130,5 +120,32 @@ enum DashboardFormat {
         if minutes < 60 { return "\(minutes) min" }
         let rest = minutes % 60
         return rest == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(rest) min"
+    }
+}
+
+extension View {
+    func guardianField() -> some View {
+        self
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(DashboardPalette.card)
+            .overlay { Rectangle().strokeBorder(DashboardPalette.hairline).allowsHitTesting(false) }
+    }
+}
+
+/// Bordered actions share the same square geometry as text fields and selection rows.
+struct GuardianControlStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(configuration.isPressed ? DashboardPalette.selection : DashboardPalette.card)
+            .overlay { Rectangle().strokeBorder(DashboardPalette.hairline).allowsHitTesting(false) }
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.5)
     }
 }

@@ -54,8 +54,8 @@ struct ProdErrorsView: View {
                     .font(.caption.bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(n == 0 && s10.feed.map(isComplete) == true && s10.status == .ok ? Color.green.opacity(0.2) : Color.secondary.opacity(0.12))
-                    .clipShape(Capsule())
+                    .background(n == 0 && s10.feed.map(isComplete) == true && s10.status == .ok ? DashboardPalette.good.opacity(0.2) : Color.secondary.opacity(0.12))
+
             }
             Spacer()
             Picker("Window", selection: $s10.windowMinutes) {
@@ -94,7 +94,7 @@ struct ProdErrorsView: View {
                     Table(feed.errors, selection: $selectedIssue) {
                         TableColumn("Error") { (e: ProdError) in
                             HStack(spacing: 6) {
-                                Circle()
+                                Rectangle()
                                     .fill(severityColor(e.severity))
                                     .frame(width: 7, height: 7)
                                 Text(e.title)
@@ -103,7 +103,7 @@ struct ProdErrorsView: View {
                                 if e.regressed {
                                     Text("regressed")
                                         .font(.caption2.bold())
-                                        .foregroundStyle(.orange)
+                                        .foregroundStyle(DashboardPalette.warning)
                                 }
                             }
                         }
@@ -169,13 +169,13 @@ struct ProdErrorsView: View {
         HStack(spacing: 8) {
             if case .failed(let message) = s10.status {
                 Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DashboardPalette.warning)
             } else if let t = s10.lastFetched {
                 Text("Updated \(t.formatted(date: .omitted, time: .shortened)) · \(feed.successfulTenants) of \(feed.tenantsChecked) tenants · \(windowLabel(feed.windowMs))")
             }
             if !feed.tenantFailures.isEmpty {
                 Text("· couldn't read: \(feed.tenantFailures.joined(separator: ", "))")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DashboardPalette.warning)
             }
             if feed.hasMore == true {
                 Text("\(feed.errors.count) shown · More available")
@@ -213,9 +213,9 @@ struct ProdErrorsView: View {
     private func severityColor(_ severity: String) -> Color {
         switch severity.lowercased() {
         case "fatal", "critical": return .purple
-        case "error": return .red
-        case "warning", "warn": return .orange
-        default: return .gray
+        case "error": return DashboardPalette.critical
+        case "warning", "warn": return DashboardPalette.warning
+        default: return DashboardPalette.inactive
         }
     }
 
@@ -237,13 +237,15 @@ private struct ConnectSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("s10 Console Connection").font(.headline)
             TextField("Console URL", text: $url, prompt: Text("https://console.example.com"))
+                .guardianField()
             SecureField("Feed token", text: $token, prompt: Text(s10.hasToken ? "Saved in Keychain. Leave blank to keep it." : "S10_CONSOLE_GUARDIAN_TOKEN"))
+                .guardianField()
             Text("The token is the console's S10_CONSOLE_GUARDIAN_TOKEN. Guardian keeps it in your login Keychain.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let connectionError {
                 Label(connectionError, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(DashboardPalette.critical)
             }
             HStack {
                 if s10.hasToken {

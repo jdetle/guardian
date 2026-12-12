@@ -19,14 +19,14 @@ struct MenuBarView: View {
                 notice(
                     "guardiand is not reporting. The numbers below are old and the gates are off.",
                     detail: "Restart it: bash scripts/install.sh",
-                    color: .orange
+                    color: DashboardPalette.warning
                 )
             }
             if let problem = client.state.configProblems.first, !client.isStale {
                 notice(
                     "Config problem: \(problem)",
                     detail: "Details: ~/.guardian/guardian config check",
-                    color: .orange
+                    color: DashboardPalette.warning
                 )
             }
 
@@ -61,6 +61,9 @@ struct MenuBarView: View {
         }
         .padding()
         .frame(width: 360)
+        .background(DashboardPalette.canvas)
+        .tint(DashboardPalette.series)
+        .buttonStyle(GuardianControlStyle())
         .onAppear {
             client.loadPromptControls()
             client.loadStats()
@@ -77,7 +80,7 @@ struct MenuBarView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Circle()
+                Rectangle()
                     .fill(pressureColor)
                     .frame(width: 8, height: 8)
                 Text("Guardian")
@@ -89,7 +92,6 @@ struct MenuBarView: View {
                     .padding(.vertical, 2)
                     .background(pressureColor.opacity(0.2))
                     .foregroundStyle(pressureColor)
-                    .clipShape(Capsule())
             }
             if client.isStale {
                 Text("Prompt gates are inactive.").font(.caption).foregroundStyle(.secondary)
@@ -122,7 +124,7 @@ struct MenuBarView: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(color.opacity(0.15)))
+        .background(Rectangle().fill(color.opacity(0.15)))
     }
 
     // MARK: - Overrides
@@ -185,7 +187,7 @@ struct MenuBarView: View {
             if let error = client.promptControlError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(DashboardPalette.critical)
             }
         }
     }
@@ -250,8 +252,8 @@ struct MenuBarView: View {
             Text(label)
                 .font(.caption)
                 .frame(width: 80, alignment: .leading)
-            ProgressView(value: min(max(progress, 0), 1))
-                .tint(tint ?? progressColor(progress))
+            Meter(fraction: progress, color: tint ?? progressColor(progress))
+                .accessibilityHidden(true)
             Text(value)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -322,7 +324,7 @@ struct MenuBarView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Hooks from an older Guardian in \(behind.map(\.label).joined(separator: ", ")), so their sessions are not followed fully.")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(DashboardPalette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     if client.installingHooks {
@@ -421,7 +423,7 @@ struct MenuBarView: View {
             if let error = client.diskScanError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(DashboardPalette.critical)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -621,7 +623,7 @@ struct MenuBarView: View {
             Spacer(minLength: 0)
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(isOn.wrappedValue ? 0.12 : 0.05)))
+        .background(Rectangle().fill(Color.primary.opacity(isOn.wrappedValue ? 0.12 : 0.05)))
         .contentShape(Rectangle())
         .onTapGesture {
             if canTick { isOn.wrappedValue.toggle() }
@@ -651,7 +653,7 @@ struct MenuBarView: View {
             finderButton(target)
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(isOn.wrappedValue ? 0.12 : 0.05)))
+        .background(Rectangle().fill(Color.primary.opacity(isOn.wrappedValue ? 0.12 : 0.05)))
         .contentShape(Rectangle())
         .onTapGesture {
             if client.deletingPaths.isEmpty { isOn.wrappedValue.toggle() }
@@ -678,7 +680,7 @@ struct MenuBarView: View {
             }
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+        .background(Rectangle().fill(Color.primary.opacity(0.05)))
     }
 
     /// Work out what a save would do, then ask. Nothing is changed before the answer.
@@ -765,7 +767,7 @@ struct MenuBarView: View {
             .help("Copy: \(target.remove)")
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+        .background(Rectangle().fill(Color.primary.opacity(0.05)))
     }
 
     private func targetText(_ target: DiskTarget) -> some View {
@@ -784,7 +786,7 @@ struct MenuBarView: View {
                     .truncationMode(.middle)
                 Text(target.detailText)
                     .font(.caption2)
-                    .foregroundStyle(target.regenerates ? Color.secondary : Color.orange)
+                    .foregroundStyle(target.regenerates ? Color.secondary : DashboardPalette.warning)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(target.detailText)
@@ -862,7 +864,7 @@ struct MenuBarView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                            .background(Rectangle().fill(Color.primary.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -875,25 +877,20 @@ struct MenuBarView: View {
     // MARK: - Colors
 
     private var pressureColor: Color {
-        if client.isStale { return .gray }
-        switch client.state.pressure {
-        case .clear: return .green
-        case .strained: return .yellow
-        case .critical: return .red
-        }
+        client.isStale ? DashboardPalette.inactive : client.state.pressure.color
     }
 
     private var diskColor: Color {
         switch client.state.disk.level {
-        case "critical": return .red
-        case "warn": return .yellow
-        default: return .green
+        case "critical": return DashboardPalette.critical
+        case "warn": return DashboardPalette.warning
+        default: return DashboardPalette.good
         }
     }
 
     private func progressColor(_ value: Double) -> Color {
-        if value > 0.9 { return .red }
-        if value > 0.7 { return .yellow }
-        return .green
+        if value > 0.9 { return DashboardPalette.critical }
+        if value > 0.7 { return DashboardPalette.warning }
+        return DashboardPalette.good
     }
 }

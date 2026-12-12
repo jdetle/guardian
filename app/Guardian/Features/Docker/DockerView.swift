@@ -54,8 +54,8 @@ struct DockerView: View {
 
                     TableColumn("Status") { container in
                         HStack(spacing: 4) {
-                            Circle()
-                                .fill(container.state == "running" ? .green : .orange)
+                            Rectangle()
+                                .fill(container.state == "running" ? DashboardPalette.good : DashboardPalette.warning)
                                 .frame(width: 6, height: 6)
                             Text(container.state.capitalized)
                                 .font(.caption)

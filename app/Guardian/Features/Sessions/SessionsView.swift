@@ -124,9 +124,9 @@ struct SessionsView: View {
     private func activityBadge(_ activity: SessionRecord.Activity) -> some View {
         let color: Color = {
             switch activity {
-            case .working: return .blue
-            case .idle: return .green
-            case .dormant, .ended: return .gray
+            case .working: return DashboardPalette.series
+            case .idle: return DashboardPalette.good
+            case .dormant, .ended: return DashboardPalette.inactive
             }
         }()
         Text(activity.rawValue.capitalized)
@@ -135,7 +135,6 @@ struct SessionsView: View {
             .padding(.vertical, 2)
             .background(color.opacity(0.15))
             .foregroundStyle(color)
-            .clipShape(Capsule())
     }
 
     @ViewBuilder
@@ -143,10 +142,10 @@ struct SessionsView: View {
         let text = status ?? "unknown"
         let color: Color = {
             switch text {
-            case "completed": return .green
-            case "error": return .red
-            case "aborted": return .orange
-            default: return .gray
+            case "completed": return DashboardPalette.good
+            case "error": return DashboardPalette.critical
+            case "aborted": return DashboardPalette.warning
+            default: return DashboardPalette.inactive
             }
         }()
         Text(text.capitalized)
@@ -155,7 +154,6 @@ struct SessionsView: View {
             .padding(.vertical, 2)
             .background(color.opacity(0.15))
             .foregroundStyle(color)
-            .clipShape(Capsule())
     }
 
     @ViewBuilder
@@ -163,10 +161,10 @@ struct SessionsView: View {
         let text = pressure ?? "unknown"
         let color: Color = {
             switch text {
-            case "clear": return .green
-            case "strained": return .yellow
-            case "critical": return .red
-            default: return .gray
+            case "clear": return DashboardPalette.good
+            case "strained": return DashboardPalette.warning
+            case "critical": return DashboardPalette.critical
+            default: return DashboardPalette.inactive
             }
         }()
         Text(text.capitalized)
@@ -175,15 +173,14 @@ struct SessionsView: View {
             .padding(.vertical, 2)
             .background(color.opacity(0.15))
             .foregroundStyle(color)
-            .clipShape(Capsule())
     }
 
     @ViewBuilder
     private func roiBar(_ score: Double?) -> some View {
         if let score {
             HStack(spacing: 4) {
-                ProgressView(value: min(max(score, 0), 100), total: 100)
-                    .tint(roiColor(score))
+                Meter(fraction: score / 100, color: roiColor(score))
+                    .accessibilityHidden(true)
                 Text("\(Int(score))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -196,8 +193,8 @@ struct SessionsView: View {
     }
 
     private func roiColor(_ score: Double) -> Color {
-        if score >= 70 { return .green }
-        if score >= 40 { return .yellow }
-        return .red
+        if score >= 70 { return DashboardPalette.good }
+        if score >= 40 { return DashboardPalette.warning }
+        return DashboardPalette.critical
     }
 }
