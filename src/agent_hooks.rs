@@ -443,8 +443,8 @@ mod tests {
         fs::write(places.config_file(Client::Claude), old.to_string()).unwrap();
         let st = claude(&places);
         assert!(st.installed && !st.current && st.outdated);
-        assert_eq!(st.missing_events, vec!["PostToolUse", "SessionEnd", "Stop"]);
-        assert!(st.summary.contains("without PostToolUse, SessionEnd, Stop"), "{}", st.summary);
+        assert_eq!(st.missing_events, vec!["PostToolUse", "PostToolUseFailure", "SessionEnd", "Stop"]);
+        assert!(st.summary.contains("without PostToolUse, PostToolUseFailure, SessionEnd, Stop"), "{}", st.summary);
     }
 
     #[test]

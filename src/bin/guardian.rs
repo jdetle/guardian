@@ -25,6 +25,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Inspect resource scheduling or select a persistent profile.
+    Budget {
+        #[arg(long, value_enum)]
+        profile: Option<guardian_daemon::budget::Profile>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true)]
+    HookEval { client: String, event: String },
     /// Snooze Guardian hooks across clients (default 15 minutes, at most 120).
     /// To switch a gate off for longer, set it in config.toml where it stays visible.
     Snooze {
@@ -887,7 +896,12 @@ fn blocking(action: BlockingAction) -> Result<(), String> {
 fn hooks_status(json: bool) -> Result<(), String> {
     use guardian_daemon::agent_hooks;
     let places = agent_hooks::Places::from_process().ok_or("could not find the home directory")?;
-    let all = agent_hooks::status(&places, env!("CARGO_PKG_VERSION"));
+    let mut all = agent_hooks::status(&places, env!("CARGO_PKG_VERSION"));
+    for st in &mut all {
+        if st.installed {
+            st.summary.push_str(if guardian_daemon::budget::seen(st.client) { " · tool hook observed within 15 min" } else { " · activity unverified" });
+        }
+    }
     if json {
         println!("{}", serde_json::to_string(&all).map_err(|e| e.to_string())?);
         return Ok(());
@@ -999,6 +1013,8 @@ fn main() {
 
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
+        Commands::Budget {profile,json} => guardian_daemon::budget::status(profile,json),
+        Commands::HookEval {client,event} => {guardian_daemon::budget::hook(&client,&event);Ok(())},
         Commands::Snooze { minutes } => write_snooze_minutes(minutes).map_err(|e| e.to_string()),
         Commands::Once => touch_proceed_once().map_err(|e| e.to_string()),
         Commands::ClearSnooze => clear_snooze().map_err(|e| e.to_string()),

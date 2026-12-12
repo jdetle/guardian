@@ -21,6 +21,7 @@ fi
 # The prompt is going to the agent: its session is working until the stop hook says the
 # turn is over.
 guardian_record_prompt "$input"
+guardian_budget_prompt "$input"
 
 if [ "$PG_OUTCOME" = "pass_msg" ]; then
     json_output "$(jq -n --arg msg "$PG_MESSAGE" '{continue: true, user_message: $msg}')"

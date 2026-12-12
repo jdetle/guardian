@@ -100,6 +100,14 @@ struct AgentsInfo: Codable, Sendable {
     }
 }
 
+struct ResourceBudget: Codable, Sendable {
+    let profile, cpu, memory, paging, thermal, disk: String
+    let heavy_limit, subagent_limit, active, subagents: Int
+    let reasons, activity: [String]
+    let recovering, legacy_deny: Bool
+    let seen: [String: Int]
+}
+
 struct GuardianStateData: Codable, Sendable {
     var pressure: PressureLevel = .clear
     /// What is driving the level, in plain words. Empty when clear.
@@ -127,6 +135,7 @@ struct GuardianStateData: Codable, Sendable {
     var swap: SwapDetail?
     var topApps: [TopApp] = []
     var thresholds: Thresholds?
+    var resourceBudget: ResourceBudget?
     var sampledAt: String = ""
 
     enum CodingKeys: String, CodingKey {
@@ -151,6 +160,7 @@ struct GuardianStateData: Codable, Sendable {
         case swap
         case topApps = "top_apps"
         case thresholds
+        case resourceBudget = "resource_budget"
         case sampledAt = "sampled_at"
     }
 
@@ -179,6 +189,7 @@ struct GuardianStateData: Codable, Sendable {
         swap = try? c.decodeIfPresent(SwapDetail.self, forKey: .swap)
         topApps = ((try? c.decodeIfPresent([TopApp].self, forKey: .topApps)) ?? []).filter { !$0.name.isEmpty }
         thresholds = try? c.decodeIfPresent(Thresholds.self, forKey: .thresholds)
+        resourceBudget = try? c.decodeIfPresent(ResourceBudget.self, forKey: .resourceBudget)
         sampledAt = (try? c.decodeIfPresent(String.self, forKey: .sampledAt)) ?? ""
     }
 

@@ -35,6 +35,9 @@ struct SystemDashboard: View {
             statusHeader
             notices
             vitals
+            if let budget = state.resourceBudget {
+                BudgetPanel(budget: budget)
+            }
             HistoryChart(points: client.timeline, thresholds: state.thresholds, metric: activeMetric)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 16) {
@@ -463,5 +466,94 @@ struct SystemDashboard: View {
         guard d.runningContainers > 0 else { return "Nothing running" }
         let containers = d.runningContainers == 1 ? "1 container" : "\(d.runningContainers) containers"
         return "\(containers) · \(DashboardFormat.percent(d.totalCpuPercent)) CPU · \(DashboardFormat.megabytes(d.totalMemoryMb))"
+    }
+}
+
+private struct BudgetPanel: View {
+    @EnvironmentObject private var client: GuardianClient
+    let budget: ResourceBudget
+
+    private var mode: String {
+        if client.isStale { return "Inactive · stale sample" }
+        if client.snoozeUntil != nil { return "Snoozed" }
+        if budget.profile == "legacy" { return "Existing hook policy" }
+        if !client.blockingOn || budget.profile == "advisory" { return "Warnings only" }
+        return "Limits enabled"
+    }
+
+    var body: some View {
+        DashboardCard {
+            HStack {
+                Text("Agent resources").font(.headline)
+                Spacer()
+                Text(mode).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 0) {
+                ForEach(["legacy", "advisory", "balanced", "responsive"], id: \.self) { name in
+                    Button {
+                        client.runPromptControl(["budget", "--profile", name])
+                    } label: {
+                        Text(name.capitalized).frame(maxWidth: .infinity).padding(.vertical, 6)
+                            .background(name == budget.profile ? Color.primary.opacity(0.13) : .clear)
+                            .fontWeight(name == budget.profile ? .semibold : .regular)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(name == budget.profile ? .isSelected : [])
+                }
+            }
+            .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.25)))
+            if budget.profile != "legacy" && !client.isStale {
+                Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 5) {
+                    GridRow {
+                        Text("Heavy jobs")
+                        Text("\(budget.active) / \(budget.heavy_limit)")
+                        Text("Subagents")
+                        Text("\(budget.subagents) / \(budget.legacy_deny ? 0 : budget.subagent_limit)")
+                    }
+                    GridRow {
+                        Text("CPU")
+                        Text(budget.cpu.capitalized)
+                        Text("Memory")
+                        Text(budget.memory.capitalized)
+                    }
+                    GridRow {
+                        Text("Paging")
+                        Text(budget.paging.capitalized)
+                        Text("Disk")
+                        Text(budget.disk.capitalized)
+                    }
+                }
+                .monospacedDigit()
+                ForEach(budget.reasons, id: \.self) { reason in Text(reason).foregroundStyle(.secondary) }
+                if budget.recovering { Text("Recovering · limits ease after 10 stable seconds") }
+                if budget.legacy_deny { Text("Existing subagent policy also requests a pause.") }
+                Divider()
+                ForEach(client.hookStatus, id: \.client) { hook in
+                    let age = Int(Date().timeIntervalSince1970) - (budget.seen[hook.client] ?? 0)
+                    HStack {
+                        Text(hook.label)
+                        Spacer()
+                        Text(!hook.installed ? "Not installed" : (0...900).contains(age)
+                             ? "Tool hook observed · last 15 min" : "Installed · unverified")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                DisclosureGroup("Recent hook activity") {
+                    if budget.activity.isEmpty { Text("No recent decisions") }
+                    ForEach(budget.activity.indices, id: \.self) { i in
+                        Text(budget.activity[i]).monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if client.blockingOn && budget.profile != "advisory" {
+                    if client.snoozeUntil != nil {
+                        Button("Resume restrictions") { client.runPromptControl(["clear-snooze"]) }
+                    } else {
+                        Button("Pause restrictions for 15 min") { client.runPromptControl(["snooze", "15"]) }
+                    }
+                }
+            }
+        }
+        .onAppear { client.loadHookStatus() }
     }
 }

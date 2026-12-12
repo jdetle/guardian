@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct GuardianState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_budget: Option<crate::budget::Budget>,
     pub pressure: PressureLevel,
     /// Plain-language causes of the current sample's level (empty when clear).
     pub pressure_reasons: Vec<String>,
@@ -317,9 +319,9 @@ mod tests {
         assert_eq!(t.disk_critical_used_percent, config.disk.critical_used_percent);
     }
 
-    #[test]
-    fn optional_fields_are_left_out_of_the_json_when_unknown() {
-        let state = GuardianState {
+    fn fixture() -> GuardianState {
+        GuardianState {
+            resource_budget: None,
             pressure: PressureLevel::Clear,
             pressure_reasons: Vec::new(),
             config_problems: Vec::new(),
@@ -342,7 +344,48 @@ mod tests {
             top_apps: vec![TopApp { name: "Xcode".into(), memory_mb: 900, cpu_percent: 12.5, processes: 3 }],
             thresholds: None,
             sampled_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn resource_limits_follow_independent_signals() {
+        use crate::budget::{Profile, Scheduler};
+        let mut state = fixture();
+        state.memory_available_gb = 3.0;
+        state.memory_total_gb = 8.0;
+        state.swap_used_percent = 99.0;
+        state.disk.total_gb = 228.0;
+        state.disk.available_gb = 3.9;
+        let mut cfg = crate::config::GuardianConfig::default();
+        cfg.resource_budget.profile = Profile::Balanced;
+        let sample = |scheduler: &mut Scheduler, state: &GuardianState| {
+            serde_json::to_value(scheduler.sample(state, &cfg)).unwrap()
         };
+        let mut scheduler = Scheduler::default();
+        let b = sample(&mut scheduler, &state);
+        assert_eq!(b["heavy_limit"], 2);
+        assert_eq!(b["disk"], "critical");
+        state.cpu_percent = 90.0;
+        for expected in [2, 2, 0] {
+            assert_eq!(sample(&mut scheduler, &state)["heavy_limit"], expected);
+        }
+        state.cpu_percent = 10.0;
+        state.memory_pressure_level = MemoryPressureLevel::Warn;
+        state.swap.out_mb_per_sec = 20.0;
+        let mut scheduler = Scheduler::default();
+        for expected in [1, 1, 0] {
+            assert_eq!(sample(&mut scheduler, &state)["heavy_limit"], expected);
+        }
+        state.memory_pressure_level = MemoryPressureLevel::Critical;
+        assert_eq!(sample(&mut Scheduler::default(), &state)["heavy_limit"], 0);
+        state.memory_pressure_level = MemoryPressureLevel::Normal;
+        state.thermal_state = ThermalState::Serious;
+        assert_eq!(sample(&mut Scheduler::default(), &state)["heavy_limit"], 0);
+    }
+
+    #[test]
+    fn optional_fields_are_left_out_of_the_json_when_unknown() {
+        let state = fixture();
         let json: serde_json::Value = serde_json::to_value(&state).unwrap();
         for absent in ["load_average", "memory_breakdown", "thresholds", "config_problems"] {
             assert!(json.get(absent).is_none(), "{absent} should be omitted");

@@ -187,4 +187,7 @@ if [ -f "$queue_file" ]; then
     fi
 fi
 
+if budget=$(guardian_budget context "$input") && [ -n "$budget" ]; then
+    context="$context $budget"
+fi
 emit_context "$context"

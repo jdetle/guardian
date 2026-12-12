@@ -58,6 +58,7 @@ impl From<&QueueConfig> for HookQueueJson {
 #[derive(Serialize)]
 struct HookPolicyJson {
     prompt_gate: PromptGateConfig,
+    resource_budget: crate::budget::Settings,
     tool_gate: ToolGateConfig,
     session_budget: HookSessionBudgetJson,
     disk: HookDiskJson,
@@ -71,6 +72,7 @@ pub fn write_hook_policy(cfg: &GuardianConfig) -> std::io::Result<()> {
 
     let export = HookPolicyJson {
         prompt_gate: cfg.prompt_gate.clone(),
+        resource_budget: cfg.resource_budget.clone(),
         tool_gate: cfg.tool_gate.clone(),
         session_budget: (&cfg.session_budget).into(),
         disk: (&cfg.disk).into(),

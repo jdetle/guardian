@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod agent_hooks;
+pub mod budget;
 mod background_scan;
 mod classifier;
 pub mod config;
@@ -358,6 +359,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut prev_breakdown: Option<(MemoryBreakdown, Instant)> = None;
     let cpu_cores = core_count();
     let mut last_tick = Instant::now();
+    let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
 
     loop {
@@ -428,8 +430,9 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         };
 
         let steps = crate::zeno::load_zeno_steps();
-        let merged = crate::zeno::apply_zeno(config, steps);
-        if steps != last_hook_steps || config_changed {
+        let mut merged = crate::zeno::apply_zeno(config, steps);
+        merged.resource_budget.profile = budget::profile_override().unwrap_or(merged.resource_budget.profile);
+        if steps != last_hook_steps || config_changed || scheduler.profile != Some(merged.resource_budget.profile) {
             if let Err(e) = write_hook_policy(&merged) {
                 eprintln!("[guardiand] warning: could not write hook_policy.json: {e}");
             }
@@ -535,7 +538,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         disk_scan.tick(scan_minutes, pressure, &disk_state.level);
 
         let now = chrono::Utc::now().to_rfc3339();
-        let guardian_state = GuardianState {
+        let mut guardian_state = GuardianState {
+            resource_budget: None,
             pressure,
             pressure_reasons: held_reasons.clone(),
             config_problems: watcher.problems.clone(),
@@ -560,6 +564,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
             sampled_at: now,
         };
 
+        guardian_state.resource_budget = Some(scheduler.sample(&guardian_state, &merged));
         if let Err(e) = write_state(&guardian_state) {
             eprintln!("[guardiand] write state error: {e}");
         }
@@ -608,6 +613,7 @@ fn save_stats(stats: &mut stats::PressureStats) {
 
 fn write_shutdown_state() {
     let shutdown_state = GuardianState {
+        resource_budget: None,
         pressure: PressureLevel::Clear,
         pressure_reasons: Vec::new(),
         config_problems: Vec::new(),

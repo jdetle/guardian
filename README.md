@@ -462,3 +462,5 @@ Pull requests to `main` (not direct pushes); bump **`Cargo.toml`** SemVer per [C
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+See [resource-aware agent hooks](docs/resource-budget.md) for shared CPU, memory and storage limits, profile selection and rollback.
