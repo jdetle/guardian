@@ -83,7 +83,7 @@ struct MenuBarView: View {
                 Text("Guardian")
                     .font(.headline)
                 Spacer()
-                Text(client.isStale ? "No data" : client.state.pressure.rawValue.capitalized)
+                Text(client.isStale ? "Offline" : client.state.pressure.rawValue.capitalized)
                     .font(.caption)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -91,7 +91,9 @@ struct MenuBarView: View {
                     .foregroundStyle(pressureColor)
                     .clipShape(Capsule())
             }
-            if !client.isStale {
+            if client.isStale {
+                Text("Prompt gates are inactive.").font(.caption).foregroundStyle(.secondary)
+            } else {
                 Text(whyText)
                     .font(.caption)
                     .foregroundStyle(.secondary)

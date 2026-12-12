@@ -54,11 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observers = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let client = GuardianClient.shared
-        if let path = PanelSnapshot.requestedPath {
-            let ok = PanelSnapshot.render(to: path, client: client)
+        if let ok = PanelSnapshot.runIfRequested() {
             exit(ok ? 0 : 1)
         }
+        let client = GuardianClient.shared
         notifications.setup()
         client.startPolling()
         client.$state

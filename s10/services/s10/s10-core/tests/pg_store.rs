@@ -582,3 +582,55 @@ async fn operation_signals_are_scoped_to_linked_generations_in_the_window() {
         json!({"tenant_id": "acme", "trace_id": "trace-a"})
     );
 }
+
+#[tokio::test]
+async fn production_issues_filter_environment_and_verdict_before_limit() {
+    let Some(db) = TestDb::new().await else { return };
+    for (id, tenant, env, minute) in [
+        ("prod", "acme", " Production ", 1),
+        ("stage", "acme", "staging", 2),
+        ("unknown", "acme", "", 3),
+        ("other", "other", "prod", 4),
+    ] {
+        db.store.insert_raw(&row(tenant, id, "bug", at(minute), json!({
+            "name": "shared",
+            "resource": { "environment": env },
+            "identity": { "distinct_id": id },
+        }))).await.unwrap();
+    }
+    for i in 0..100 {
+        let id = format!("ignored-{i}");
+        db.store.insert_raw(&row("acme", &id, "bug", at(10 + i), json!({
+            "name": id, "resource": {"environment": "prod"}
+        }))).await.unwrap();
+        db.store.upsert_issue_state("acme", &id, "ignored").await.unwrap();
+    }
+    let issues = db.store.production_issues(&["acme".into(), "other".into()], at(0), at(120), 2).await.unwrap();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0].0, "other");
+    assert_eq!(issues[1].0, "acme");
+    assert_eq!(issues[1].1.latest_signal_id, "prod");
+    assert_eq!(issues[1].1.count, 1);
+    assert_eq!(issues[1].1.affected_users, 1);
+    assert_eq!(issues[1].2, "bug");
+    let volumes = db.store.tenant_daily_volume(at(0), at(120)).await.unwrap();
+    assert!(volumes.contains(&("acme".into(), at(0) / 86_400_000, 103)));
+    assert!(volumes.contains(&("other".into(), at(0) / 86_400_000, 1)));
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn stickiness_uses_utc_and_two_projections_of_the_same_activity() {
+    let Some(db) = TestDb::new().await else { return };
+    for (id, user, minute) in [("a", "ada", 1380), ("b", "ada", 1381), ("c", "ada", 1441), ("d", "bo", 1442)] {
+        db.store.insert_raw(&row("acme", id, "event", at(minute), json!({
+            "name": "view", "identity": {"distinct_id": user}
+        }))).await.unwrap();
+    }
+    let result = db.store.stickiness(&s10_core::store::StickinessQuery {
+        tenant: "acme", from_ms: at(720), to_ms: at(2160), event: Some("view"), granularity: "day",
+    }).await.unwrap();
+    assert_eq!(result.histogram, vec![(1, 1), (2, 1)]);
+    assert_eq!(result.period_active, vec![(at(0), 1), (at(1440), 2)]);
+    db.cleanup().await;
+}

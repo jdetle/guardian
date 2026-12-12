@@ -7,7 +7,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 
-import { fetchIssues, listTenants, type IssueRecord } from "@/lib/s10";
+import { fetchProductionIssues, listTenants, type ProductionIssue } from "@/lib/s10";
 import {
   bearerMatches,
   buildFeed,
@@ -28,9 +28,10 @@ export async function GET(req: NextRequest) {
   const now = Date.now();
   const consoleUrl = process.env.S10_CONSOLE_PUBLIC_URL || req.nextUrl.origin;
 
+  const deadline = Date.now() + 20_000;
   let tenants: string[];
   try {
-    tenants = tenantsToCheck(await listTenants({ role: "operator", tenant: "all" }, { timeoutMs: 10_000 }));
+    tenants = tenantsToCheck(await listTenants({ role: "operator", tenant: "all" }, { timeoutMs: 10_000, signal: req.signal }));
   } catch (e) {
     return NextResponse.json(
       { error: "upstream", detail: e instanceof Error ? e.message : String(e) },
@@ -38,22 +39,22 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const issuesByTenant = new Map<string, IssueRecord[]>();
-  const failures: string[] = [];
-  const results = await Promise.allSettled(
-    tenants.map((tenant) =>
-      fetchIssues(
-        { fromMs: now - windowMs, toMs: now, limit: 100 },
-        { role: "operator", tenant },
-      ).then((issues) => [tenant, issues] as const),
-    ),
-  );
-  results.forEach((r, i) => {
-    if (r.status === "fulfilled") issuesByTenant.set(r.value[0], r.value[1]);
-    else failures.push(tenants[i]);
-  });
-
-  return NextResponse.json(buildFeed({ now, windowMs, consoleUrl, issuesByTenant, failures }), {
+  const issuesByTenant = new Map(tenants.map((tenant) => [tenant, [] as ProductionIssue[]]));
+  let hasMore = false;
+  if (tenants.length > 0) {
+    try {
+      const result = await fetchProductionIssues(tenants, now - windowMs, now, {
+        timeoutMs: Math.max(1, deadline - Date.now()), signal: req.signal,
+      });
+      for (const issue of result.issues) issuesByTenant.get(issue.tenant)?.push(issue);
+      hasMore = result.has_more;
+    } catch {
+      return NextResponse.json({ error: "production_issues_unavailable" }, {
+        status: 502, headers: { "cache-control": "no-store" },
+      });
+    }
+  }
+  return NextResponse.json(buildFeed({ now, windowMs, consoleUrl, issuesByTenant, failures: [], hasMore }), {
     headers: { "cache-control": "no-store" },
   });
 }

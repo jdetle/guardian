@@ -536,6 +536,49 @@ paths:
         "401": { $ref: '#/components/responses/Unauthorized' }
         "403": { $ref: '#/components/responses/Forbidden' }
 
+  /v1/issues/production:
+    post:
+      tags: [errors]
+      operationId: listProductionIssues
+      summary: Up to 100 open or regressed production issues across selected tenants
+      description: Requires operator scope. Only prod and production environment tags qualify.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenants, from_ms, to_ms]
+              properties:
+                tenants: { type: array, maxItems: 10000, items: { type: string } }
+                from_ms: { type: integer, format: int64 }
+                to_ms: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Eligible issues in descending last-seen order and a has_more flag.
+        "400": { description: Invalid selection or a window longer than 24 hours. }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/bug-occurrences/{signal_id}:
+    get:
+      tags: [errors]
+      operationId: getBugOccurrence
+      summary: Load a bug occurrence directly with the usual envelope redaction
+      parameters:
+        - { in: path, name: signal_id, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/TenantId'
+      responses:
+        "200": { description: A redacted envelope row. }
+        "404": { description: No bug in the requested scope. }
+
+  /v1/tenant-daily-volume:
+    get:
+      operationId: getTenantDailyVolume
+      summary: UTC daily envelope counts for all tenants over the last 14 days
+      responses:
+        "200": { description: Per-tenant series of daily counts including partial boundary days. }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
   /v1/issues/state:
     post:
       tags: [errors]

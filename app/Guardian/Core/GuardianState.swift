@@ -52,12 +52,14 @@ enum PressureLevel: String, Codable, Sendable {
 /// Home-volume disk usage (`state.json` → `disk`).
 struct DiskInfo: Codable, Sendable {
     var availableGb: Double = 0
+    var totalGb: Double = 0
     var usedPercent: Double = 0
     /// clear | warn | critical
     var level: String = "clear"
 
     enum CodingKeys: String, CodingKey {
         case availableGb = "available_gb"
+        case totalGb = "total_gb"
         case usedPercent = "used_percent"
         case level
     }
@@ -67,6 +69,7 @@ struct DiskInfo: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         availableGb = (try? c.decodeIfPresent(Double.self, forKey: .availableGb)) ?? 0
+        totalGb = (try? c.decodeIfPresent(Double.self, forKey: .totalGb)) ?? 0
         usedPercent = (try? c.decodeIfPresent(Double.self, forKey: .usedPercent)) ?? 0
         level = (try? c.decodeIfPresent(String.self, forKey: .level)) ?? "clear"
     }
@@ -116,6 +119,14 @@ struct GuardianStateData: Codable, Sendable {
     var disk: DiskInfo = DiskInfo()
     var processCount: Int = 0
     var maxProcPerUid: Int = 0
+    // The fields below are written by guardiand 0.12 and newer; nil or empty before that.
+    /// 1, 5 and 15 minute load averages.
+    var loadAverage: [Double]?
+    var cpuCores: Int = 0
+    var memoryBreakdown: MemoryBreakdown?
+    var swap: SwapDetail?
+    var topApps: [TopApp] = []
+    var thresholds: Thresholds?
     var sampledAt: String = ""
 
     enum CodingKeys: String, CodingKey {
@@ -134,6 +145,12 @@ struct GuardianStateData: Codable, Sendable {
         case disk
         case processCount = "process_count"
         case maxProcPerUid = "max_proc_per_uid"
+        case loadAverage = "load_average"
+        case cpuCores = "cpu_cores"
+        case memoryBreakdown = "memory_breakdown"
+        case swap
+        case topApps = "top_apps"
+        case thresholds
         case sampledAt = "sampled_at"
     }
 
@@ -156,7 +173,27 @@ struct GuardianStateData: Codable, Sendable {
         disk = (try? c.decodeIfPresent(DiskInfo.self, forKey: .disk)) ?? DiskInfo()
         processCount = (try? c.decodeIfPresent(Int.self, forKey: .processCount)) ?? 0
         maxProcPerUid = (try? c.decodeIfPresent(Int.self, forKey: .maxProcPerUid)) ?? 0
+        loadAverage = (try? c.decodeIfPresent([Double].self, forKey: .loadAverage)).flatMap { $0.count == 3 ? $0 : nil }
+        cpuCores = (try? c.decodeIfPresent(Int.self, forKey: .cpuCores)) ?? 0
+        memoryBreakdown = try? c.decodeIfPresent(MemoryBreakdown.self, forKey: .memoryBreakdown)
+        swap = try? c.decodeIfPresent(SwapDetail.self, forKey: .swap)
+        topApps = ((try? c.decodeIfPresent([TopApp].self, forKey: .topApps)) ?? []).filter { !$0.name.isEmpty }
+        thresholds = try? c.decodeIfPresent(Thresholds.self, forKey: .thresholds)
         sampledAt = (try? c.decodeIfPresent(String.self, forKey: .sampledAt)) ?? ""
+    }
+
+    /// When guardiand took this sample.
+    var sampledDate: Date? { GuardianTime.parse(sampledAt) }
+}
+
+/// Timestamps as guardiand writes them (RFC 3339 with microseconds).
+enum GuardianTime {
+    private static let formatter = ISO8601DateFormatter()
+
+    static func parse(_ text: String) -> Date? {
+        // ISO8601DateFormatter wants either no fractional seconds or exactly three digits.
+        let whole = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        return formatter.date(from: whole)
     }
 }
 
@@ -504,4 +541,188 @@ struct DeleteResult: Codable, Sendable {
         case path, ok, error
         case freedBytes = "freed_bytes"
     }
+}
+
+// MARK: - Dashboard detail (guardiand 0.12+)
+
+/// Physical memory by use, in GB (`state.json` → `memory_breakdown`).
+struct MemoryBreakdown: Codable, Sendable {
+    var appGb: Double = 0
+    var wiredGb: Double = 0
+    var compressedGb: Double = 0
+    var cachedGb: Double = 0
+    var freeGb: Double = 0
+
+    enum CodingKeys: String, CodingKey {
+        case appGb = "app_gb"
+        case wiredGb = "wired_gb"
+        case compressedGb = "compressed_gb"
+        case cachedGb = "cached_gb"
+        case freeGb = "free_gb"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appGb = (try? c.decodeIfPresent(Double.self, forKey: .appGb)) ?? 0
+        wiredGb = (try? c.decodeIfPresent(Double.self, forKey: .wiredGb)) ?? 0
+        compressedGb = (try? c.decodeIfPresent(Double.self, forKey: .compressedGb)) ?? 0
+        cachedGb = (try? c.decodeIfPresent(Double.self, forKey: .cachedGb)) ?? 0
+        freeGb = (try? c.decodeIfPresent(Double.self, forKey: .freeGb)) ?? 0
+    }
+
+    var totalGb: Double { appGb + wiredGb + compressedGb + cachedGb + freeGb }
+}
+
+/// Swap size and movement (`state.json` → `swap`).
+struct SwapDetail: Codable, Sendable {
+    var usedGb: Double = 0
+    var totalGb: Double = 0
+    var inMbPerSec: Double = 0
+    var outMbPerSec: Double = 0
+
+    enum CodingKeys: String, CodingKey {
+        case usedGb = "used_gb"
+        case totalGb = "total_gb"
+        case inMbPerSec = "in_mb_per_sec"
+        case outMbPerSec = "out_mb_per_sec"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        usedGb = (try? c.decodeIfPresent(Double.self, forKey: .usedGb)) ?? 0
+        totalGb = (try? c.decodeIfPresent(Double.self, forKey: .totalGb)) ?? 0
+        inMbPerSec = (try? c.decodeIfPresent(Double.self, forKey: .inMbPerSec)) ?? 0
+        outMbPerSec = (try? c.decodeIfPresent(Double.self, forKey: .outMbPerSec)) ?? 0
+    }
+}
+
+/// One app's processes added together (`state.json` → `top_apps`).
+struct TopApp: Codable, Sendable, Identifiable {
+    var id: String { name }
+    var name: String = ""
+    var memoryMb: Int = 0
+    /// Summed over the app's processes; 100 is one full core.
+    var cpuPercent: Double = 0
+    var processes: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case memoryMb = "memory_mb"
+        case cpuPercent = "cpu_percent"
+        case processes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        memoryMb = (try? c.decodeIfPresent(Int.self, forKey: .memoryMb)) ?? 0
+        cpuPercent = (try? c.decodeIfPresent(Double.self, forKey: .cpuPercent)) ?? 0
+        processes = (try? c.decodeIfPresent(Int.self, forKey: .processes)) ?? 0
+    }
+}
+
+/// The limits guardiand classified this sample against (`state.json` → `thresholds`).
+struct Thresholds: Codable, Sendable {
+    var sampleIntervalSeconds: Double = 2
+    var strainedCpuPercent: Double = 0
+    var criticalCpuPercent: Double = 0
+    var strainedMemoryGb: Double = 0
+    var criticalMemoryGb: Double = 0
+    var strainedSwapPercent: Double = 0
+    var criticalSwapPercent: Double = 0
+    var diskWarnUsedPercent: Double = 0
+    var diskCriticalUsedPercent: Double = 0
+
+    enum CodingKeys: String, CodingKey {
+        case sampleIntervalSeconds = "sample_interval_seconds"
+        case strainedCpuPercent = "strained_cpu_percent"
+        case criticalCpuPercent = "critical_cpu_percent"
+        case strainedMemoryGb = "strained_memory_gb"
+        case criticalMemoryGb = "critical_memory_gb"
+        case strainedSwapPercent = "strained_swap_percent"
+        case criticalSwapPercent = "critical_swap_percent"
+        case diskWarnUsedPercent = "disk_warn_used_percent"
+        case diskCriticalUsedPercent = "disk_critical_used_percent"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func number(_ key: CodingKeys) -> Double { (try? c.decodeIfPresent(Double.self, forKey: key)) ?? 0 }
+        sampleIntervalSeconds = max(2, number(.sampleIntervalSeconds))
+        strainedCpuPercent = number(.strainedCpuPercent)
+        criticalCpuPercent = number(.criticalCpuPercent)
+        strainedMemoryGb = number(.strainedMemoryGb)
+        criticalMemoryGb = number(.criticalMemoryGb)
+        strainedSwapPercent = number(.strainedSwapPercent)
+        criticalSwapPercent = number(.criticalSwapPercent)
+        diskWarnUsedPercent = number(.diskWarnUsedPercent)
+        diskCriticalUsedPercent = number(.diskCriticalUsedPercent)
+    }
+}
+
+/// One point of the trend charts: either a ten-second bucket from `history.json` or a
+/// sample the app read from `state.json` itself.
+struct HistoryPoint: Sendable, Identifiable, Equatable {
+    var id: Date { date }
+    let date: Date
+    let cpuPercent: Double
+    let memoryAvailableGb: Double
+    let swapUsedPercent: Double
+    let pressure: PressureLevel
+}
+
+/// `~/.guardian/history.json`, written by guardiand about once a minute.
+struct HistoryFile: Decodable, Sendable {
+    struct Point: Decodable, Sendable {
+        let t: Double
+        let cpuPercent: Double
+        let memoryAvailableGb: Double
+        let swapUsedPercent: Double
+        let pressure: PressureLevel
+
+        enum CodingKeys: String, CodingKey {
+            case t
+            case cpuPercent = "cpu_percent"
+            case memoryAvailableGb = "memory_available_gb"
+            case swapUsedPercent = "swap_used_percent"
+            case pressure
+        }
+    }
+
+    /// Points that do not decode are dropped one by one, not the whole file.
+    private struct Lenient: Decodable {
+        let point: Point?
+        init(from decoder: Decoder) throws { point = try? Point(from: decoder) }
+    }
+
+    let points: [HistoryPoint]
+
+    enum CodingKeys: String, CodingKey { case points }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = (try? c.decodeIfPresent([Lenient].self, forKey: .points)) ?? []
+        points = raw.compactMap(\.point).map {
+            HistoryPoint(
+                date: Date(timeIntervalSince1970: $0.t),
+                cpuPercent: $0.cpuPercent,
+                memoryAvailableGb: $0.memoryAvailableGb,
+                swapUsedPercent: $0.swapUsedPercent,
+                pressure: $0.pressure
+            )
+        }
+    }
+}
+
+/// One local day of `pressure_stats.json`, with its date.
+struct DayEntry: Sendable, Identifiable {
+    var id: String { key }
+    /// `yyyy-MM-dd`, local time.
+    let key: String
+    let date: Date
+    let stats: DayStats
 }

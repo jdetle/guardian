@@ -1591,6 +1591,11 @@ pub async fn stickiness(
     let from_ms = q
         .from_ms
         .unwrap_or_else(|| to_ms.saturating_sub(default_window_ms));
+    if from_ms >= to_ms || DateTime::from_timestamp_millis(from_ms).is_none()
+        || DateTime::from_timestamp_millis(to_ms).is_none()
+    {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_window"}))));
+    }
     if to_ms.saturating_sub(from_ms) > max_window_ms {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1628,7 +1633,10 @@ pub async fn stickiness(
         })?;
 
     // Derive scalars from the histogram so the store stays a thin SQL layer.
-    let total_periods = (to_ms.saturating_sub(from_ms) / period_ms).max(1);
+    // Unix day zero is Thursday, three days after the Monday boundary.
+    let offset = if granularity == "week" { 3 * 86_400_000 } else { 0 };
+    let bucket = |ms: i64| (ms + offset).div_euclid(period_ms);
+    let total_periods = bucket(to_ms - 1) - bucket(from_ms) + 1;
     let (users_total, stickiness_ratio) = stickiness_summary(&result.histogram, total_periods);
 
     let histogram: Vec<Value> = result
@@ -1783,6 +1791,44 @@ pub async fn issues(
         },
         "data": { "issues": issues },
     })))
+}
+
+#[derive(Deserialize)]
+pub struct ProductionIssuesBody {
+    tenants: Vec<String>,
+    from_ms: i64,
+    to_ms: i64,
+}
+
+pub async fn production_issues(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<ProductionIssuesBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    if principal.role != Role::Operator || principal.tenant.is_some() {
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error": "operator_required"}))));
+    }
+    q.tenants.sort_unstable();
+    q.tenants.dedup();
+    if q.tenants.len() > 10_000 || q.from_ms >= q.to_ms
+        || q.to_ms.saturating_sub(q.from_ms) > 86_400_000
+        || DateTime::from_timestamp_millis(q.from_ms).is_none()
+        || DateTime::from_timestamp_millis(q.to_ms).is_none()
+    {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_production_query"}))));
+    }
+    let rows = state.store.production_issues(&q.tenants, q.from_ms, q.to_ms, 101).await.map_err(db_error)?;
+    let has_more = rows.len() > 100;
+    let issues: Vec<_> = rows.into_iter().take(100).map(|(tenant, row, kind)| json!({
+        "tenant": tenant, "occurrence_kind": kind,
+        "fingerprint": row.fingerprint, "title": row.title, "count": row.count,
+        "first_seen_ms": row.first_seen_ms, "last_seen_ms": row.last_seen_ms,
+        "affected_users": row.affected_users, "latest_signal_id": row.latest_signal_id,
+        "severity": row.severity, "status": row.status,
+        "regressed": row.status == "resolved" && row.last_seen_ms > row.status_updated_ms
+    })).collect();
+    Ok(Json(json!({ "issues": issues, "has_more": has_more })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -3165,4 +3211,57 @@ mod tests {
         let (status, _) = pin_single_tenant(&admin, Some("other")).unwrap_err();
         assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
     }
+}
+
+#[derive(Deserialize)]
+pub struct BugOccurrenceParams {
+    tenant_id: Option<String>,
+}
+
+pub async fn bug_occurrence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(signal_id): Path<String>,
+    Query(q): Query<BugOccurrenceParams>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    let mut query = AdminQueryBody { tenant_id: q.tenant_id, ..Default::default() }.to_envelope_query();
+    scope_query(&principal, &mut query)?;
+    let tenant = query.tenant_id.as_deref();
+    let env = state.store.get_envelope(tenant, &signal_id).await.map_err(db_error)?;
+    let env = env.filter(|env| env["kind"] == "bug").ok_or_else(|| {
+        (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"})))
+    })?;
+    let row = EnvelopeRow {
+        tenant_id: env["tenant_id"].as_str().or(tenant).unwrap_or_default().to_owned(),
+        signal_id,
+        kind: "bug".into(),
+        ingested_at_ms: env["ingested_at"].as_str()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|date| date.timestamp_millis()).unwrap_or_default(),
+        envelope: env.to_string(),
+    };
+    let row = rbac::redact_rows(&principal, vec![row]).pop();
+    Ok(Json(json!({"row": row})))
+}
+
+pub async fn tenant_daily_volume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    if principal.role != Role::Operator || principal.tenant.is_some() {
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error": "operator_required"}))));
+    }
+    let end = Utc::now().timestamp_millis();
+    let start = end - 14 * 86_400_000;
+    let rows = state.store.tenant_daily_volume(start, end).await.map_err(db_error)?;
+    let mut series = HashMap::<String, Vec<i64>>::new();
+    for (tenant, day, count) in rows {
+        let index = (day - start.div_euclid(86_400_000)) as usize;
+        if index < 15 {
+            series.entry(tenant).or_insert_with(|| vec![0; 15])[index] = count;
+        }
+    }
+    Ok(Json(json!({"series": series})))
 }

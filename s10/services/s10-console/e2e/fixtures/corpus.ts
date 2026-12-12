@@ -306,6 +306,7 @@ function flagshipBug(now: number): Envelope {
   const envelope: Record<string, unknown> = {
     name: "TypeError: cannot read properties of undefined (reading 'total')",
     kind: "bug",
+    resource: { environment: "production" },
     category: "error",
     source: "own",
     severity: "fatal",

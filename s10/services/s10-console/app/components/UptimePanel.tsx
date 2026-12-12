@@ -12,8 +12,8 @@ export type UptimeCheckRow = {
   availability: number;
   /** sample count in the window. */
   samples: number;
-  avgLatencyMs: number;
-  p95LatencyMs: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
 };
 
 export function UptimePanel({ rows }: { rows: UptimeCheckRow[] }) {
@@ -68,10 +68,10 @@ export function UptimePanel({ rows }: { rows: UptimeCheckRow[] }) {
                       {nf(r.samples)}
                     </td>
                     <td className="mono muted" style={{ fontSize: 12 }}>
-                      {nf(Math.round(r.avgLatencyMs))}ms
+                      {r.avgLatencyMs == null ? "—" : `${nf(Math.round(r.avgLatencyMs))}ms`}
                     </td>
                     <td className="mono muted" style={{ fontSize: 12 }}>
-                      {nf(Math.round(r.p95LatencyMs))}ms
+                      {r.p95LatencyMs == null ? "—" : `${nf(Math.round(r.p95LatencyMs))}ms`}
                     </td>
                   </tr>
                 );

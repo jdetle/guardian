@@ -83,7 +83,7 @@ describe("buildFeed", () => {
       ]),
     });
     expect(feed.errors.map((e) => e.fingerprint)).toEqual(["new", "old"]);
-    expect(feed.errors[0].url).toBe("https://console.example/bug?tenant=blog&win=24h&signal=SIG9");
+    expect(feed.errors[0].url).toBe("https://console.example/bug?tenant=blog&win=24h&from=1799996400000&to=1800000000000&signal=SIG9");
     expect(feed.console_url).toBe("https://console.example");
     expect(feed.tenants_checked).toBe(2);
   });
@@ -119,4 +119,24 @@ describe("buildFeed", () => {
     expect(feed.tenant_failures).toEqual(["alpha", "zeta"]);
     expect(feed.tenants_checked).toBe(3);
   });
+});
+
+
+test("generation links preserve the issue, occurrence and absolute window", () => {
+  const now = 1_800_000_000_000;
+  const feed = buildFeed({
+    now, windowMs: 60_000, consoleUrl: "https://console.example",
+    failures: [], hasMore: true,
+    issuesByTenant: new Map([["blog", [{
+      fingerprint: "ai-issue", occurrence_kind: "generation", status: "open", title: "generation failed",
+      count: 1, first_seen_ms: now - 100, last_seen_ms: now - 50, affected_users: 1,
+      latest_signal_id: "generation-id", severity: "error", status_updated_ms: 0, regressed: false,
+    }]]]),
+  });
+  const url = new URL(feed.errors[0].url);
+  expect(url.pathname).toBe("/llm");
+  expect(url.searchParams.get("issue")).toBe("ai-issue");
+  expect(url.searchParams.get("generation")).toBe("generation-id");
+  expect(url.searchParams.get("from")).toBe(String(now - 60_000));
+  expect(feed.has_more).toBe(true);
 });

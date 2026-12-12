@@ -12,12 +12,11 @@ import {
   tenantName,
 } from "@/lib/enums";
 import {
-  fetchTimeseries,
+  fetchTenantSparks,
   health,
   listRejections,
   listScrubEvents,
   listTenants,
-  type Scope,
 } from "@/lib/s10";
 
 export const dynamic = "force-dynamic";
@@ -58,18 +57,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
 
   // 14-day daily sparkline per tenant (operator scope, tenant-filtered).
   const now = Date.now();
-  const sparks = operator
-    ? await Promise.all(
-        tenants.map((t) =>
-          fetchTimeseries(
-            { fromMs: now - 14 * 86_400_000, toMs: now, bucket: "day" },
-            { role: "operator", tenant: t.tenant_id } as Scope,
-          )
-            .then((pts) => pts.map((p) => p.count))
-            .catch(() => [] as number[]),
-        ),
-      )
-    : [];
+  const sparks = operator ? await fetchTenantSparks(tenants) : [];
 
   const scrubHits = scrubs.reduce((a, s) => a + s.hits, 0);
   const reasonCount = new Set(rejections.map((r) => r.reason)).size;

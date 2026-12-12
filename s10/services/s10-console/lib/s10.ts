@@ -145,7 +145,7 @@ function queryBody(f: QueryFilters, scope?: Scope): Record<string, unknown> {
  */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
-export type CallOptions = { timeoutMs?: number };
+export type CallOptions = { timeoutMs?: number; signal?: AbortSignal };
 
 class QueryResponseError extends Error {
   constructor(readonly status: number, message: string) {
@@ -160,7 +160,9 @@ async function call<T>(path: string, init: RequestInit, opts: CallOptions = {}):
     res = await fetch(`${s10QueryUrl()}${path}`, {
       ...init,
       cache: "no-store",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     const name = e instanceof Error ? e.name : "";
@@ -259,7 +261,7 @@ export async function fetchTimeseries(
 export async function listTenants(scope?: Scope, opts?: CallOptions): Promise<TenantSummary[]> {
   const data = await call<{ tenants: TenantSummary[] }>(
     "/v1/admin/tenants",
-    { method: "GET", headers: authHeaders(scope) },
+    { method: "GET", headers: authHeaders(scope), signal: opts?.signal },
     opts,
   );
   return data.tenants;
@@ -682,6 +684,34 @@ export type IssueRecord = {
   regressed: boolean;
 };
 
+export type ProductionIssue = IssueRecord & { tenant: string; occurrence_kind: "bug" | "generation" };
+
+export async function fetchProductionIssues(
+  tenants: string[], fromMs: number, toMs: number, opts: CallOptions,
+): Promise<{ issues: ProductionIssue[]; has_more: boolean }> {
+  return call("/v1/issues/production", {
+    method: "POST",
+    headers: { ...authHeaders({ role: "operator", tenant: "all" }), "content-type": "application/json" },
+    signal: opts.signal,
+    body: JSON.stringify({ tenants, from_ms: fromMs, to_ms: toMs }),
+  }, opts);
+}
+
+export async function fetchBugOccurrence(signal: string, scope: Scope): Promise<EnvelopeRow | null> {
+  const params = new URLSearchParams();
+  const tenant = effectiveTenantId(scope);
+  if (tenant) params.set("tenant_id", tenant);
+  try {
+    const data = await call<{ row: EnvelopeRow }>(`/v1/bug-occurrences/${encodeURIComponent(signal)}?${params}`, {
+      headers: authHeaders(scope),
+    });
+    return excludeSelf(scope) && data.row.tenant_id === SELF_TENANT ? null : data.row;
+  } catch (error) {
+    if (error instanceof QueryResponseError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 /**
  * Sentry-style issue list: bug envelopes grouped server-side by fingerprint
  * (ingest auto-fingerprints bugs that arrive without one). Aggregates + ids
@@ -977,4 +1007,17 @@ export async function fetchCorrelation(
     { method: "GET", headers: authHeaders(scope) },
   );
   return { anchor: res.meta.anchor, ...res.data };
+}
+
+export async function fetchTenantSparks(tenants: { tenant_id: string }[]): Promise<number[][]> {
+  if (!tenants.length) return [];
+  try {
+    const data = await call<{ series: Record<string, number[]> }>("/v1/tenant-daily-volume", {
+      headers: authHeaders({ role: "operator", tenant: "all" }),
+    }, { timeoutMs: 18_000 });
+    return tenants.map(({ tenant_id }) => Object.hasOwn(data.series, tenant_id)
+      ? data.series[tenant_id] : Array<number>(15).fill(0));
+  } catch {
+    return tenants.map(() => []);
+  }
 }
