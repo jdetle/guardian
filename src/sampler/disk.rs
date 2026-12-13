@@ -44,6 +44,27 @@ fn statvfs_for_path(path: &Path) -> Option<libc::statvfs> {
     Some(vfs)
 }
 
+/// The size of the volume containing `path` and what is available on it, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeBytes {
+    /// For a volume in an APFS container, the size of the container.
+    pub total: u64,
+    pub available: u64,
+}
+
+pub fn volume_bytes(path: &Path) -> Option<VolumeBytes> {
+    let vfs = statvfs_for_path(path)?;
+    let frsize = vfs.f_frsize as u64;
+    let blocks = vfs.f_blocks as u64;
+    if frsize == 0 || blocks == 0 {
+        return None;
+    }
+    Some(VolumeBytes {
+        total: blocks.saturating_mul(frsize),
+        available: (vfs.f_bavail as u64).saturating_mul(frsize),
+    })
+}
+
 /// Sample the volume containing `path` (typically the home directory).
 pub fn sample_volume_containing(path: &Path) -> Option<(String, f64, f64, f64)> {
     let vfs = statvfs_for_path(path)?;
