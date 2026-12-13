@@ -1429,7 +1429,8 @@ fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> V
             };
             let said: Vec<String> = dates.into_iter().chain(held).collect();
             let said = (!said.is_empty()).then(|| said.join("; "));
-            (path, what, TEMP_COST_MANY, temp_group_remove(&parent, &stem, home), said)
+            let remove = temp_group_remove(&parent, &stem, &endings[0][..shared], home);
+            (path, what, TEMP_COST_MANY, remove, said)
         };
         // The warning is part of the note, so that it is shown wherever a note is.
         let note = match said {
@@ -1465,10 +1466,12 @@ fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> V
 }
 
 /// The command shown beside several temp entries listed under one name. It removes
-/// exactly what the name stands for (`stem`, then six or more letters or digits) in
-/// `folder`, and of those leaves any that is a git checkout or holds anything modified in
-/// the last day: a folder's own date does not move when files deeper inside it are written.
-fn temp_group_remove(folder: &Path, stem: &[u8], home: &Path) -> String {
+/// exactly what the name stands for in `folder`: real files and folders (never a symlink)
+/// named `stem`, then `shared` (what the endings listed have in common), then letters or
+/// digits to make an ending of six or more. Of those it leaves any that is a git checkout
+/// or holds anything modified in the last day: a folder's own date does not move when
+/// files deeper inside it are written.
+fn temp_group_remove(folder: &Path, stem: &[u8], shared: &[u8], home: &Path) -> String {
     // A basic regular expression, as `find -regex` reads one, matched against the path.
     let mut regex = String::from(".*/");
     for c in String::from_utf8_lossy(stem).chars() {
@@ -1477,9 +1480,14 @@ fn temp_group_remove(folder: &Path, stem: &[u8], home: &Path) -> String {
         }
         regex.push(c);
     }
-    regex.push_str("[A-Za-z0-9]\\{6,\\}");
+    // Letters and digits: nothing in it to escape.
+    regex.push_str(&String::from_utf8_lossy(shared));
+    match 6usize.saturating_sub(shared.len()) {
+        0 => regex.push_str("[A-Za-z0-9]*"),
+        more => regex.push_str(&format!("[A-Za-z0-9]\\{{{more},\\}}")),
+    }
     format!(
-        "find {} -mindepth 1 -maxdepth 1 -regex {} ! -exec test -e {{}}/.git \\; ! -exec sh -c 'find \"$1\" -mmin -1440 | grep -q .' sh {{}} \\; -exec rm -rf {{}} +",
+        "find {} -mindepth 1 -maxdepth 1 \\( -type d -o -type f \\) -regex {} ! -exec test -e {{}}/.git \\; ! -exec sh -c 'find \"$1\" -mmin -1440 | grep -q .' sh {{}} \\; -exec rm -rf {{}} +",
         shell_path(folder, home),
         shell_single_quoted(&regex)
     )
@@ -1863,7 +1871,11 @@ fn survey_with(
             if let Some(before) = earlier.remove(&c.path) {
                 c.size = before.size;
                 c.measured_at = before.measured_at;
-                if c.needs_check {
+                if c.needs_check && before.kind != Kind::Worktree {
+                    // Listed as something else last time (a temp entry, while the search
+                    // had not reached its repository): git has said nothing yet, so ask.
+                    c.measured_at = None;
+                } else if c.needs_check {
                     // What git said last time stands until the worktree is measured again.
                     c.safety = before.safety;
                     c.deletable = before.deletable;
@@ -4648,8 +4660,13 @@ mod tests {
     /// The command listed beside several temp entries in `~/tmp` named `stem` and a
     /// random ending; `stem` as a regular expression.
     fn group_command(stem: &str) -> String {
+        group_command_matching(&format!("{stem}[A-Za-z0-9]\\{{6,\\}}"))
+    }
+
+    /// The same, for names matching the regular expression `name`.
+    fn group_command_matching(name: &str) -> String {
         format!(
-            "find ~/tmp -mindepth 1 -maxdepth 1 -regex '.*/{stem}[A-Za-z0-9]\\{{6,\\}}' ! -exec test -e {{}}/.git \\; ! -exec sh -c 'find \"$1\" -mmin -1440 | grep -q .' sh {{}} \\; -exec rm -rf {{}} +"
+            "find ~/tmp -mindepth 1 -maxdepth 1 \\( -type d -o -type f \\) -regex '.*/{name}' ! -exec test -e {{}}/.git \\; ! -exec sh -c 'find \"$1\" -mmin -1440 | grep -q .' sh {{}} \\; -exec rm -rf {{}} +"
         )
     }
 
@@ -4809,8 +4826,9 @@ mod tests {
         // The command goes by the stem and the shape of the ending, not by the label: it
         // matches what the name stands for and nothing else that starts the same way.
         let remove = |path: &str| temp_at(&report, &s.path(path)).remove.clone();
-        assert_eq!(remove("tmp/.tmp*"), group_command("\\."));
-        assert_eq!(remove("tmp/odd[1]-AbCdEf*"), group_command("odd\\[1]-"));
+        // The command matches what the name shown stands for, not everything after the stem.
+        assert_eq!(remove("tmp/.tmp*"), group_command_matching("\\.tmp[A-Za-z0-9]\\{3,\\}"));
+        assert_eq!(remove("tmp/odd[1]-AbCdEf*"), group_command_matching("odd\\[1]-AbCdEf[A-Za-z0-9]*"));
         assert_eq!(temp_at(&report, &s.path("tmp/log-*")).what, "2 temp files and folders");
         assert_eq!(temp_at(&report, &s.path("tmp/backup-*")).entry_count, Some(2));
     }
@@ -4840,6 +4858,34 @@ mod tests {
             paths(&[s.path("tmp"), s.path("tmp/inner"), s.path("tmp")]),
             vec![s.path("tmp/inner/deep-AbCdEf1"), s.path("tmp/other-AbCdEf1"), s.path("tmp/proj")]
         );
+    }
+
+    #[test]
+    fn a_worktree_first_listed_as_a_temp_entry_is_asked_about_once_it_is_found() {
+        let s = Scratch::new("temp-then-worktree");
+        s.repo("code/app");
+        s.git("code/app", &["worktree", "add", "-q", "-b", "feature", "../../tmp/wt-AbCdEf1"]);
+        s.file("tmp/wt-AbCdEf1/blob", 300_000);
+        let (index, opts) = (index_file(&s), temp_opts(&s));
+        let first = saved_scan(&s, &opts);
+        let found = find(&first, "~/tmp/wt-AbCdEf1");
+        assert_eq!(found.kind, Kind::Worktree, "found through its repository, so not a temp entry");
+        let said = found.note.clone();
+
+        // As a scan would have saved it had the search stopped short of the repository.
+        let mut saved = load_index(&index, &s.0).unwrap();
+        let entry = saved.entries.iter_mut().find(|c| c.path == s.path("tmp/wt-AbCdEf1")).unwrap();
+        entry.kind = Kind::Temp;
+        entry.what = TEMP_FOLDER.to_string();
+        entry.note = Some(TEMP_CHECKOUT.to_string());
+        (entry.safety, entry.deletable, entry.saveable) = (Safety::Review, false, false);
+        save_index(&index, &saved).unwrap();
+
+        let second = saved_scan(&s, &opts);
+        let found = find(&second, "~/tmp/wt-AbCdEf1");
+        assert_eq!(found.kind, Kind::Worktree);
+        assert_eq!(found.note, said, "what git says of it, not what was noted of a temp entry");
+        assert!(temp_paths(&second).is_empty());
     }
 
     #[test]
@@ -5007,6 +5053,19 @@ mod tests {
             }
         }
         aged("tmp/run-Git89012/.git");
+        // A symlink named like the rest, as old as them, to a folder elsewhere: not one of
+        // them, and neither it nor what it points to is the command's to remove.
+        s.file("elsewhere/data", 1_000);
+        aged("elsewhere/data");
+        aged("elsewhere");
+        std::os::unix::fs::symlink(s.path("elsewhere"), s.path("tmp/run-Link3456")).unwrap();
+        let dated = Command::new("/usr/bin/touch")
+            .args(["-h", "-t", "202001010000"])
+            .arg(s.path("tmp/run-Link3456"))
+            .status()
+            .unwrap();
+        assert!(dated.success());
+        aged("tmp");
 
         let report = survey_home(&s.0, &temp_opts(&s));
         let group = temp_at(&report, &s.path("tmp/run-*"));
@@ -5030,6 +5089,8 @@ mod tests {
         for name in kept {
             assert!(s.path("tmp").join(name).exists(), "{name} should have been left");
         }
+        assert!(fs::symlink_metadata(s.path("tmp/run-Link3456")).is_ok(), "the symlink should have been left");
+        assert!(s.path("elsewhere/data").exists());
     }
 
     #[test]
@@ -5084,7 +5145,7 @@ mod tests {
         let s = Scratch::new("temp-kept");
         s.file("tmp/proj/node_modules/x.js", 300_000);
         s.file("tmp/other-AbCdEf1/x", 200_000);
-        let (index, opts) = (index_file(&s), temp_opts(&s));
+        let opts = temp_opts(&s);
         let first = saved_scan(&s, &opts);
         assert_eq!(temp_paths(&first), vec![s.path("tmp/other-AbCdEf1")]);
         // No time to search: the build folder is kept from the scan before, and the temp
