@@ -1,5 +1,5 @@
 - [2026-12-12 disk-temp-swap-growth-pre-push](./2026-12-12-disk-temp-swap-growth-pre-push.md)
-  - decision: proceed; 15 findings acted on across two passes, none a veto; the worst was a hand-run command that removed more than the group it was shown beside
+  - decision: proceed; 16 findings acted on across two passes, none a veto; the worst was a hand-run command that removed more than the group it was shown beside
   - risk: the second pass was by the authoring session (Guardian refused a subagent at critical load), so it was a second model but not an independent one
   - followup: [ ] author — independent second-model review of the pushed branch; menu bar wording and Finder reveal for temp rows
 - [2026-11-21 hooks-all-clients-pre-push](./2026-11-21-hooks-all-clients-pre-push.md)

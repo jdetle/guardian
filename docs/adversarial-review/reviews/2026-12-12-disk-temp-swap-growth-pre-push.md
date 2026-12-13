@@ -15,7 +15,7 @@ caught_real_issue: yes
 **Date:** 2026-12-12
 **Branch:** `claude/relaxed-greider-4f20ac`
 **Scope:** `git diff origin/main...HEAD --stat` (code, before this record): 7 files changed,
-1,649 insertions, 22 deletions; all but about 70 lines in `src/disk_targets.rs`, half of
+1,659 insertions, 24 deletions; all but about 70 lines in `src/disk_targets.rs`, half of
 that tests.
 
 Two reviews by two different models, one after the other, both read-only until their
@@ -56,7 +56,7 @@ First review, 12 findings. All changed the code or the documentation:
 - Several tests asserted little or depended on the machine's own temp folder.
 - `Index.listed_bytes` was written and never read.
 
-Second pass, on `4ca4e4e`, 3 findings that changed the code and 5 that did not:
+Second pass, on `4ca4e4e`, 4 findings that changed the code and 4 that did not:
 
 - **The group command matched a symlink named like the group.**
   `src/disk_targets.rs`, `temp_group_remove`: `find -regex` has no file-type test, and a
@@ -73,10 +73,12 @@ Second pass, on `4ca4e4e`, 3 findings that changed the code and 5 that did not:
   repository the search had not reached is saved as `temp`; once the repository is found
   it was shown as a worktree with "a git checkout, which may hold work saved nowhere
   else", not deletable, until next measured (up to 12 hours). Wrong in the safe direction.
-- Not changed: the first scan after the upgrade measures every temp entry before sizes
-  that are merely due again (never-measured comes first in `plan_measuring`). Measured on
-  this machine: about 3,070 entries, 9.5 s, against budgets of 45 s (`guardian disk`) and
-  120 s (background refresh).
+- **Temp entries were measured ahead of things that can be deleted.** `plan_measuring`
+  puts what was never measured first and then goes by how long untouched, so on the first
+  scan after the upgrade thousands of old temp entries came before a build folder not yet
+  measured. Seen with the release build on this machine under load (load average 25, the
+  scan's reads throttled): a 30 s scan measured 1 of 3,207 entries, the next 1,248. The
+  budget held (32 s); the order was wrong.
 - Not changed: `unmeasured` and `pending` now count temp entries too. Same meaning,
   larger numbers on a scan that runs out of time.
 - Not changed: with `$TMPDIR` inside a home folder that `$HOME` reaches through a symlink,
@@ -96,16 +98,18 @@ Second pass, on `4ca4e4e`, 3 findings that changed the code and 5 that did not:
   counts only the home volume and says only what it knows; temp targets are totalled and
   limited apart (`temp_bytes`, `temp_freed_bytes`); unshowable names and other users'
   entries are left out.
-- The three second-pass findings are fixed in `e99c44e`: `\( -type d -o
+- The first three second-pass findings are fixed in `e99c44e`: `\( -type d -o
   -type f \)` and the shared part of the endings are in the command, and a worktree saved
   as another kind is asked about on the next scan. Each has a test.
+  The fourth is fixed in `5223408`: temp entries are measured after caches, build folders and
+  worktrees of the same standing, and the measuring-order test covers it.
 - Both passes looked for a way Guardian itself deletes a temp entry and found none:
   `deletable` is false, `offers()` and `bundle_stale` never see them, and `plan_delete`
   accepts only a worktree, a known cache or a recognised build folder.
 - Checked and found sound by both: quoting of the generated commands, `confstr` use,
   symlinks never followed, growth signs, an index from 0.13 still read, exit status of
   `disk refresh`.
-- `cargo test -j 1` at `e99c44e`: 252 lib tests and 5 bin tests pass.
+- `cargo test -j 1` at `5223408`: 252 lib tests and 5 bin tests pass.
 
 ## Synthesis
 
