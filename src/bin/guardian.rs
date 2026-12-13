@@ -46,7 +46,9 @@ enum Commands {
         action: ConfigAction,
     },
     /// Find disk space to free: old build output, git worktrees and tool caches across
-    /// all your git repositories. Listing is read-only; `clean` and `delete` remove things.
+    /// all your git repositories. Also lists what is left in the temp folders, the space
+    /// swap takes, and what changed since the last scan.
+    /// Listing is read-only; `clean` and `delete` remove things, and never temp files.
     /// Scans remember what they measured (~/.guardian/disk_index.json), so each one only
     /// measures what is new or has changed.
     Disk {
@@ -119,6 +121,7 @@ impl ScanArgs {
             } else {
                 disk_targets::DEFAULT_MAX_AGE
             },
+            temp_roots: disk_targets::temp_roots(),
         }
     }
 }
@@ -1234,6 +1237,33 @@ mod tests {
         let old: Vec<bool> = offered.iter().map(|o| o.old).collect();
         assert_eq!(old, vec![true, false, false]);
         assert_eq!(offers(&report, 1).len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn clean_never_offers_temp_files() {
+        let home = std::env::temp_dir().join(format!("guardian-cli-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let write = |rel: &str, bytes: usize| {
+            let path = home.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![b'x'; bytes]).unwrap();
+        };
+        write("tmp/run-AbCdEf1/blob", 300_000);
+        write("tmp/run-Zyxwvu2/blob", 300_000);
+        write("tmp/alone/blob", 300_000);
+        let home = std::fs::canonicalize(&home).unwrap();
+
+        let opts = disk_targets::Options {
+            min_bytes: 1,
+            top: 50,
+            temp_roots: vec![home.join("tmp")],
+            ..disk_targets::Options::default()
+        };
+        let report = disk_targets::survey_home(&home, &opts);
+        assert_eq!(report.targets.len(), 2, "both are listed");
+        assert!(report.targets.iter().all(|t| t.kind == disk_targets::Kind::Temp));
+        assert!(offers(&report, 50).is_empty(), "and neither is offered for deletion");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
