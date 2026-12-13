@@ -1,3 +1,7 @@
+- [2026-12-12 app-temp-rows-pre-push](./2026-12-12-app-temp-rows-pre-push.md)
+  - decision: proceed; two independent models found nothing important in the menu bar wording and Finder reveal for temp rows; one minor finding and several nits acted on
+  - risk: checked against the 0.14.0 CLI's real listing but the panel itself was not opened, and the app has no test target
+  - followup: [ ] author — with this build of the app installed, look at a grouped temp row in the menu bar and press its folder button
 - [2026-12-12 disk-temp-swap-growth-pre-push](./2026-12-12-disk-temp-swap-growth-pre-push.md)
   - decision: proceed; 16 findings acted on across two passes, none a veto; the worst was a hand-run command that removed more than the group it was shown beside
   - risk: the second pass was by the authoring session (Guardian refused a subagent at critical load), so it was a second model but not an independent one

@@ -216,7 +216,9 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     /// elsewhere (a bun or pnpm install). Equal to `bytes` from a guardian before 0.12.
     var freedBytes: UInt64 = 0
     var complete: Bool = true
-    /// Whole days since the project or worktree was last touched; nil for tool caches.
+    /// Whole days since the project or worktree was last touched. For a cache, since its
+    /// top level last changed; for a temp target, since the entry (the newest of several)
+    /// was last modified. Nil when it cannot be told.
     var ageDays: Int?
     var repo: String?
     var branch: String?
@@ -227,6 +229,12 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     /// True for a worktree kept from deletion only by unsaved work that
     /// `guardian disk save --delete` can commit and push first.
     var saveable: Bool = false
+    /// Temp targets only (nil on every other kind): how many entries of a temp folder it
+    /// stands for, and when the newest and the oldest of them were last modified, in
+    /// seconds since 1970.
+    var entryCount: Int?
+    var newestModified: UInt64?
+    var oldestModified: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case path
@@ -235,6 +243,9 @@ struct DiskTarget: Codable, Sendable, Identifiable {
         case freedBytes = "freed_bytes"
         case ageDays = "age_days"
         case repo, branch, note, deletable, saveable
+        case entryCount = "entry_count"
+        case newestModified = "newest_modified"
+        case oldestModified = "oldest_modified"
     }
 
     init(from decoder: Decoder) throws {
@@ -255,9 +266,22 @@ struct DiskTarget: Codable, Sendable, Identifiable {
         note = try? c.decodeIfPresent(String.self, forKey: .note)
         deletable = (try? c.decodeIfPresent(Bool.self, forKey: .deletable)) ?? false
         saveable = (try? c.decodeIfPresent(Bool.self, forKey: .saveable)) ?? false
+        entryCount = try? c.decodeIfPresent(Int.self, forKey: .entryCount)
+        newestModified = try? c.decodeIfPresent(UInt64.self, forKey: .newestModified)
+        oldestModified = try? c.decodeIfPresent(UInt64.self, forKey: .oldestModified)
     }
 
     var regenerates: Bool { safety == "regenerates" }
+
+    /// Several temp entries listed under one name. Its `path` is then not a real path: it
+    /// is the folder, then what the names share, then `*`.
+    var isTempGroup: Bool { kind == "temp" && (entryCount ?? 1) > 1 }
+
+    /// What "Show in Finder" shows: the target itself, or for several temp entries under
+    /// one name the folder they are in.
+    var finderPath: String {
+        isTempGroup ? (path as NSString).deletingLastPathComponent : path
+    }
 
     /// Untouched for this long counts as old (OLD_DAYS in src/disk_targets.rs).
     static let oldDays = 14
@@ -304,6 +328,15 @@ struct DiskTarget: Codable, Sendable, Identifiable {
             default: return "nothing new for \(ageDays) days"
             }
         }
+        // A temp entry's date is its own modification time (Target::age_text in
+        // src/disk_targets.rs).
+        if kind == "temp" {
+            switch ageDays {
+            case 0: return "modified today"
+            case 1: return "last modified 1 day ago"
+            default: return "last modified \(ageDays) days ago"
+            }
+        }
         switch ageDays {
         case 0: return "used today"
         case 1: return "untouched 1 day"
@@ -314,7 +347,8 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     /// The line under the path: how stale it is and what was found, or what removal costs.
     var detailText: String {
         var parts: [String] = []
-        if let ageText { parts.append(ageText) }
+        // Several temp entries say when the newest and the oldest changed in their note.
+        if let ageText, !isTempGroup { parts.append(ageText) }
         if let note, !note.isEmpty {
             parts.append(note)
         } else if parts.isEmpty || kind == "cache" {

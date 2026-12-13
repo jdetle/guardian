@@ -783,7 +783,11 @@ struct MenuBarView: View {
                 Text(target.detailText)
                     .font(.caption2)
                     .foregroundStyle(target.regenerates ? Color.secondary : Color.orange)
-                    .lineLimit(2)
+                    // A temp row's note carries the warning that something still running
+                    // may be using the files, after when they were modified and any git
+                    // checkouts among them. Six lines show it through "so check first"
+                    // at this width; the tooltip has the rest.
+                    .lineLimit(target.kind == "temp" ? 6 : 2)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(target.detailText)
             }
@@ -792,12 +796,18 @@ struct MenuBarView: View {
 
     private func finderButton(_ target: DiskTarget) -> some View {
         Button {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.path)])
+            if target.isTempGroup {
+                // Its path is a name ending in `*`, which Finder cannot select: open the
+                // folder the entries are in.
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: target.finderPath)
+            } else {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.finderPath)])
+            }
         } label: {
             Image(systemName: "folder")
         }
         .buttonStyle(.borderless)
-        .help("Show in Finder")
+        .help(target.isTempGroup ? "Open their folder in Finder" : "Show in Finder")
     }
 
     /// Ask before deleting. Cancel is the default button; the delete button is marked
