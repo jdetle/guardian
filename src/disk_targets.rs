@@ -2070,7 +2070,8 @@ fn plan_measuring(entries: &mut Vec<Candidate>, max_age: Duration, now: u64) -> 
     // through everything rather than repeating the same start. Within that: tool caches
     // (few and large), then projects from the longest untouched to the most recent, since
     // stale ones are what will actually be deleted. A worktree comes after the build
-    // folders inside it that are being measured.
+    // folders inside it that are being measured. Temp entries come after all of those:
+    // they are only listed, and there can be thousands of them.
     let unknown_touch = SystemTime::now();
     let order = |c: &Candidate| {
         let group = group_of(c);
@@ -2080,7 +2081,11 @@ fn plan_measuring(entries: &mut Vec<Candidate>, max_age: Duration, now: u64) -> 
         };
         (
             c.measured_at.unwrap_or(0).max(inner(c).unwrap_or(0)),
-            c.kind != Kind::Cache,
+            match c.kind {
+                Kind::Cache => 0u8,
+                Kind::Build | Kind::Worktree => 1,
+                Kind::Temp => 2,
+            },
             touched.unwrap_or(unknown_touch),
             group,
             c.kind == Kind::Worktree,
@@ -4408,6 +4413,7 @@ mod tests {
             c("/h/new/target", Kind::Build, Some("/h/new"), None, Some(50)),
             c("/h/edited/target", Kind::Build, Some("/h/edited"), Some(now - 30), Some(now - 5)),
             c("/h/settled/target", Kind::Build, Some("/h/settled"), Some(now - 40), Some(now - 500)),
+            c("/t/run-AbCdEf1", Kind::Temp, None, None, Some(10)),
         ];
         let due = plan_measuring(&mut entries, DEFAULT_MAX_AGE, now);
         let planned: Vec<(&str, bool)> = entries
@@ -4421,6 +4427,8 @@ mod tests {
                 // Never measured, longest untouched first.
                 ("/h/new/target", true),
                 ("/h/wt/node_modules", true),
+                // A temp entry never measured: after those, however long untouched.
+                ("/t/run-AbCdEf1", true),
                 // Measured longer ago than a saved size is trusted for.
                 ("/h/.cache/old", true),
                 // Measured recently and untouched since: its size stands.
