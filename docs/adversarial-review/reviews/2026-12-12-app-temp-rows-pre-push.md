@@ -78,14 +78,16 @@ a temp target.
 
 What was not done:
 
-- **Not seen running.** The app was built (`swift build -j 1`) but not run against a
-  0.14 CLI: 0.14 is not installed, and installing it or writing to `~/.guardian/` was out
-  of scope for this change. The six-line figure comes from measuring the text, not from
-  the panel itself.
+- **Not seen in the panel.** The app was built (`swift build -j 1`) but the menu bar
+  panel was not opened on it. Against the installed 0.14.0 CLI, the saved listing
+  (`guardian disk --cached --json`: six temp targets, four of them groups) was decoded
+  with `GuardianState.swift`: each detail line equals what the CLI prints for the same
+  target, none is deletable, saveable or in a bundle, each group's folder exists while
+  its `path` does not, and the Finder call the button makes opened `/private/tmp`. The
+  six-line figure comes from measuring the text, not from the panel itself.
 - **No unit tests.** The app package has no test target. The age text, the Finder path
   and the decoding were checked with a throwaway program compiled against
   `GuardianState.swift` (29 checks, all passing); it is not in the repository.
 
-Follow-up: [ ] author — after 0.14.x is installed, open the menu bar disk list with a
-grouped temp row and confirm the note's height and that the folder button opens the
-temp folder.
+Follow-up: [ ] author — with this build of the app installed, open the menu bar disk
+list and look at a grouped temp row: the note's height, and the folder button.
