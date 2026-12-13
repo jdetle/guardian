@@ -96,11 +96,13 @@ pub struct Target {
     /// True for a worktree kept from deletion only by unsaved work that
     /// `guardian disk save --delete` can commit and push first.
     pub saveable: bool,
-    /// Temp targets only: how many entries of the temp folder it stands for. With more than
-    /// one, `path` is not a folder but their shared name with `*` where the names differ.
+    /// Temp targets only: how many entries of the temp folder it stands for, measured or
+    /// not. With more than one, `path` is not a folder but their shared name with `*`
+    /// where the names differ.
     pub entry_count: Option<usize>,
-    /// Temp targets only: when the most and the least recently modified of those entries
-    /// were modified, in seconds since 1970.
+    /// Temp targets only: the latest and the earliest modification time among those
+    /// entries, in seconds since 1970. An entry's own time: a folder's does not move when
+    /// files deeper inside it are written.
     pub newest_modified: Option<u64>,
     pub oldest_modified: Option<u64>,
 }
@@ -199,6 +201,8 @@ pub struct Report {
     /// longest untouched first. Only bundles at or above the size floor.
     pub bundles: Vec<Bundle>,
     /// Everything not in a bundle, largest first; only targets at or above the size floor.
+    /// Temp targets (`kind: "temp"`) are among them, and have a limit of their own: up to
+    /// `--top` of them beside up to `--top` of the rest.
     pub targets: Vec<Target>,
     /// Candidates found but not measured before the time budget ran out.
     pub unmeasured: usize,
@@ -228,9 +232,14 @@ pub struct Report {
     /// of the same free space as the home folder; no deletion returns it, a restart does.
     /// `None` where it cannot be told (not macOS, or swap is on another disk).
     pub swap_bytes: Option<u64>,
-    /// What deleting everything the scan has measured would free, each folder counted once:
-    /// also what is under the size floor or past `--top`, so it does not depend on either.
+    /// What deleting everything the scan has measured on the home volume would free, each
+    /// folder counted once: also what is under the size floor or past `--top`, so it does
+    /// not depend on either. Temp folders are part of it.
     pub listed_bytes: u64,
+    /// What the temp targets occupy, and what deleting them would free. Not part of
+    /// `review_bytes`: Guardian lists them and never deletes them.
+    pub temp_bytes: u64,
+    pub temp_freed_bytes: u64,
     /// What changed between the scan before and this one. `None` until two scans have
     /// been saved.
     pub growth: Option<Growth>,
@@ -245,15 +254,19 @@ pub struct Growth {
     pub seconds: u64,
     /// Free space on the home volume: negative when the disk filled up.
     pub free_change_bytes: i64,
-    /// What Guardian measures (see `listed_bytes`): folders measured in full by both scans,
-    /// folders made since the earlier one and folders that have gone. A size reused from an
-    /// earlier scan counts as unchanged until it is measured again, and files shared between
-    /// copies count for nothing, as they do in what deleting would free.
+    /// What Guardian measures on the home volume (see `listed_bytes`): folders measured in
+    /// full by both scans, folders made since the earlier one and folders that have gone.
+    /// A size reused from an earlier scan counts as unchanged until it is measured again,
+    /// and files shared between copies count for nothing, as they do in what deleting
+    /// would free.
     pub listed_change_bytes: i64,
     /// Swap files. Zero when either scan could not tell.
     pub swap_change_bytes: i64,
     /// The rest of the change in disk use: what is in nothing Guardian measures, nor in
-    /// swap. Positive is new use somewhere Guardian does not look.
+    /// swap. Positive is new use somewhere Guardian does not look, or inside a folder
+    /// whose saved size was reused. Negative is space that came back from elsewhere, or
+    /// that same folder being measured again: its growth is then counted as listed with no
+    /// matching fall in free space.
     pub unlisted_change_bytes: i64,
 }
 
@@ -1157,11 +1170,6 @@ fn candidates(home: &Path, opts: &Options, deadline: Instant) -> Discovery {
     // The same directory can be reached twice (an extra root inside the home directory).
     let mut seen = HashSet::new();
     found.candidates.retain(|c| seen.insert(c.path.clone()));
-    // Last, so that nothing found above is listed a second time as a temp entry. Reading
-    // the top level of a few folders is quick and, like listing worktrees, is not skipped
-    // when the search ran out of time.
-    let temp = temp_candidates(&opts.temp_roots, home, &found.candidates);
-    found.candidates.extend(temp);
     Discovery {
         candidates: found.candidates,
         repos: repos.len(),
@@ -1220,20 +1228,23 @@ fn user_temp_dir() -> Option<PathBuf> {
     None
 }
 
-/// The top-level entries of the temp folders in `roots`, as places to measure. Only real
-/// files and folders (a symlink's target may be anywhere) on the home folder's volume, and
-/// nothing that `listed` already covers: an entry that is, holds or is inside something
-/// found by the search is left to that listing.
+/// The top-level entries of the temp folders in `roots`, as places to measure. Only this
+/// user's real files and folders (a symlink's target may be anywhere) on the home folder's
+/// volume, and nothing that `listed` already covers: an entry that is, holds or is inside
+/// something found by the search is left to that listing.
 fn temp_candidates(roots: &[PathBuf], home: &Path, listed: &[Candidate]) -> Vec<Candidate> {
     let Ok(home_device) = fs::metadata(home).map(|m| m.dev()) else {
         return Vec::new();
     };
+    // The roots are resolved paths; `$HOME` may reach the home folder through a symlink.
+    let real_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let me = unsafe { libc::geteuid() };
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for root in roots {
         // Never the home folder or anything above it, whatever `$TMPDIR` is set to: what
         // is at the top of those is not temp files.
-        if home.starts_with(root) || root.to_str().is_none() {
+        if home.starts_with(root) || real_home.starts_with(root) || root.to_str().is_none() {
             continue;
         }
         let on_home_volume = |meta: &fs::Metadata| meta.dev() == home_device;
@@ -1253,11 +1264,12 @@ fn temp_candidates(roots: &[PathBuf], home: &Path, listed: &[Candidate]) -> Vec<
             continue;
         };
         for entry in entries.flatten() {
-            // A temp folder can be written to by anything. A name that is not text cannot
-            // be saved or printed as JSON, and one with control characters cannot be shown
-            // in a terminal or put in a command safely: both are left out.
+            // A temp folder can be written to by anything, `/private/tmp` by any user. A
+            // name that is not text cannot be saved or printed as JSON, and one with
+            // control characters, or characters that are invisible or reorder what is
+            // shown, cannot be shown in a terminal or put in a command safely: left out.
             let name = entry.file_name();
-            if !name.to_str().is_some_and(|n| !n.chars().any(char::is_control)) {
+            if !name.to_str().is_some_and(showable_name) {
                 continue;
             }
             let path = entry.path();
@@ -1266,6 +1278,10 @@ fn temp_candidates(roots: &[PathBuf], home: &Path, listed: &[Candidate]) -> Vec<
             };
             let is_dir = meta.is_dir();
             if !(is_dir || meta.is_file()) || !on_home_volume(&meta) {
+                continue;
+            }
+            // Another user's files are not this user's to look into or remove.
+            if meta.uid() != me {
                 continue;
             }
             // One temp folder inside another is listed by its own entries.
@@ -1299,10 +1315,13 @@ fn temp_candidates(roots: &[PathBuf], home: &Path, listed: &[Candidate]) -> Vec<
     out
 }
 
-/// Is `real` (a path with symlinks resolved) a top-level entry of one of the temp folders
-/// in `roots`: something listed as temp files?
-fn is_temp_entry(real: &Path, roots: &[PathBuf]) -> bool {
-    real.parent().is_some_and(|parent| roots.iter().any(|root| root == parent))
+/// A name that shows as what it is: no control characters, and none of the invisible or
+/// direction-changing ones that make a name read as another.
+fn showable_name(name: &str) -> bool {
+    !name.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    })
 }
 
 /// What a temp entry's `what` records in the index.
@@ -1334,16 +1353,18 @@ fn shell_single_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The measured temp entries in `entries` as listing rows: one for each set of entries in
-/// a folder whose names are the same once a random ending is removed, and one for each
-/// entry that shares its name with no other. `tmpdir` is `$TMPDIR`, resolved.
+/// The temp entries in `entries` as listing rows: one for each set of entries in a folder
+/// whose names are the same once a random ending is removed, and one for each entry that
+/// shares its name with no other. An entry not yet measured counts as one of its set and
+/// makes the set's size a lower bound; a set with nothing measured is not listed.
+/// `tmpdir` is `$TMPDIR`, resolved.
 fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> Vec<Target> {
     use std::os::unix::ffi::OsStrExt;
     // By folder and by the name up to the random ending; a name without one (the flag is
     // false) stands alone, and is kept apart from a stem spelled the same.
-    let mut groups: HashMap<(PathBuf, Vec<u8>, bool), Vec<(&Candidate, Size)>> = HashMap::new();
+    let mut groups: HashMap<(PathBuf, Vec<u8>, bool), Vec<&Candidate>> = HashMap::new();
     for c in entries {
-        let (Some(size), Some(parent), Some(name)) = (c.size, c.path.parent(), c.path.file_name()) else {
+        let (Some(parent), Some(name)) = (c.path.parent(), c.path.file_name()) else {
             continue;
         };
         let name = name.as_bytes();
@@ -1354,37 +1375,40 @@ fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> V
         groups
             .entry((parent.to_path_buf(), key.0, key.1))
             .or_default()
-            .push((*c, size));
+            .push(*c);
     }
 
     let now = SystemTime::now();
     let ago = |time: SystemTime| ago_text(now.duration_since(time).unwrap_or_default().as_secs());
     let mut targets = Vec::new();
     for ((parent, stem, _), mut members) in groups {
-        members.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+        let sizes: Vec<Size> = members.iter().filter_map(|c| c.size).collect();
+        if sizes.is_empty() {
+            continue;
+        }
+        members.sort_by(|a, b| a.path.cmp(&b.path));
         let count = members.len();
-        let times: Vec<SystemTime> = members.iter().filter_map(|(c, _)| c.last_touch).collect();
+        let times: Vec<SystemTime> = members.iter().filter_map(|c| c.last_touch).collect();
         let (newest, oldest) = (times.iter().max().copied(), times.iter().min().copied());
-        let folders = members.iter().filter(|(c, _)| c.what == TEMP_FOLDER).count();
-        let checkouts = members.iter().filter(|(c, _)| c.note.is_some()).count();
-        let (path, what, cost, remove, note) = if count == 1 {
-            let path = members[0].0.path.clone();
+        let folders = members.iter().filter(|c| c.what == TEMP_FOLDER).count();
+        let checkouts = members.iter().filter(|c| c.note.is_some()).count();
+        let (path, what, cost, remove, said) = if count == 1 {
+            let path = members[0].path.clone();
             let what = if folders == 1 { "Temp folder" } else { "Temp file" };
             let remove = format!("rm -rf {}", shell_path(&path, home));
-            (path, what.to_string(), TEMP_COST_ONE.to_string(), remove, members[0].0.note.clone())
+            (path, what.to_string(), TEMP_COST_ONE, remove, members[0].note.clone())
         } else {
             // The names differ from the stem on. Random endings share nothing; a word that
             // only looks like one (`.tmpAbC123`) shares its start, which is kept.
             let endings: Vec<&[u8]> = members
                 .iter()
-                .map(|(c, _)| &c.path.file_name().map_or(&[][..], |n| n.as_bytes())[stem.len()..])
+                .map(|c| &c.path.file_name().map_or(&[][..], |n| n.as_bytes())[stem.len()..])
                 .collect();
             let shared = (0..endings[0].len())
                 .take_while(|&i| endings.iter().all(|e| e.get(i) == Some(&endings[0][i])))
                 .count();
-            let mut label = stem.clone();
-            label.extend_from_slice(&endings[0][..shared]);
-            let mut pattern = label.clone();
+            let mut pattern = stem.clone();
+            pattern.extend_from_slice(&endings[0][..shared]);
             pattern.push(b'*');
             let path = parent.join(std::ffi::OsStr::from_bytes(&pattern));
             let what = match folders {
@@ -1392,23 +1416,9 @@ fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> V
                 n if n == count => format!("{count} temp folders"),
                 _ => format!("{count} temp files and folders"),
             };
-            // For `find -name`, where `*`, `?`, `[` and `\` in the name itself need a `\`.
-            let mut name_pattern = String::new();
-            for c in String::from_utf8_lossy(&label).chars() {
-                if matches!(c, '*' | '?' | '[' | '\\') {
-                    name_pattern.push('\\');
-                }
-                name_pattern.push(c);
-            }
-            name_pattern.push('*');
-            let remove = format!(
-                "find {} -maxdepth 1 -name {} -mtime +1 -exec rm -rf {{}} +",
-                shell_path(&parent, home),
-                shell_single_quoted(&name_pattern)
-            );
             let dates = match (newest, oldest) {
                 (Some(newest), Some(oldest)) => {
-                    Some(format!("newest changed {}, oldest {}", ago(newest), ago(oldest)))
+                    Some(format!("newest modified {}, oldest {}", ago(newest), ago(oldest)))
                 }
                 _ => None,
             };
@@ -1417,28 +1427,33 @@ fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> V
                 1 => Some("1 is a git checkout, which may hold work saved nowhere else".to_string()),
                 n => Some(format!("{n} are git checkouts, which may hold work saved nowhere else")),
             };
-            let note: Vec<String> = dates.into_iter().chain(held).collect();
-            let note = (!note.is_empty()).then(|| note.join("; "));
-            (path, what, TEMP_COST_MANY.to_string(), remove, note)
+            let said: Vec<String> = dates.into_iter().chain(held).collect();
+            let said = (!said.is_empty()).then(|| said.join("; "));
+            (path, what, TEMP_COST_MANY, temp_group_remove(&parent, &stem, home), said)
         };
-        let bytes: u64 = members.iter().map(|(_, s)| s.bytes).sum();
+        // The warning is part of the note, so that it is shown wherever a note is.
+        let note = match said {
+            Some(said) => format!("{said}; {cost}"),
+            None => cost.to_string(),
+        };
         targets.push(Target {
             display_path: temp_display(&path, home, tmpdir),
             path,
             kind: Kind::Temp,
             what,
-            cost,
+            cost: cost.to_string(),
             remove,
             safety: Safety::Review,
-            bytes,
-            freed_bytes: members.iter().map(|(_, s)| s.freed.min(s.bytes)).sum(),
-            complete: members.iter().all(|(_, s)| s.complete),
+            bytes: sizes.iter().map(|s| s.bytes).sum(),
+            freed_bytes: sizes.iter().map(|s| s.freed.min(s.bytes)).sum(),
+            // A lower bound while any of them is unmeasured or measured in part.
+            complete: sizes.len() == count && sizes.iter().all(|s| s.complete),
             // As old as the oldest measurement in it.
-            measured_at: members.iter().filter_map(|(c, _)| c.measured_at).min(),
+            measured_at: members.iter().filter_map(|c| c.measured_at).min(),
             age_days: age_days(newest),
             repo: None,
             branch: None,
-            note,
+            note: Some(note),
             deletable: false,
             saveable: false,
             entry_count: Some(count),
@@ -1449,10 +1464,31 @@ fn temp_targets(entries: &[&Candidate], home: &Path, tmpdir: Option<&Path>) -> V
     targets
 }
 
+/// The command shown beside several temp entries listed under one name. It removes
+/// exactly what the name stands for (`stem`, then six or more letters or digits) in
+/// `folder`, and of those leaves any that is a git checkout or holds anything modified in
+/// the last day: a folder's own date does not move when files deeper inside it are written.
+fn temp_group_remove(folder: &Path, stem: &[u8], home: &Path) -> String {
+    // A basic regular expression, as `find -regex` reads one, matched against the path.
+    let mut regex = String::from(".*/");
+    for c in String::from_utf8_lossy(stem).chars() {
+        if matches!(c, '.' | '[' | '\\' | '*' | '^' | '$') {
+            regex.push('\\');
+        }
+        regex.push(c);
+    }
+    regex.push_str("[A-Za-z0-9]\\{6,\\}");
+    format!(
+        "find {} -mindepth 1 -maxdepth 1 -regex {} ! -exec test -e {{}}/.git \\; ! -exec sh -c 'find \"$1\" -mmin -1440 | grep -q .' sh {{}} \\; -exec rm -rf {{}} +",
+        shell_path(folder, home),
+        shell_single_quoted(&regex)
+    )
+}
+
 const TEMP_COST_ONE: &str =
     "something still running may be using it, so check first; Guardian never deletes temp files";
 const TEMP_COST_MANY: &str =
-    "something still running may be using them, so check first; this command leaves any changed in the last day, and Guardian never deletes temp files";
+    "something still running may be using them, so check first; the command leaves git checkouts and any that hold something modified in the last day; Guardian never deletes temp files";
 
 // ---------------------------------------------------------------------------------------
 // Swap, and what changed between two scans
@@ -1512,29 +1548,40 @@ struct Baseline {
 }
 
 impl Baseline {
-    fn of(index: &Index) -> Self {
+    fn of(index: &Index, home: &Path) -> Self {
         Self {
             at: index.scanned_at,
             free: index.free_bytes,
             swap: index.swap_bytes,
-            sizes: complete_sizes(&index.entries),
+            sizes: complete_sizes(&index.entries, home),
         }
     }
 }
 
-/// The sizes in `entries` that were measured in full.
-fn complete_sizes(entries: &[Candidate]) -> HashMap<PathBuf, Size> {
-    entries
-        .iter()
+/// The entries that take their space from the volume `home` is on, which is the one free
+/// space is read from. Everything under `home` is taken to, and every temp entry (they are
+/// only listed from that volume); a folder found through `--root` is asked.
+fn on_home_volume<'a>(entries: &'a [Candidate], home: &Path) -> impl Iterator<Item = &'a Candidate> {
+    let device = |path: &Path| fs::metadata(path).map(|m| m.dev()).ok();
+    let home_device = device(home);
+    let home = home.to_path_buf();
+    entries.iter().filter(move |c| {
+        c.kind == Kind::Temp || c.path.starts_with(&home) || (home_device.is_some() && device(&c.path) == home_device)
+    })
+}
+
+/// The sizes in `entries` that were measured in full, on the home folder's volume.
+fn complete_sizes(entries: &[Candidate], home: &Path) -> HashMap<PathBuf, Size> {
+    on_home_volume(entries, home)
         .filter_map(|c| Some((c.path.clone(), c.size.filter(|s| s.complete)?)))
         .collect()
 }
 
-/// What deleting everything measured in `entries` would free, each folder counted once: a
-/// build folder inside a measured worktree is part of the worktree's size.
-fn listed_total(entries: &[Candidate]) -> u64 {
-    let sized: HashMap<&Path, Size> = entries
-        .iter()
+/// What deleting everything measured in `entries` on the home folder's volume would free,
+/// each folder counted once: a build folder inside a measured worktree is part of the
+/// worktree's size.
+fn listed_total(entries: &[Candidate], home: &Path) -> u64 {
+    let sized: HashMap<&Path, Size> = on_home_volume(entries, home)
         .filter_map(|c| Some((c.path.as_path(), c.size?)))
         .collect();
     sized
@@ -1600,26 +1647,36 @@ impl Growth {
         }
     }
 
-    /// One line for the listing.
-    pub fn text(&self) -> String {
+    /// One line for the listing. `saved`: the listing is of a saved scan, so the change is
+    /// between that scan and the one before it, not up to now.
+    pub fn text(&self, saved: bool) -> String {
         const MB: u64 = 1024 * 1024;
         let moved = |bytes: i64| match bytes {
             b if b.unsigned_abs() < MB => "unchanged".to_string(),
             b if b > 0 => format!("up {}", human_size(b.unsigned_abs())),
             b => format!("down {}", human_size(b.unsigned_abs())),
         };
-        let earlier = match ago_text(self.seconds) {
-            ago if ago == "just now" => "moments earlier".to_string(),
-            ago => format!("{} earlier", ago.trim_end_matches(" ago")),
+        let span = match ago_text(self.seconds) {
+            ago if ago == "just now" => "moments".to_string(),
+            ago => ago.trim_end_matches(" ago").to_string(),
         };
-        let elsewhere = human_size(self.unlisted_change_bytes.unsigned_abs());
-        let rest = match self.unlisted_change_bytes {
-            b if b >= 100 * MB as i64 => format!(", and {elsewhere} of new use is in neither"),
-            b if b <= -100 * (MB as i64) => format!(", and {elsewhere} came back from somewhere that is neither"),
-            _ => String::new(),
+        let lead = if saved {
+            format!("Between the last two saved scans ({span} apart)")
+        } else {
+            format!("Since the previous scan ({span} earlier)")
+        };
+        // Only new use is called out. A negative remainder is as often a folder measured
+        // again after its saved size had gone stale as space that really came back.
+        let rest = if self.unlisted_change_bytes >= 100 * MB as i64 {
+            format!(
+                ", and {} of new use is in neither",
+                human_size(self.unlisted_change_bytes.unsigned_abs())
+            )
+        } else {
+            String::new()
         };
         format!(
-            "Since the previous scan ({earlier}): free space {}; what Guardian measures {}, swap {}{rest}.",
+            "{lead}: free space {}; what Guardian measures {}, swap {}{rest}.",
             moved(self.free_change_bytes),
             moved(self.listed_change_bytes),
             moved(self.swap_change_bytes)
@@ -1654,7 +1711,9 @@ fn is_real_dir(path: &Path) -> bool {
 /// work can be committed and pushed. 3: a worktree holding another checkout in an ignored
 /// folder is no longer recorded as deletable. Temp entries, free space, swap and growth
 /// (0.14) did not raise it: an index without them is read as having none yet, and the next
-/// scan adds them without measuring everything else again.
+/// scan adds them without measuring everything else again. That holds one way only. A
+/// Guardian before 0.14 cannot read an index that holds temp entries: it takes it for no
+/// index, as it does one of another version, and scans from nothing.
 const INDEX_VERSION: u32 = 3;
 
 /// While measuring, the index is written out this often, so a scan that is stopped part-way
@@ -1681,9 +1740,6 @@ struct Index {
     /// What the swap files took then.
     #[serde(default)]
     swap_bytes: Option<u64>,
-    /// What deleting everything measured would have freed then ([`listed_total`]).
-    #[serde(default)]
-    listed_bytes: u64,
     /// What had changed since the scan before it.
     #[serde(default)]
     growth: Option<Growth>,
@@ -1793,10 +1849,12 @@ fn survey_with(
     let discovery_complete = found.complete;
     let mut repos_scanned = found.repos;
     let mut entries = found.candidates;
-    let baseline = prior.as_ref().map(Baseline::of);
+    let baseline = prior.as_ref().map(|prior| Baseline::of(prior, home));
 
+    // What the scan before knew about each place, taken out as it is matched up.
+    let mut earlier: HashMap<PathBuf, Candidate> = HashMap::new();
     if let Some(prior) = prior {
-        let mut earlier: HashMap<PathBuf, Candidate> = prior
+        earlier = prior
             .entries
             .into_iter()
             .map(|c| (c.path.clone(), c))
@@ -1831,7 +1889,7 @@ fn survey_with(
                     && (c.kind != Kind::Worktree
                         || fs::symlink_metadata(c.path.join(".git")).is_ok_and(|m| m.is_file()))
             };
-            let mut kept: Vec<Candidate> = earlier.into_values().filter(still_there).collect();
+            let mut kept: Vec<Candidate> = earlier.values().filter(|c| still_there(c)).cloned().collect();
             for c in &mut kept {
                 // Whether it is still locked cannot be told without listing it; a locked
                 // one stays as it was noted.
@@ -1842,6 +1900,18 @@ fn survey_with(
             repos_scanned = repos_scanned.max(prior.repos_scanned);
         }
     }
+
+    // Temp folders last, so that nothing found or kept above is listed a second time as a
+    // temp entry. Reading the top level of a few folders is quick and, like listing
+    // worktrees, is done even when the search ran out of time.
+    let mut temp = temp_candidates(&opts.temp_roots, home, &entries);
+    for c in &mut temp {
+        if let Some(before) = earlier.remove(&c.path) {
+            c.size = before.size;
+            c.measured_at = before.measured_at;
+        }
+    }
+    entries.extend(temp);
 
     let due = plan_measuring(&mut entries, opts.max_age, unix_now());
 
@@ -1864,7 +1934,7 @@ fn survey_with(
             let is_gone = |path: &Path| {
                 fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             };
-            let listed = listed_change(&before.sizes, &complete_sizes(entries), &is_new, &is_gone);
+            let listed = listed_change(&before.sizes, &complete_sizes(entries, home), &is_new, &is_gone);
             Some(Growth::between(
                 before.at,
                 scanned_at,
@@ -1882,7 +1952,6 @@ fn survey_with(
             entries: entries.to_vec(),
             free_bytes,
             swap_bytes,
-            listed_bytes: listed_total(entries),
             growth,
         }
     };
@@ -2174,15 +2243,16 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
     let mut temp: Vec<&Candidate> = Vec::new();
     let mut unmeasured = 0usize;
     for c in &index.entries {
+        if c.kind == Kind::Temp {
+            // Listed by name, not one by one, and never bundled: see `temp_targets`.
+            unmeasured += usize::from(c.size.is_none());
+            temp.push(c);
+            continue;
+        }
         let Some(size) = c.size else {
             unmeasured += 1;
             continue;
         };
-        if c.kind == Kind::Temp {
-            // Listed by name, not one by one, and never bundled: see `temp_targets`.
-            temp.push(c);
-            continue;
-        }
         let saveable = c.saveable && !c.deletable;
         let remove = if saveable {
             // `git worktree remove` would refuse it; this saves its work first.
@@ -2262,15 +2332,23 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
     // Everything not bundled is listed on its own, by what deleting gives back; among
     // equals, by what is on disk.
     let worktree_paths: Vec<&PathBuf> = worktrees.keys().copied().collect();
+    let by_size = |a: &Target, b: &Target| (b.freed_bytes, b.bytes, &a.path).cmp(&(a.freed_bytes, a.bytes, &b.path));
     let mut targets: Vec<Target> = alone.into_iter().map(|r| r.target).collect();
-    let tmpdir = std::env::var_os("TMPDIR").and_then(|dir| fs::canonicalize(dir).ok());
-    targets.extend(
-        temp_targets(&temp, home, tmpdir.as_deref())
-            .into_iter()
-            .filter(|t| opts.older_than_days == 0 || t.age_days.is_some_and(|d| d >= opts.older_than_days)),
-    );
     targets.retain(|t| t.bytes >= opts.min_bytes);
-    targets.sort_by(|a, b| (b.freed_bytes, b.bytes).cmp(&(a.freed_bytes, a.bytes)));
+    targets.sort_by(by_size);
+
+    // Temp folders are listed and totalled apart from what can be deleted: they neither
+    // take a place in the list from something that can go, nor count as space to free.
+    let tmpdir = std::env::var_os("TMPDIR").and_then(|dir| fs::canonicalize(dir).ok());
+    let mut temp_listed: Vec<Target> = temp_targets(&temp, home, tmpdir.as_deref())
+        .into_iter()
+        .filter(|t| opts.older_than_days == 0 || t.age_days.is_some_and(|d| d >= opts.older_than_days))
+        .filter(|t| t.bytes >= opts.min_bytes)
+        .collect();
+    temp_listed.sort_by(by_size);
+    let temp_bytes: u64 = temp_listed.iter().map(|t| t.bytes).sum();
+    let temp_freed_bytes: u64 = temp_listed.iter().map(|t| t.freed_bytes).sum();
+    temp_listed.truncate(opts.top.max(1));
 
     // A build folder inside a listed worktree is already part of that worktree's size.
     let listed_worktrees: HashSet<&PathBuf> = targets
@@ -2302,6 +2380,8 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
         sum(Safety::Review, freed) + bundled(|b| b.freed_bytes - b.regenerates_freed_bytes);
     targets.truncate(opts.top.max(1));
     bundles.truncate(opts.top.max(1));
+    targets.extend(temp_listed);
+    targets.sort_by(by_size);
 
     let (volume, used_percent, available_gb) =
         crate::sampler::disk::sample_volume_containing(home)
@@ -2331,7 +2411,9 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
             .filter(|c| c.size.map_or(true, |s| !s.complete))
             .count(),
         swap_bytes: swap_disk_bytes(home),
-        listed_bytes: listed_total(&index.entries),
+        listed_bytes: listed_total(&index.entries, home),
+        temp_bytes,
+        temp_freed_bytes,
         growth: index.growth,
     }
 }
@@ -2438,11 +2520,12 @@ impl Target {
             (Kind::Cache, 0) => "added to today".to_string(),
             (Kind::Cache, 1) => "nothing new for 1 day".to_string(),
             (Kind::Cache, n) => format!("nothing new for {n} days"),
-            // A temp entry's date is when it, or for several the newest of them, was
-            // last modified.
-            (Kind::Temp, 0) => "changed today".to_string(),
-            (Kind::Temp, 1) => "unchanged for 1 day".to_string(),
-            (Kind::Temp, n) => format!("unchanged for {n} days"),
+            // A temp entry's date is its own modification time (for several, the newest
+            // of them): for a folder, when something directly in it was last added or
+            // removed, not when a file deeper inside was last written.
+            (Kind::Temp, 0) => "modified today".to_string(),
+            (Kind::Temp, 1) => "last modified 1 day ago".to_string(),
+            (Kind::Temp, n) => format!("last modified {n} days ago"),
             (_, 0) => "used today".to_string(),
             (_, 1) => "untouched 1 day".to_string(),
             (_, n) => format!("untouched {n} days"),
@@ -2469,8 +2552,7 @@ impl Target {
         if let Some(note) = &self.note {
             details.push(note.clone());
         }
-        // Temp files always carry their warning.
-        if self.kind == Kind::Temp || (self.note.is_none() && (details.is_empty() || self.kind == Kind::Cache)) {
+        if self.note.is_none() && (details.is_empty() || self.kind == Kind::Cache) {
             details.push(self.cost.clone());
         }
         line.push_str(&format!("\n             {}", details.join("; ")));
@@ -2538,15 +2620,20 @@ impl Report {
                 human_size(swap)
             ));
         }
-        if let Some(growth) = &self.growth {
-            also.push_str(&format!("{}\n", growth.text()));
+        // Under a saved scan the change is not up to now: it is said with the scan.
+        if let Some(growth) = self.growth.filter(|_| !self.from_cache) {
+            also.push_str(&format!("{}\n", growth.text(false)));
         }
         out.insert_str(out.len() - 1, &also);
         if self.from_cache {
             out.push_str(&format!(
-                "From the scan saved {}; `guardian disk` without --cached brings it up to date.\n\n",
+                "From the scan saved {}; `guardian disk` without --cached brings it up to date.\n",
                 ago_text(unix_now().saturating_sub(self.scanned_at))
             ));
+            if let Some(growth) = &self.growth {
+                out.push_str(&format!("{}\n", growth.text(true)));
+            }
+            out.push('\n');
         }
         if self.targets.is_empty() && self.bundles.is_empty() {
             out.push_str("Nothing large enough to list was found.\n");
@@ -2611,6 +2698,12 @@ impl Report {
                 "Found: {} that comes back on its own, {} to look at first.\n",
                 human_size(self.regenerates_freed_bytes),
                 human_size(self.review_freed_bytes)
+            ));
+        }
+        if self.temp_bytes > 0 {
+            out.push_str(&format!(
+                "Temp folders: {} more, which Guardian lists and never deletes.\n",
+                human_size(self.temp_freed_bytes)
             ));
         }
         let shared = (self.regenerates_bytes + self.review_bytes)
@@ -2687,12 +2780,6 @@ fn guard_path(path: &Path, home: &Path) -> Result<PathBuf, String> {
 /// earlier scan.
 fn plan_delete(path: &Path, home: &Path) -> Result<Plan, String> {
     let real = guard_path(path, home)?;
-    // Temp folders are usually outside the home directory and refused above. Where
-    // `$TMPDIR` points inside it, what is listed as temp files is still never deleted,
-    // whatever it is called.
-    if is_temp_entry(&real, &temp_roots()) {
-        return Err("it is in a temp folder, where something still running may be using it".to_string());
-    }
 
     // A linked worktree: `.git` is a file.
     if fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_file()) {
@@ -4515,7 +4602,6 @@ mod tests {
             entries: vec![entry(not_utf8), entry(PathBuf::from("/h/plain/target"))],
             free_bytes: None,
             swap_bytes: None,
-            listed_bytes: 0,
             growth: None,
         };
         save_index(&index_file(&s), &index).unwrap();
@@ -4554,6 +4640,17 @@ mod tests {
 
     fn temp_paths(report: &Report) -> Vec<PathBuf> {
         temp_listed(report).iter().map(|t| t.path.clone()).collect()
+    }
+
+    const WARN_ONE: &str = "something still running may be using it, so check first; Guardian never deletes temp files";
+    const WARN_MANY: &str = "something still running may be using them, so check first; the command leaves git checkouts and any that hold something modified in the last day; Guardian never deletes temp files";
+
+    /// The command listed beside several temp entries in `~/tmp` named `stem` and a
+    /// random ending; `stem` as a regular expression.
+    fn group_command(stem: &str) -> String {
+        format!(
+            "find ~/tmp -mindepth 1 -maxdepth 1 -regex '.*/{stem}[A-Za-z0-9]\\{{6,\\}}' ! -exec test -e {{}}/.git \\; ! -exec sh -c 'find \"$1\" -mmin -1440 | grep -q .' sh {{}} \\; -exec rm -rf {{}} +"
+        )
     }
 
     fn temp_at<'a>(report: &'a Report, path: &Path) -> &'a Target {
@@ -4634,30 +4731,33 @@ mod tests {
         let (newest, oldest) = (group.newest_modified.unwrap(), group.oldest_modified.unwrap());
         assert!(newest - oldest >= 3 * 86_400, "{newest} {oldest}");
         assert_eq!(group.age_days, Some(0), "dated by the newest of them");
-        assert_eq!(group.note.as_deref(), Some("newest changed just now, oldest 3 days ago"));
         assert_eq!(
-            group.remove,
-            "find ~/tmp -maxdepth 1 -name 'tm-e2e-db-*' -mtime +1 -exec rm -rf {} +"
+            group.note,
+            Some(format!("newest modified just now, oldest 3 days ago; {WARN_MANY}"))
         );
+        assert_eq!(group.cost, WARN_MANY);
+        assert_eq!(group.remove, group_command("tm-e2e-db-"));
 
         let alone = temp_at(&report, &s.path("tmp/scratch-release"));
         assert_eq!(alone.entry_count, Some(1), "one entry keeps its own name");
         assert_eq!(alone.what, "Temp folder");
         assert_eq!(alone.remove, "rm -rf ~/tmp/scratch-release");
-        assert_eq!(alone.note, None);
+        assert_eq!(alone.note.as_deref(), Some(WARN_ONE), "the warning is shown wherever a note is");
         assert_eq!(alone.newest_modified, alone.oldest_modified);
 
         let plain = temp_at(&report, &s.path("tmp/plain"));
         assert_eq!(plain.age_days, Some(40));
-        assert_eq!(plain.age_text().as_deref(), Some("unchanged for 40 days"));
+        assert_eq!(plain.age_text().as_deref(), Some("last modified 40 days ago"));
 
         let file = temp_at(&report, &s.path("tmp/dump.sqlite"));
         assert_eq!(file.what, "Temp file");
         assert!(file.bytes >= 400_000);
 
+        // Totalled on their own, not as space that deleting would free.
         let all: u64 = temp_listed(&report).iter().map(|t| t.bytes).sum();
-        assert_eq!(report.review_bytes, all, "they are totalled with what needs a look");
-        assert_eq!(report.regenerates_bytes, 0);
+        assert_eq!((report.temp_bytes, report.temp_freed_bytes), (all, all));
+        assert_eq!((report.review_bytes, report.regenerates_bytes), (0, 0));
+        assert!(report.render().contains("\nTemp folders: 1 MB more, which Guardian lists and never deletes.\n"));
 
         // The size floor is for the entries together: each of the three is under this one.
         let floor = Options {
@@ -4706,12 +4806,11 @@ mod tests {
                 s.path("tmp2/log-Qrstuv3"),
             ]
         );
+        // The command goes by the stem and the shape of the ending, not by the label: it
+        // matches what the name stands for and nothing else that starts the same way.
         let remove = |path: &str| temp_at(&report, &s.path(path)).remove.clone();
-        assert_eq!(remove("tmp/.tmp*"), "find ~/tmp -maxdepth 1 -name '.tmp*' -mtime +1 -exec rm -rf {} +");
-        assert_eq!(
-            remove("tmp/odd[1]-AbCdEf*"),
-            "find ~/tmp -maxdepth 1 -name 'odd\\[1]-AbCdEf*' -mtime +1 -exec rm -rf {} +"
-        );
+        assert_eq!(remove("tmp/.tmp*"), group_command("\\."));
+        assert_eq!(remove("tmp/odd[1]-AbCdEf*"), group_command("odd\\[1]-"));
         assert_eq!(temp_at(&report, &s.path("tmp/log-*")).what, "2 temp files and folders");
         assert_eq!(temp_at(&report, &s.path("tmp/backup-*")).entry_count, Some(2));
     }
@@ -4752,16 +4851,21 @@ mod tests {
         s.file("tmp/wt-Zyxwvu2/blob", 200_000);
         let report = survey_home(&s.0, &temp_opts(&s));
         let clone = temp_at(&report, &s.path("tmp/clone"));
-        assert_eq!(clone.note.as_deref(), Some("a git checkout, which may hold work saved nowhere else"));
+        assert_eq!(
+            clone.note,
+            Some(format!("a git checkout, which may hold work saved nowhere else; {WARN_ONE}"))
+        );
         let text = clone.describe();
         assert!(
-            text.contains("changed today; a git checkout, which may hold work saved nowhere else; something still running"),
+            text.contains("modified today; a git checkout, which may hold work saved nowhere else; something still running"),
             "{text}"
         );
         let group = temp_at(&report, &s.path("tmp/wt-*"));
         assert_eq!(
-            group.note.as_deref(),
-            Some("newest changed just now, oldest just now; 1 is a git checkout, which may hold work saved nowhere else")
+            group.note,
+            Some(format!(
+                "newest modified just now, oldest just now; 1 is a git checkout, which may hold work saved nowhere else; {WARN_MANY}"
+            ))
         );
         assert!(!clone.deletable && !group.deletable);
     }
@@ -4793,6 +4897,9 @@ mod tests {
         s.file("tmp/fine-AbCdEf1/x", 1_000);
         fs::create_dir_all(s.path("tmp/escape\u{1b}[2J-AbCdEf1")).unwrap();
         fs::create_dir_all(s.path("tmp/line\nbreak-AbCdEf1")).unwrap();
+        // Shown right to left, this one reads as another name.
+        fs::create_dir_all(s.path("tmp/safe\u{202e}gpj.exe-AbCdEf1")).unwrap();
+        fs::create_dir_all(s.path("tmp/zero\u{200b}width-AbCdEf1")).unwrap();
         let not_text = std::ffi::OsString::from_vec(b"caf\xe9-AbCdEf1".to_vec());
         // APFS refuses a name that is not UTF-8; other file systems take it.
         let _ = fs::create_dir_all(s.path("tmp").join(not_text));
@@ -4801,18 +4908,6 @@ mod tests {
         // So a report with temp folders in it can always be printed as JSON.
         let report = survey_home(&s.0, &temp_opts(&s));
         assert!(serde_json::to_string(&report).is_ok());
-    }
-
-    #[test]
-    fn what_is_at_the_top_of_a_temp_folder_is_a_temp_entry() {
-        let roots = [PathBuf::from("/private/tmp"), PathBuf::from("/Users/x/tmp")];
-        assert!(is_temp_entry(Path::new("/Users/x/tmp/node_modules"), &roots));
-        assert!(is_temp_entry(Path::new("/private/tmp/run-AbCdEf1"), &roots));
-        // Not the folder itself, and not what is further inside an entry.
-        assert!(!is_temp_entry(Path::new("/Users/x/tmp"), &roots));
-        assert!(!is_temp_entry(Path::new("/Users/x/tmp/proj/node_modules"), &roots));
-        assert!(!is_temp_entry(Path::new("/Users/x/code/app/target"), &roots));
-        assert!(!is_temp_entry(Path::new("/"), &roots));
     }
 
     #[test]
@@ -4829,7 +4924,10 @@ mod tests {
     #[test]
     fn the_temp_folders_are_real_and_named_once() {
         let roots = temp_roots();
-        assert!(roots.contains(&fs::canonicalize(std::env::temp_dir()).unwrap()), "{roots:?}");
+        // Where this machine has a temp folder at all, it is one of them.
+        if let Ok(tmp) = fs::canonicalize(std::env::temp_dir()) {
+            assert!(!tmp.is_dir() || roots.contains(&tmp), "{roots:?}");
+        }
         for root in &roots {
             assert!(root.is_absolute() && is_real_dir(root), "{root:?}");
             assert_eq!(&fs::canonicalize(root).unwrap(), root);
@@ -4877,6 +4975,140 @@ mod tests {
         assert!(load_index(&index, &s.0).unwrap().entries.is_empty());
     }
 
+    #[test]
+    fn the_command_beside_a_group_removes_only_what_is_stale_and_in_it() {
+        let s = Scratch::new("temp-command");
+        let old = ["run-AbCdEf1", "run-Zyxwvu2", "run-File999"];
+        let kept = [
+            "run-Fresh123",     // modified today
+            "run-Deep4567",     // old itself, a file deep inside written today
+            "run-Git89012",     // a git checkout
+            "run-keep",         // not a random ending
+            "run-final.d",      // something after the ending
+            "run-AbCdEf1.bak",
+            "other-AbCdEf1",    // another name
+        ];
+        for name in old.iter().chain(&kept).filter(|n| **n != "run-File999") {
+            s.file(&format!("tmp/{name}/sub/data"), 1_000);
+        }
+        s.file("tmp/run-File999", 1_000);
+        fs::create_dir_all(s.path("tmp/run-Git89012/.git")).unwrap();
+        let aged = |rel: &str| {
+            let when = SystemTime::now() - Duration::from_secs(3 * 86_400);
+            fs::File::open(s.path(rel)).unwrap().set_modified(when).unwrap();
+        };
+        for name in old.iter().chain(&kept).filter(|n| **n != "run-Fresh123") {
+            aged(&format!("tmp/{name}"));
+            if *name != "run-File999" {
+                aged(&format!("tmp/{name}/sub"));
+                if *name != "run-Deep4567" {
+                    aged(&format!("tmp/{name}/sub/data"));
+                }
+            }
+        }
+        aged("tmp/run-Git89012/.git");
+
+        let report = survey_home(&s.0, &temp_opts(&s));
+        let group = temp_at(&report, &s.path("tmp/run-*"));
+        assert_eq!(group.entry_count, Some(6), "the three old ones, the fresh, the deep and the checkout");
+        assert!(group.remove.starts_with("find ~/tmp "), "{}", group.remove);
+        // Run as it would be pasted, with `~` standing for the scratch home and nothing
+        // else of this machine in reach.
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&group.remove)
+            .env_clear()
+            .env("HOME", &s.0)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&s.0)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        for name in old {
+            assert!(!s.path("tmp").join(name).exists(), "{name} is stale and should have gone");
+        }
+        for name in kept {
+            assert!(s.path("tmp").join(name).exists(), "{name} should have been left");
+        }
+    }
+
+    #[test]
+    fn a_group_with_an_entry_not_yet_measured_is_a_lower_bound() {
+        let s = Scratch::new("temp-partial");
+        s.file("tmp/run-AbCdEf1/blob", 300_000);
+        s.file("tmp/run-Zyxwvu2/blob", 300_000);
+        s.file("tmp/lone-Qrstuv3/blob", 300_000);
+        let (index, opts) = (index_file(&s), temp_opts(&s));
+        saved_scan(&s, &opts);
+        let mut saved = load_index(&index, &s.0).unwrap();
+        for c in &mut saved.entries {
+            if c.path != s.path("tmp/run-AbCdEf1") {
+                (c.size, c.measured_at) = (None, None);
+            }
+        }
+        save_index(&index, &saved).unwrap();
+
+        let report = cached_at(&s.0, &opts, &index).unwrap();
+        assert_eq!(temp_paths(&report), vec![s.path("tmp/run-*")], "a name with nothing measured is not listed");
+        let group = temp_at(&report, &s.path("tmp/run-*"));
+        assert_eq!(group.entry_count, Some(2), "the unmeasured entry is one of them");
+        assert!(!group.complete, "so the size is a lower bound");
+        assert!(group.size_text().ends_with('+'));
+        assert!((300_000..400_000).contains(&group.bytes), "{}", group.bytes);
+        assert_eq!((report.unmeasured, report.pending), (2, 2));
+    }
+
+    #[test]
+    fn temp_folders_take_no_place_from_what_can_be_deleted() {
+        let s = Scratch::new("temp-top");
+        s.file(".npm/_cacache/blob", 200_000);
+        s.file(".cache/uv/blob", 100_000);
+        s.file("tmp/big-AbCdEf1/blob", 900_000);
+        s.file("tmp/bigger/blob", 1_200_000);
+        let one = Options {
+            top: 1,
+            ..temp_opts(&s)
+        };
+        let report = survey_home(&s.0, &one);
+        let listed: Vec<(Kind, &str)> = report.targets.iter().map(|t| (t.kind, t.display_path.as_str())).collect();
+        assert_eq!(listed.len(), 2, "one of each: {listed:?}");
+        assert_eq!(listed[1], (Kind::Cache, "~/.npm/_cacache"));
+        assert_eq!(report.targets[0].path, s.path("tmp/bigger"));
+        // The totals are of everything at or above the floor, listed or not.
+        assert!(report.temp_bytes >= 2_100_000, "{}", report.temp_bytes);
+        assert!(report.regenerates_bytes >= 300_000);
+    }
+
+    #[test]
+    fn a_folder_kept_from_an_earlier_search_still_covers_its_temp_entry() {
+        let s = Scratch::new("temp-kept");
+        s.file("tmp/proj/node_modules/x.js", 300_000);
+        s.file("tmp/other-AbCdEf1/x", 200_000);
+        let (index, opts) = (index_file(&s), temp_opts(&s));
+        let first = saved_scan(&s, &opts);
+        assert_eq!(temp_paths(&first), vec![s.path("tmp/other-AbCdEf1")]);
+        // No time to search: the build folder is kept from the scan before, and the temp
+        // entry holding it is still left to that listing.
+        let no_time = Options {
+            budget: Duration::ZERO,
+            ..opts
+        };
+        let second = saved_scan(&s, &no_time);
+        assert!(!second.discovery_complete);
+        assert_eq!(temp_paths(&second), vec![s.path("tmp/other-AbCdEf1")]);
+        assert_eq!(find(&second, "~/tmp/proj/node_modules").kind, Kind::Build);
+    }
+
+    #[test]
+    fn a_home_folder_reached_through_a_symlink_is_still_never_a_temp_folder() {
+        let s = Scratch::new("temp-home-link");
+        s.file("real/Documents/thesis.txt", 1_000);
+        std::os::unix::fs::symlink(s.path("real"), s.path("link")).unwrap();
+        // `$HOME` names the link; `$TMPDIR`, resolved, the folder itself.
+        assert!(temp_candidates(&[s.path("real")], &s.path("link"), &[]).is_empty());
+        assert!(temp_candidates(&[s.0.clone()], &s.path("link"), &[]).is_empty());
+    }
+
     // --- swap, and what changed between two scans ---
 
     #[test]
@@ -4887,7 +5119,15 @@ mod tests {
         s.file("vm/sleepimage", 900_000);
         fs::create_dir_all(s.path("vm/swapfile-folder")).unwrap();
         fs::create_dir_all(s.path("empty")).unwrap();
-        let bytes = swap_files_bytes(&s.path("vm")).unwrap();
+        // A file written a moment ago can report less than it will occupy.
+        let mut bytes = swap_files_bytes(&s.path("vm")).unwrap();
+        for _ in 0..60 {
+            if bytes >= 600_000 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            bytes = swap_files_bytes(&s.path("vm")).unwrap();
+        }
         assert!((600_000..700_000).contains(&bytes), "{bytes}");
         assert_eq!(swap_files_bytes(&s.path("empty")), Some(0));
         assert_eq!(swap_files_bytes(&s.path("missing")), None);
@@ -4963,15 +5203,19 @@ mod tests {
             entry("/h/.cache/uv", Kind::Cache, size(200, 200, false)),
             entry("/t/run-AbCdEf1", Kind::Temp, size(50, 50, true)),
             entry("/t/never", Kind::Temp, None),
+            // Found through `--root` on a disk that is not the home folder's (here, one
+            // that cannot be asked): free space is not read from there.
+            entry("/elsewhere/proj/target", Kind::Build, size(7_000, 7_000, true)),
         ];
-        let mut complete: Vec<PathBuf> = complete_sizes(&entries).into_keys().collect();
+        let home = Path::new("/h");
+        let mut complete: Vec<PathBuf> = complete_sizes(&entries, home).into_keys().collect();
         complete.sort();
         assert_eq!(
             complete,
             vec![PathBuf::from("/h/wt"), PathBuf::from("/h/wt/node_modules"), PathBuf::from("/t/run-AbCdEf1")]
         );
         // The worktree with what is in it, a lower bound for the cache, the temp folder.
-        assert_eq!(listed_total(&entries), 400 + 200 + 50);
+        assert_eq!(listed_total(&entries, home), 400 + 200 + 50);
     }
 
     #[test]
@@ -4992,8 +5236,13 @@ mod tests {
             }
         );
         assert_eq!(
-            growth.text(),
+            growth.text(false),
             "Since the previous scan (2 hours earlier): free space down 3.0 GB; what Guardian measures up 1.0 GB, swap up 1.0 GB, and 1.0 GB of new use is in neither."
+        );
+        // Under a saved scan it is not a change up to now.
+        assert_eq!(
+            growth.text(true),
+            "Between the last two saved scans (2 hours apart): free space down 3.0 GB; what Guardian measures up 1.0 GB, swap up 1.0 GB, and 1.0 GB of new use is in neither."
         );
 
         // 2 GB more free after 2.5 GB was deleted: half a gigabyte went somewhere else.
@@ -5001,20 +5250,24 @@ mod tests {
         let freed = Growth::between(1_000, 1_030, (7 * GB, 9 * GB), (None, Some(3 * GB)), -gb(5) / 2);
         assert_eq!((freed.swap_change_bytes, freed.unlisted_change_bytes), (0, gb(1) / 2));
         assert_eq!(
-            freed.text(),
+            freed.text(false),
             "Since the previous scan (moments earlier): free space up 2.0 GB; what Guardian measures down 2.5 GB, swap unchanged, and 512 MB of new use is in neither."
         );
 
-        // Space that came back from nothing Guardian measures.
+        // Less use than what is measured accounts for is in the numbers but not called
+        // out: it is as often a folder measured late as space that came back.
         let returned = Growth::between(1_000, 90_000, (7 * GB, 10 * GB), (Some(GB), Some(GB)), 0);
         assert_eq!(returned.unlisted_change_bytes, gb(-3));
-        assert!(returned.text().ends_with("swap unchanged, and 3.0 GB came back from somewhere that is neither."), "{}", returned.text());
+        assert_eq!(
+            returned.text(false),
+            "Since the previous scan (25 hours earlier): free space up 3.0 GB; what Guardian measures unchanged, swap unchanged."
+        );
 
         // Nothing moved, and a clock that went backwards.
         let still = Growth::between(2_000, 1_000, (7 * GB, 7 * GB), (Some(GB), Some(GB)), 0);
         assert_eq!((still.seconds, still.unlisted_change_bytes), (0, 0));
         assert_eq!(
-            still.text(),
+            still.text(false),
             "Since the previous scan (moments earlier): free space unchanged; what Guardian measures unchanged, swap unchanged."
         );
     }
@@ -5064,13 +5317,13 @@ mod tests {
         let index = index_file(&s);
         saved_scan(&s, &small_floor());
         let mut raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
-        for key in ["free_bytes", "swap_bytes", "listed_bytes", "growth"] {
+        for key in ["free_bytes", "swap_bytes", "growth"] {
             assert!(raw.as_object_mut().unwrap().remove(key).is_some(), "{key} is saved");
         }
         fs::write(&index, raw.to_string()).unwrap();
 
         let old = load_index(&index, &s.0).expect("read without them");
-        assert_eq!((old.free_bytes, old.swap_bytes, old.listed_bytes, old.growth), (None, None, 0, None));
+        assert_eq!((old.free_bytes, old.swap_bytes, old.growth), (None, None, None));
         let report = saved_scan(&s, &small_floor());
         assert_eq!(report.reused, 1, "and nothing is measured again because of it");
         assert_eq!(report.growth, None, "it recorded no free space to compare with");
@@ -5101,14 +5354,30 @@ mod tests {
         assert!(text.contains("Look before deleting\n"), "{text}");
         assert!(text.contains("  2 temp folders ("), "{text}");
         assert!(
-            text.contains("newest changed just now, oldest just now; something still running may be using them, so check first;"),
+            text.contains(&format!("             newest modified just now, oldest just now; {WARN_MANY}\n")),
             "{text}"
         );
-        assert!(text.contains("$ find ~/tmp -maxdepth 1 -name 'run-*' -mtime +1 -exec rm -rf {} +\n"), "{text}");
+        assert!(text.contains(&format!("$ {}\n", group_command("run-"))), "{text}");
+        assert!(text.contains("\nFound: 0 MB that comes back on its own, 0 MB to look at first.\n"), "{text}");
+        assert!(text.contains("\nTemp folders: 1 MB more, which Guardian lists and never deletes.\n"), "{text}");
+
+        // A saved scan says the change with the scan it belongs to, not under the free
+        // space of this moment.
+        report.from_cache = true;
+        let saved = report.render();
+        let lines: Vec<&str> = saved.lines().take(6).collect();
+        assert_eq!(lines[2], "Swap takes 7.0 GB of this disk. No deletion returns it; a restart does.");
+        assert_eq!(lines[3], "");
+        assert!(lines[4].starts_with("From the scan saved "), "{saved}");
+        assert!(lines[5].starts_with("Between the last two saved scans (2 hours apart): free space down 3.0 GB;"), "{saved}");
+        report.from_cache = false;
 
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["swap_bytes"], 7 * GB);
         assert_eq!(json["listed_bytes"], report.listed_bytes);
+        assert_eq!(json["temp_bytes"], report.temp_bytes);
+        assert_eq!(json["temp_freed_bytes"], report.temp_freed_bytes);
+        assert_eq!(json["review_bytes"], 0, "temp folders are not counted as space to free");
         assert_eq!(json["growth"]["unlisted_change_bytes"], 3 * GB);
         assert_eq!(json["growth"]["free_change_bytes"], -3 * GB as i64);
         let temp = json["targets"]
@@ -5129,6 +5398,7 @@ mod tests {
         ] {
             assert!(!json[key].is_null(), "{key}");
         }
+        assert!(json["regenerates_bytes"].as_u64().unwrap() >= 200_000);
         for key in [
             "path", "display_path", "kind", "what", "cost", "remove", "safety", "bytes", "freed_bytes",
             "complete", "measured_at", "deletable", "saveable",
