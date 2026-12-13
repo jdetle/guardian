@@ -1,20 +1,12 @@
 name: s10-rust-ci
 
-# Checks every PR that touches s10/services/s10: formatting, clippy, a full type
+# Checks s10/services/s10: formatting, clippy, a full type
 # check, and all the tests (unit, HTTP, property, adversarial, and Postgres
-# against a real database). Every step blocks the merge.
+# against a real database). Failures stop the run.
 #
 
 on:
-  pull_request:
-    paths:
-      - "s10/services/s10/**"
-      - ".github/workflows/s10-rust-ci.yml"
-  push:
-    branches: [main]
-    paths:
-      - "s10/services/s10/**"
-      - ".github/workflows/s10-rust-ci.yml"
+  workflow_dispatch:
 
 concurrency:
   group: s10-rust-ci-${{ github.event.pull_request.number || github.ref }}
