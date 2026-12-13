@@ -783,9 +783,11 @@ struct MenuBarView: View {
                 Text(target.detailText)
                     .font(.caption2)
                     .foregroundStyle(target.regenerates ? Color.secondary : Color.orange)
-                    // A temp row's note ends with the warning that something still
-                    // running may be using the files, so it is never cut short.
-                    .lineLimit(target.kind == "temp" ? nil : 2)
+                    // A temp row's note carries the warning that something still running
+                    // may be using the files, after when they were modified and any git
+                    // checkouts among them. Six lines show it through "so check first"
+                    // at this width; the tooltip has the rest.
+                    .lineLimit(target.kind == "temp" ? 6 : 2)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(target.detailText)
             }
@@ -805,7 +807,7 @@ struct MenuBarView: View {
             Image(systemName: "folder")
         }
         .buttonStyle(.borderless)
-        .help(target.isTempGroup ? "Show the folder they are in in Finder" : "Show in Finder")
+        .help(target.isTempGroup ? "Open their folder in Finder" : "Show in Finder")
     }
 
     /// Ask before deleting. Cancel is the default button; the delete button is marked

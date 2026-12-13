@@ -216,7 +216,9 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     /// elsewhere (a bun or pnpm install). Equal to `bytes` from a guardian before 0.12.
     var freedBytes: UInt64 = 0
     var complete: Bool = true
-    /// Whole days since the project or worktree was last touched; nil for tool caches.
+    /// Whole days since the project or worktree was last touched. For a cache, since its
+    /// top level last changed; for a temp target, since the entry (the newest of several)
+    /// was last modified. Nil when it cannot be told.
     var ageDays: Int?
     var repo: String?
     var branch: String?
