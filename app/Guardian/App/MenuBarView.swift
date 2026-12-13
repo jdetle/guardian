@@ -799,7 +799,7 @@ struct MenuBarView: View {
             if target.isTempGroup {
                 // Its path is a name ending in `*`, which Finder cannot select: open the
                 // folder the entries are in.
-                NSWorkspace.shared.open(URL(fileURLWithPath: target.finderPath, isDirectory: true))
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: target.finderPath)
             } else {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.finderPath)])
             }
