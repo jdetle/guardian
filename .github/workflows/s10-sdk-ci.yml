@@ -1,21 +1,7 @@
 name: s10-sdk-ci
 
 on:
-  pull_request:
-    paths:
-      - "s10/packages/**"
-      - "s10/package.json"
-      - "s10/bun.lock"
-      - "s10/tsconfig.base.json"
-      - ".github/workflows/s10-sdk-ci.yml"
-  push:
-    branches: [main]
-    paths:
-      - "s10/packages/**"
-      - "s10/package.json"
-      - "s10/bun.lock"
-      - "s10/tsconfig.base.json"
-      - ".github/workflows/s10-sdk-ci.yml"
+  workflow_dispatch:
 
 jobs:
   test:

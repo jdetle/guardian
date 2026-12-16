@@ -251,7 +251,7 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     var id: String { path }
     var path: String = ""
     var displayPath: String = ""
-    /// cache | build | worktree
+    /// cache | build | worktree | temp (temp: listed only, `deletable` is always false)
     var kind: String = "cache"
     var what: String = ""
     var cost: String = ""
