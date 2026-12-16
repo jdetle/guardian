@@ -116,6 +116,8 @@ const INCREMENTAL = 3;
 const META = 4;
 const MUTATION = 0;
 const INPUT = 5;
+/** StyleSheetRule, StyleDeclaration and AdoptedStyleSheet: CSS set from script. */
+const CSS_SOURCES = new Set([8, 13, 15]);
 const ELEMENT = 2;
 
 const CSS_DATA_URL = /url\(\s*(?:"data:[^"]*"|'data:[^']*'|data:[^)]*)\s*\)/gi;
@@ -211,12 +213,12 @@ export class ReplaySanitizer {
       this.unmasked.clear();
       this.node(d.node, false);
     } else if (e.type === INCREMENTAL && d.source === MUTATION) {
-      for (const add of d.adds ?? []) this.node(add?.node, this.unmasked.has(add?.parentId));
       // A revoked marker must re-mask descendants. Which ids those are is not
       // known here, so forget them all: masking too much is the safe error.
       if ((d.attributes ?? []).some((c: any) => c?.attributes && c.attributes[UNMASK_ATTR] === null)) {
         this.unmasked.clear();
       }
+      for (const add of d.adds ?? []) this.node(add?.node, this.unmasked.has(add?.parentId));
       for (const change of d.attributes ?? []) {
         if (change?.attributes) {
           // A mutation does not say which tag it is on, so treat every URL
@@ -228,12 +230,16 @@ export class ReplaySanitizer {
             const v = change.attributes[key];
             if (typeof v !== "string") continue;
             if (URL_ATTRS.has(key) && key !== "src") change.attributes[key] = this.url(v);
+            // The tag is unknown, so this may be a radio's or checkbox's answer.
+            else if (key === "value") change.attributes[key] = maskText(v);
             else if (this.opts.maskAllText && !unmasked && TEXT_ATTRS.has(key)) {
               change.attributes[key] = maskText(v);
             }
           }
         }
       }
+    } else if (e.type === INCREMENTAL && CSS_SOURCES.has(d.source)) {
+      e.data = this.css(d);
     } else if (e.type === INCREMENTAL && d.source === INPUT) {
       // Radio and checkbox values skip rrweb's maskInputFn.
       if (typeof d.text === "string") d.text = maskText(d.text);

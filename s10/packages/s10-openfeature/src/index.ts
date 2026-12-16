@@ -111,7 +111,11 @@ export class FlagdHttpClient implements FlagClient {
       // An error status is flagd being unavailable as much as a timeout is:
       // fall through to the snapshot rather than the caller's default.
       // Except 404: flagd answering that it has no such flag.
-      if (res.status === 404) return defaultValue;
+      // A proxy's 404 for a missing route is an outage like any other.
+      if (res.status === 404) {
+        const body = (await res.json().catch(() => null)) as { code?: string } | null;
+        if (body?.code === "not_found") return defaultValue;
+      }
       if (!res.ok) throw new Error(`flagd ${res.status}`);
       const data = (await res.json()) as { value?: T; variant?: string; reason?: string };
       const value = typeof data.value === type ? (data.value as T) : defaultValue;

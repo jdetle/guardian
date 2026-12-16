@@ -124,6 +124,21 @@ test("removing the unmask marker masks later changes again", () => {
   expect(m.data.attributes[1].attributes["aria-label"]).toBe("***");
 });
 
+test("script-set CSS, value mutations and a marker removed with a new child are cleaned", () => {
+  const s = new ReplaySanitizer({ maskAllText: false });
+  const rule = s.event({ type: 3, timestamp: 1, data: { source: 8, adds: [{ rule: "a{background:url(data:image/png;base64,AAAA)}" }] } });
+  expect((rule.data as any).adds[0].rule).toBe("a{background:url()}");
+  const value = s.event({ type: 3, timestamp: 2, data: { source: 0, attributes: [{ id: 9, attributes: { value: "diabetes" } }] } });
+  expect((value.data as any).attributes[0].attributes.value).toBe("********");
+
+  const masked = new ReplaySanitizer({ maskAllText: true });
+  masked.event(snapshot(el(1, "nav", { "data-s10-unmask": "" })));
+  const batch = masked.event({ type: 3, timestamp: 3, data: { source: 0,
+    attributes: [{ id: 1, attributes: { "data-s10-unmask": null } }],
+    adds: [{ parentId: 1, node: el(2, "p", { title: "Ada" }) }] } });
+  expect((batch.data as any).adds[0].node.attributes.title).toBe("***");
+});
+
 test("outside a browser, replay does not start and does not throw", async () => {
   const g = globalThis as Record<string, any>;
   const saved = { window: g.window, document: g.document };

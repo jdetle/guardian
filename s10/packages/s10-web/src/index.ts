@@ -302,7 +302,7 @@ function patternSelector(el: Element): string {
 /** Strip what looks like data from a developer-given name: emails, tokens, ids. */
 function redactName(name: string): string {
   return name
-    .replace(/[^\s."'\[\]#=]*(?:@|%40)[^"'\]]*/g, "redacted")
+    .replace(/[^\s"'\[\]#=]*(?:@|%40)[^"'\]]*/g, "redacted")
     .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, "N")
     .replace(/[A-Za-z0-9]{16,}/g, (run) => (/\d/.test(run) ? "N" : run))
     .replace(/\d{3,}/g, "N");
@@ -632,12 +632,9 @@ class S10ClientImpl implements S10Client {
     const urlUtm = getUtm();
     const utm = Object.keys(urlUtm).length > 0 ? urlUtm : this.touchUtm();
     return {
-      current_url:
-        this.config.consent?.marketing === false
-          ? stripClickIds(window.location.href)
-          : window.location.href,
+      current_url: this.consentedUrl(window.location.href),
       pathname: window.location.pathname,
-      referrer: (typeof document !== "undefined" && document.referrer) || undefined,
+      referrer: (typeof document !== "undefined" && this.consentedUrl(document.referrer)) || undefined,
       screen_width: window.screen?.width,
       screen_height: window.screen?.height,
       device_type: device.device_type,
@@ -693,7 +690,8 @@ class S10ClientImpl implements S10Client {
       console.log("[s10]", kind, partial.name ?? "", env);
     }
 
-    if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
+    const cap = Math.max(MAX_QUEUE, this.config.batchSize);
+    if (this.queue.length > cap) this.queue.splice(0, this.queue.length - cap);
 
     if (this.queue.length >= this.config.batchSize) {
       this.autoFlush();
@@ -806,6 +804,11 @@ class S10ClientImpl implements S10Client {
     return variant;
   }
 
+  /** A page address as it may be sent: no ad click ids without marketing consent. */
+  private consentedUrl(url: string): string {
+    return this.config.consent?.marketing === false ? stripClickIds(url) : url;
+  }
+
   attribution(): Attribution {
     return this.consented(this.touches);
   }
@@ -883,6 +886,9 @@ class S10ClientImpl implements S10Client {
   /** Read stored attribution and experiments, and record this page load's touch. */
   private loadGrowthState(): void {
     this.touches = readJson<Attribution>("localStorage", ATTRIBUTION_KEY) ?? {};
+    if (this.config.consent?.marketing === false && (this.touches.first || this.touches.last)) {
+      writeJson("localStorage", ATTRIBUTION_KEY, this.consented(this.touches));
+    }
     const cutoff = Date.now() - EXPERIMENT_TTL_MS;
     const stored = readJson<Record<string, { v: string; at: number }>>("localStorage", EXPERIMENTS_KEY) ?? {};
     this.assignments = Object.fromEntries(
@@ -1028,7 +1034,7 @@ class S10ClientImpl implements S10Client {
               captureText: this.config.captureText === true,
             });
             return {
-              url: typeof window !== "undefined" ? window.location.href : "",
+              url: typeof window !== "undefined" ? this.consentedUrl(window.location.href) : "",
               occurred_at: new Date().toISOString(),
               root: node,
               node_count: count,
@@ -1426,7 +1432,7 @@ class S10ClientImpl implements S10Client {
         attributes,
         context: {
           ...this.buildContext(),
-          current_url: pageUrl,
+          current_url: this.consentedUrl(pageUrl),
           pathname: pagePath,
         },
       });

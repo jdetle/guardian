@@ -236,7 +236,8 @@ class S10NodeClientImpl implements S10NodeClient {
     // of the breadcrumbs that another's bug report would carry.
     if (!partial.identity) this._recordBreadcrumb(env);
     this.queue.push(env);
-    if (this.queue.length > 5000) this.queue.splice(0, this.queue.length - 5000);
+    const cap = Math.max(5000, this.config.batchSize);
+    if (this.queue.length > cap) this.queue.splice(0, this.queue.length - cap);
 
     if (this.config.debug) {
       console.log("[s10-node]", kind, partial.name ?? "", env.signal_id);
@@ -326,6 +327,8 @@ class S10NodeClientImpl implements S10NodeClient {
   }
 
   identify(userId: string, traits?: Record<string, unknown>): void {
+    // One person's trail must not travel with the next person's bug report.
+    if (this.distinctId && this.distinctId !== userId) this._breadcrumbs.length = 0;
     this.distinctId = userId;
     this.enqueue("identify", {
       identity: {

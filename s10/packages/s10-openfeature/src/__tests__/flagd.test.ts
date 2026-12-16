@@ -34,10 +34,15 @@ test("a value of the wrong type falls back to the default instead of leaking thr
 
 test("a flag flagd does not have gives the caller's default, not the snapshot", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch = (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch;
+  const snapshot = JSON.stringify({ flags: { old: { defaultVariant: "on", variants: { on: true } } } });
+  const answer = (body: string) =>
+    (globalThis.fetch = (async () => new Response(body, { status: 404 })) as unknown as typeof fetch);
   try {
-    const client = new FlagdHttpClient("http://flagd.test", JSON.stringify({ old: true }));
+    const client = new FlagdHttpClient("http://flagd.test", snapshot);
+    answer(JSON.stringify({ code: "not_found" }));
     expect(await client.getBooleanValue("old", false)).toBe(false);
+    answer("<html>no such route</html>");
+    expect(await client.getBooleanValue("old", false)).toBe(true);
   } finally {
     globalThis.fetch = original;
   }
