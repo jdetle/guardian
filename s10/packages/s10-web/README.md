@@ -194,7 +194,9 @@ What a recording contains by default:
 - Images, video, audio, canvas, iframes and embeds replaced by blank boxes.
 - `title`, `alt`, `aria-label`, `placeholder` and similar attributes masked.
 - Link and form targets without their query string or fragment, then passed through `scrubUrl`.
-- Nothing from pages matching `excludePaths`. Recording pauses there and restarts from a fresh snapshot a second after leaving. If your router can take longer to replace the screen, mark it `data-s10-block` too.
+- Nothing from pages matching `excludePaths`. Recording pauses there and stays paused until the next page load, or until you call `replay.resume()`.
+
+A single-page app should call `resume()` once the next screen has rendered, not when the address changes: the old screen can still be up. It returns `false` if there is nothing to resume or the address is still excluded. A router can also render a screen before it changes the address, so mark sensitive content `data-s10-block` as well.
 
 Masking happens in the browser before anything is sent. Ingest does not scrub replay chunks.
 

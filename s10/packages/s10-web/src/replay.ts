@@ -17,8 +17,9 @@
  * To hide an element entirely, mark it `data-s10-block`.
  *
  * `excludePaths` goes by the address. A router can change the address before it
- * replaces the screen, so recording waits a second after leaving an excluded
- * path. Mark sensitive content `data-s10-block` too if a swap can take longer.
+ * replaces the screen, so recording does not restart by itself: call `resume()`
+ * after the next screen has rendered. It can also render a screen before it
+ * changes the address, so mark sensitive content `data-s10-block` too.
  *
  * rrweb is loaded with a dynamic import, so it is only downloaded for sessions
  * that are actually recorded.
@@ -35,7 +36,7 @@ export interface ReplayTransport {
     measurements?: Record<string, number>,
     opts?: { unloading?: boolean },
   ): Promise<boolean>;
-  event(name: string, attrs?: Record<string, unknown>): void;
+  event(name: string, attrs?: Record<string, unknown>, opts?: { withoutPageAddress?: boolean }): void;
 }
 
 export interface ReplayOptions {
@@ -53,8 +54,8 @@ export interface ReplayOptions {
   blockSelector?: string;
   /**
    * Paths never recorded: a string matches as a prefix, a RegExp is tested
-   * against the pathname. Recording pauses on a match and resumes, with a
-   * fresh snapshot, when the visitor leaves it.
+   * against the pathname. Recording pauses on a match and stays paused until
+   * `handle.resume()` or the next page load.
    */
   excludePaths?: (string | RegExp)[];
   /**
@@ -76,12 +77,18 @@ export interface ReplayHandle {
   replayId: string | null;
   /** False when this session was not sampled or recording could not start. */
   recording: boolean;
+  /**
+   * Record again after an excluded path, from a fresh snapshot. The address
+   * alone does not show that the excluded screen is gone, so call this once
+   * your router has rendered the next one. False if there is nothing to
+   * resume or the address is still excluded.
+   */
+  resume(): boolean;
   stop(): void;
 }
 
 export const REPLAY_CHUNK = "replay.chunk";
 const SAMPLE_KEY = "s10_replay";
-const RESUME_DELAY_MS = 1000;
 const CHUNK_BYTES = 512 * 1024;
 /** Ingest refuses bodies over 8 MB; one snapshot larger than this cannot be stored. */
 const MAX_EVENT_BYTES = 6 * 1024 * 1024;
@@ -94,10 +101,12 @@ const UNMASK_ATTR = "data-s10-unmask";
 const TEXT_ATTRS = new Set([
   "title", "alt", "aria-label", "aria-description", "aria-valuetext", "aria-placeholder",
   "placeholder", "label", "value", "content",
+  "aria-roledescription", "aria-braillelabel", "aria-brailleroledescription",
+  "download", "summary", "abbr", "standby",
 ]);
 /** Elements whose URL is where a person can go, as opposed to an asset the page loads. */
 const NAV_TAGS = new Set(["a", "area", "form", "iframe", "base"]);
-const URL_ATTRS = new Set(["href", "action", "formaction", "src", "xlink:href"]);
+const URL_ATTRS = new Set(["href", "action", "formaction", "src", "xlink:href", "cite"]);
 
 /** Replace every visible character, keeping length and whitespace so layout survives. */
 export function maskText(text: string): string {
@@ -177,7 +186,7 @@ export class ReplaySanitizer {
       if (key === "style" || key === "_cssText") attrs[key] = this.css(attrs[key]);
       const v = attrs[key];
       if (typeof v !== "string") continue;
-      if ((nav && URL_ATTRS.has(key)) || key === "formaction") attrs[key] = this.url(v);
+      if ((nav && URL_ATTRS.has(key)) || key === "formaction" || key === "cite") attrs[key] = this.url(v);
       else if (key === "ping") attrs[key] = "";
       // rrweb keeps a radio's or checkbox's value: it is the answer itself.
       else if (key === "value" && tag === "input" && /^(radio|checkbox)$/i.test(String(attrs.type ?? ""))) {
@@ -277,7 +286,7 @@ function sampled(rate: number): { on: boolean; id: string } {
  * Never throws: a replay failure must not affect the page.
  */
 export async function startReplay(client: ReplayTransport, options: ReplayOptions = {}): Promise<ReplayHandle> {
-  const off: ReplayHandle = { replayId: null, recording: false, stop() {} };
+  const off: ReplayHandle = { replayId: null, recording: false, resume: () => false, stop() {} };
   if (typeof window === "undefined" || typeof document === "undefined") return off;
 
   const rate = Math.min(1, Math.max(0, options.sampleRate ?? 1));
@@ -304,7 +313,6 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
   let totalBytes = 0;
   let seq = 0;
   let paused = false;
-  let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let stopRecording: (() => void) | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -340,12 +348,23 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
       // rrweb teardown failing leaves nothing for us to clean up.
     }
     if (timer !== undefined) clearInterval(timer);
-    if (resumeTimer !== undefined) clearTimeout(resumeTimer);
     flush();
-    if (reason) client.event("replay.stopped", { replay_id: replayId, reason });
+    if (reason) client.event("replay.stopped", { replay_id: replayId, reason }, { withoutPageAddress: true });
   };
 
-  const handle: ReplayHandle = { replayId, recording: true, stop: () => stop() };
+  const resume = (): boolean => {
+    if (stopped || !paused || pathExcluded(window.location.pathname, exclude)) return false;
+    paused = false;
+    try {
+      rrweb.record.takeFullSnapshot(true);
+    } catch {
+      stop("error");
+      return false;
+    }
+    return true;
+  };
+
+  const handle: ReplayHandle = { replayId, recording: true, resume, stop: () => stop() };
 
   const emit = (raw: unknown) => {
     if (stopped) return;
@@ -354,25 +373,10 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
       if (pathExcluded(window.location.pathname, exclude)) {
         // Nothing seen while the address is an excluded path is kept.
         paused = true;
-        if (resumeTimer !== undefined) clearTimeout(resumeTimer);
-        resumeTimer = undefined;
         return;
       }
-      if (paused) {
-        // Back on a recordable address, but the excluded screen may still be
-        // showing. Wait, then start again from a fresh snapshot.
-        resumeTimer ??= setTimeout(() => {
-          resumeTimer = undefined;
-          if (stopped || pathExcluded(window.location.pathname, exclude)) return;
-          paused = false;
-          try {
-            rrweb.record.takeFullSnapshot(true);
-          } catch {
-            stop("error");
-          }
-        }, RESUME_DELAY_MS);
-        return;
-      }
+      // Left the excluded address, but its screen may still be up: resume() decides.
+      if (paused) return;
       sanitizer.event(event);
       const size = JSON.stringify(event).length;
       if (size > MAX_EVENT_BYTES) return stop("event_too_large");
@@ -422,6 +426,6 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
   });
   if (typeof window.addEventListener === "function") window.addEventListener("pagehide", () => flush(true));
 
-  client.event("replay.started", { replay_id: replayId });
+  client.event("replay.started", { replay_id: replayId }, { withoutPageAddress: true });
   return handle;
 }

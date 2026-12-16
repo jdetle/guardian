@@ -462,7 +462,8 @@ export function serializeDom(
 // ── SDK client ────────────────────────────────────────────────────────────────
 
 export interface S10Client {
-  event(name: string, attrs?: Record<string, unknown>): void;
+  /** `withoutPageAddress`: send no URL, path or referrer, and do not mirror it. */
+  event(name: string, attrs?: Record<string, unknown>, opts?: { withoutPageAddress?: boolean }): void;
   identify(userId: string, traits?: Record<string, unknown>): void;
   page(name?: string, attrs?: Record<string, unknown>): void;
   bug(err: Error, ctx?: Record<string, unknown>): void;
@@ -667,6 +668,11 @@ class S10ClientImpl implements S10Client {
     this._breadcrumbs.push(b);
   }
 
+  private addresslessContext(): SignalEnvelope["context"] {
+    const { current_url, pathname, referrer, ...context } = this.buildContext() ?? {};
+    return context;
+  }
+
   private enqueue(kind: SignalKind, partial: Partial<SignalEnvelope>): SignalEnvelope {
     if (this.destroyed) return null as unknown as SignalEnvelope;
 
@@ -709,16 +715,18 @@ class S10ClientImpl implements S10Client {
     if (Date.now() >= this.backoffUntil) void this.flush();
   }
 
-  event(name: string, attrs?: Record<string, unknown>): void {
+  event(name: string, attrs?: Record<string, unknown>, opts: { withoutPageAddress?: boolean } = {}): void {
     const env = this.enqueue("event", {
       name,
+      // Ad platforms read the address themselves, so such an event is not mirrored below.
+      ...(opts.withoutPageAddress ? { context: this.addresslessContext() } : {}),
       attributes: attrs
         ? Object.fromEntries(
             Object.entries(attrs).map(([k, v]) => [k, v as string | number | boolean | null])
           )
         : undefined,
     });
-    if (this.config.mirror && env) {
+    if (this.config.mirror && env && !opts.withoutPageAddress) {
       mirrorEvent(
         name,
         attrs ?? {},
@@ -845,7 +853,7 @@ class S10ClientImpl implements S10Client {
     const resource = this.resource();
     // No page address: it would undo the caller's own URL scrubbing, and by
     // send time the visitor may be on a page the payload was never about.
-    const { current_url, pathname, referrer, ...context } = this.buildContext() ?? {};
+    const context = this.addresslessContext();
     const env = buildEnvelope({
       kind: "raw",
       name,
