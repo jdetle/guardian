@@ -110,6 +110,8 @@ export class FlagdHttpClient implements FlagClient {
       clearTimeout(timer);
       // An error status is flagd being unavailable as much as a timeout is:
       // fall through to the snapshot rather than the caller's default.
+      // Except 404: flagd answering that it has no such flag.
+      if (res.status === 404) return defaultValue;
       if (!res.ok) throw new Error(`flagd ${res.status}`);
       const data = (await res.json()) as { value?: T; variant?: string; reason?: string };
       const value = typeof data.value === type ? (data.value as T) : defaultValue;

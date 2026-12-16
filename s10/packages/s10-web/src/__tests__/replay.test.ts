@@ -99,6 +99,31 @@ describe("ReplaySanitizer", () => {
   });
 });
 
+test("radio values, form actions on buttons and inlined images do not leave the page", () => {
+  const s = new ReplaySanitizer({ maskAllText: false });
+  const snap = s.event(snapshot(el(1, "body", {}, [
+    el(2, "input", { type: "radio", value: "diabetes" }),
+    el(3, "button", { formaction: "/pay?token=abc" }),
+    el(4, "div", { style: "background-image: url(\"data:image/png;base64,AAAA\")" }),
+  ])));
+  const [radio, button, div] = snap.data.node.childNodes;
+  expect(radio.attributes.value).toBe("********");
+  expect(button.attributes.formaction).toBe("/pay");
+  expect(div.attributes.style).toBe("background-image: url()");
+  const input = s.event({ type: 3, timestamp: 2, data: { source: 5, id: 2, text: "diabetes", isChecked: true } });
+  expect(input.data.text).toBe("********");
+});
+
+test("removing the unmask marker masks later changes again", () => {
+  const s = new ReplaySanitizer({ maskAllText: true });
+  s.event(snapshot(el(1, "nav", { "data-s10-unmask": "" }, [el(2, "button")])));
+  const m = s.event({ type: 3, timestamp: 2, data: { source: 0, attributes: [
+    { id: 1, attributes: { "data-s10-unmask": null } },
+    { id: 2, attributes: { "aria-label": "Ada" } },
+  ] } });
+  expect(m.data.attributes[1].attributes["aria-label"]).toBe("***");
+});
+
 test("outside a browser, replay does not start and does not throw", async () => {
   const g = globalThis as Record<string, any>;
   const saved = { window: g.window, document: g.document };

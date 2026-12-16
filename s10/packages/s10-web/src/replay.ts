@@ -16,6 +16,10 @@
  * To show something as written, mark it: `<h1 data-s10-unmask>Pricing</h1>`.
  * To hide an element entirely, mark it `data-s10-block`.
  *
+ * `excludePaths` goes by the address. A router can change the address before it
+ * replaces the screen, so recording waits a second after leaving an excluded
+ * path. Mark sensitive content `data-s10-block` too if a swap can take longer.
+ *
  * rrweb is loaded with a dynamic import, so it is only downloaded for sessions
  * that are actually recorded.
  */
@@ -77,6 +81,7 @@ export interface ReplayHandle {
 
 export const REPLAY_CHUNK = "replay.chunk";
 const SAMPLE_KEY = "s10_replay";
+const RESUME_DELAY_MS = 1000;
 const CHUNK_BYTES = 512 * 1024;
 /** Ingest refuses bodies over 8 MB; one snapshot larger than this cannot be stored. */
 const MAX_EVENT_BYTES = 6 * 1024 * 1024;
@@ -110,7 +115,10 @@ const FULL_SNAPSHOT = 2;
 const INCREMENTAL = 3;
 const META = 4;
 const MUTATION = 0;
+const INPUT = 5;
 const ELEMENT = 2;
+
+const CSS_DATA_URL = /url\(\s*(?:"data:[^"]*"|'data:[^']*'|data:[^)]*)\s*\)/gi;
 
 interface SerializedNode {
   type: number;
@@ -135,7 +143,7 @@ export class ReplaySanitizer {
   private unmasked = new Set<number>();
 
   constructor(
-    private opts: { maskAllText: boolean; scrubUrl?: (url: string) => string },
+    private opts: { maskAllText: boolean; scrubUrl?: (url: string) => string; blockMedia?: boolean },
   ) {}
 
   url(raw: unknown): unknown {
@@ -149,13 +157,30 @@ export class ReplaySanitizer {
     }
   }
 
+  /** Drop images inlined in CSS, which media blocking does not reach. */
+  private css(value: unknown): unknown {
+    if (this.opts.blockMedia === false) return value;
+    if (typeof value === "string") return value.replace(CSS_DATA_URL, "url()");
+    if (Array.isArray(value)) return value.map((v) => this.css(v));
+    // rrweb sends a changed style as { property: value | [value, priority] }.
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.css(v)]));
+    }
+    return value;
+  }
+
   private attributes(tag: string | undefined, attrs: Record<string, unknown>, unmasked: boolean): void {
     const nav = NAV_TAGS.has(tag ?? "");
     for (const key of Object.keys(attrs)) {
+      if (key === "style" || key === "_cssText") attrs[key] = this.css(attrs[key]);
       const v = attrs[key];
       if (typeof v !== "string") continue;
-      if (nav && URL_ATTRS.has(key)) attrs[key] = this.url(v);
+      if ((nav && URL_ATTRS.has(key)) || key === "formaction") attrs[key] = this.url(v);
       else if (key === "ping") attrs[key] = "";
+      // rrweb keeps a radio's or checkbox's value: it is the answer itself.
+      else if (key === "value" && tag === "input" && /^(radio|checkbox)$/i.test(String(attrs.type ?? ""))) {
+        attrs[key] = maskText(v);
+      }
       else if (this.opts.maskAllText && !unmasked && TEXT_ATTRS.has(key)) {
         // `content` is only prose on <meta>; `value` on inputs is already masked by rrweb.
         if (key === "content" && tag !== "meta") continue;
@@ -164,8 +189,9 @@ export class ReplaySanitizer {
     }
   }
 
-  private node(n: SerializedNode | undefined, parentUnmasked: boolean): void {
+  private node(n: SerializedNode & { textContent?: unknown; isStyle?: boolean } | undefined, parentUnmasked: boolean): void {
     if (!n || typeof n !== "object") return;
+    if (n.isStyle) n.textContent = this.css(n.textContent);
     let unmasked = parentUnmasked;
     if (n.type === ELEMENT && n.attributes) {
       if (UNMASK_ATTR in n.attributes) unmasked = true;
@@ -186,6 +212,11 @@ export class ReplaySanitizer {
       this.node(d.node, false);
     } else if (e.type === INCREMENTAL && d.source === MUTATION) {
       for (const add of d.adds ?? []) this.node(add?.node, this.unmasked.has(add?.parentId));
+      // A revoked marker must re-mask descendants. Which ids those are is not
+      // known here, so forget them all: masking too much is the safe error.
+      if ((d.attributes ?? []).some((c: any) => c?.attributes && c.attributes[UNMASK_ATTR] === null)) {
+        this.unmasked.clear();
+      }
       for (const change of d.attributes ?? []) {
         if (change?.attributes) {
           // A mutation does not say which tag it is on, so treat every URL
@@ -193,15 +224,19 @@ export class ReplaySanitizer {
           // better than keeping a token.
           const unmasked = this.unmasked.has(change.id);
           for (const key of Object.keys(change.attributes)) {
+            if (key === "style" || key === "_cssText") change.attributes[key] = this.css(change.attributes[key]);
             const v = change.attributes[key];
             if (typeof v !== "string") continue;
             if (URL_ATTRS.has(key) && key !== "src") change.attributes[key] = this.url(v);
-            else if (this.opts.maskAllText && !unmasked && TEXT_ATTRS.has(key) && key !== "content") {
+            else if (this.opts.maskAllText && !unmasked && TEXT_ATTRS.has(key)) {
               change.attributes[key] = maskText(v);
             }
           }
         }
       }
+    } else if (e.type === INCREMENTAL && d.source === INPUT) {
+      // Radio and checkbox values skip rrweb's maskInputFn.
+      if (typeof d.text === "string") d.text = maskText(d.text);
     }
     return e;
   }
@@ -247,7 +282,7 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
   const exclude = options.excludePaths ?? [];
   const maxDuration = options.maxDurationMs ?? 30 * 60_000;
   const maxBytes = options.maxBytes ?? 20 * 1024 * 1024;
-  const sanitizer = new ReplaySanitizer({ maskAllText, scrubUrl: options.scrubUrl });
+  const sanitizer = new ReplaySanitizer({ maskAllText, scrubUrl: options.scrubUrl, blockMedia: options.blockMedia });
   const replayId = decision.id;
   const startedAt = Date.now();
 
@@ -263,6 +298,7 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
   let totalBytes = 0;
   let seq = 0;
   let paused = false;
+  let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let stopRecording: (() => void) | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -298,6 +334,7 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
       // rrweb teardown failing leaves nothing for us to clean up.
     }
     if (timer !== undefined) clearInterval(timer);
+    if (resumeTimer !== undefined) clearTimeout(resumeTimer);
     flush();
     if (reason) client.event("replay.stopped", { replay_id: replayId, reason });
   };
@@ -311,13 +348,23 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
       if (pathExcluded(window.location.pathname, exclude)) {
         // Nothing seen while the address is an excluded path is kept.
         paused = true;
+        if (resumeTimer !== undefined) clearTimeout(resumeTimer);
+        resumeTimer = undefined;
         return;
       }
       if (paused) {
-        // Back on a recordable page. The DOM the player knows is stale, so
-        // start again from a fresh snapshot and drop this partial event.
-        paused = false;
-        rrweb.record.takeFullSnapshot(true);
+        // Back on a recordable address, but the excluded screen may still be
+        // showing. Wait, then start again from a fresh snapshot.
+        resumeTimer ??= setTimeout(() => {
+          resumeTimer = undefined;
+          if (stopped || pathExcluded(window.location.pathname, exclude)) return;
+          paused = false;
+          try {
+            rrweb.record.takeFullSnapshot(true);
+          } catch {
+            stop("error");
+          }
+        }, RESUME_DELAY_MS);
         return;
       }
       sanitizer.event(event);
@@ -356,6 +403,12 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
     return off;
   }
   if (!stopRecording) return off;
+  // The first snapshot can hit a limit inside record(), before there is a
+  // teardown function for stop() to call.
+  if (stopped) {
+    stopRecording();
+    return off;
+  }
 
   timer = setInterval(() => flush(), options.flushIntervalMs ?? 5000);
   document.addEventListener("visibilitychange", () => {

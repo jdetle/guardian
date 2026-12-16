@@ -119,6 +119,9 @@ const CLICK_IDS: Record<string, [source: string, medium: string]> = {
   igshid: ["instagram", "social"],
 };
 
+/** Query parameters that identify one ad click. */
+export const CLICK_ID_PARAMS: readonly string[] = Object.keys(CLICK_IDS);
+
 const SEARCH_HOSTS = /(^|\.)(google|bing|duckduckgo|yahoo|ecosia|brave|kagi|baidu|yandex)\./;
 const SOCIAL_HOSTS: [RegExp, string][] = [
   [/(^|\.)(facebook\.com|fb\.com|fb\.me)$/, "facebook"],

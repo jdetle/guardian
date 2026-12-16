@@ -232,8 +232,11 @@ class S10NodeClientImpl implements S10NodeClient {
       };
     }
 
-    this._recordBreadcrumb(env);
+    // A shared client serves many people: keep events about one of them out
+    // of the breadcrumbs that another's bug report would carry.
+    if (!partial.identity) this._recordBreadcrumb(env);
     this.queue.push(env);
+    if (this.queue.length > 5000) this.queue.splice(0, this.queue.length - 5000);
 
     if (this.config.debug) {
       console.log("[s10-node]", kind, partial.name ?? "", env.signal_id);
@@ -298,7 +301,7 @@ class S10NodeClientImpl implements S10NodeClient {
       name: built.name,
       attributes: built.attributes,
       measurements: built.measurements,
-      source_event_id: Object.values(built.attributes).join("|"),
+      source_event_id: JSON.stringify(Object.values(built.attributes)),
     });
   }
 

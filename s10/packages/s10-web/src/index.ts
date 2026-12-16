@@ -9,6 +9,7 @@ import {
   assignVariant,
   buildEnvelope,
   buildVital,
+  CLICK_ID_PARAMS,
   EXPERIMENT_EXPOSURE_EVENT,
   generateUlid,
   parseForcedVariants,
@@ -295,7 +296,16 @@ export function getElementSelector(el: Element): string {
  * id that embeds a record or user id does not travel with every click.
  */
 function patternSelector(el: Element): string {
-  return getElementSelector(el).replace(/\d{3,}/g, "N");
+  return redactName(getElementSelector(el));
+}
+
+/** Strip what looks like data from a developer-given name: emails, tokens, ids. */
+function redactName(name: string): string {
+  return name
+    .replace(/[^\s."'\[\]#=]*(?:@|%40)[^"'\]]*/g, "redacted")
+    .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, "N")
+    .replace(/[A-Za-z0-9]{16,}/g, (run) => (/\d/.test(run) ? "N" : run))
+    .replace(/\d{3,}/g, "N");
 }
 
 /** A form's label for pattern events: what the developer called it, never its contents. */
@@ -304,20 +314,26 @@ function formName(form: Element): string {
     form.getAttribute("data-s10-form") ||
     form.getAttribute("id") ||
     form.getAttribute("name") ||
-    stripQuery(form.getAttribute("action") ?? "") ||
     "form";
-  return raw.replace(/\d{3,}/g, "N").slice(0, 80);
+  return redactName(raw).slice(0, 80);
 }
 
 /** A field's name for pattern events. Never its value. */
 function fieldName(field: Element): string {
   const raw = field.getAttribute("name") || field.getAttribute("id") || field.getAttribute("type") || field.tagName.toLowerCase();
-  return raw.replace(/\d{3,}/g, "N").slice(0, 80);
+  return redactName(raw).slice(0, 80);
 }
 
-function stripQuery(url: string): string {
-  const cut = url.search(/[?#]/);
-  return cut === -1 ? url : url.slice(0, cut);
+function stripClickIds(href: string): string {
+  try {
+    const url = new URL(href);
+    const found = CLICK_ID_PARAMS.filter((p) => url.searchParams.has(p));
+    if (found.length === 0) return href;
+    for (const p of found) url.searchParams.delete(p);
+    return url.toString();
+  } catch {
+    return href;
+  }
 }
 
 /** Tags to skip entirely during DOM serialization. */
@@ -569,6 +585,9 @@ class S10ClientImpl implements S10Client {
     if (this.config.autoDomBreadcrumbs !== false && typeof document !== "undefined") {
       this.observeDomInteractions();
     }
+    if (this.config.autoClickEvents && typeof document !== "undefined") {
+      this.observeMarkedClicks();
+    }
     if (this.config.autoCapture && typeof document !== "undefined") {
       this.observePatterns();
     }
@@ -613,7 +632,10 @@ class S10ClientImpl implements S10Client {
     const urlUtm = getUtm();
     const utm = Object.keys(urlUtm).length > 0 ? urlUtm : this.touchUtm();
     return {
-      current_url: window.location.href,
+      current_url:
+        this.config.consent?.marketing === false
+          ? stripClickIds(window.location.href)
+          : window.location.href,
       pathname: window.location.pathname,
       referrer: (typeof document !== "undefined" && document.referrer) || undefined,
       screen_width: window.screen?.width,
@@ -670,6 +692,8 @@ class S10ClientImpl implements S10Client {
     if (this.config.debug) {
       console.log("[s10]", kind, partial.name ?? "", env);
     }
+
+    if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
 
     if (this.queue.length >= this.config.batchSize) {
       this.autoFlush();
@@ -783,7 +807,17 @@ class S10ClientImpl implements S10Client {
   }
 
   attribution(): Attribution {
-    return { ...this.touches };
+    return this.consented(this.touches);
+  }
+
+  /** Without marketing consent, ad click ids are not stored or handed out. */
+  private consented(a: Attribution): Attribution {
+    if (this.config.consent?.marketing !== false) return { ...a };
+    const blank = (t: Attribution["first"]) => t && { ...t, click_id: "", click_id_type: "" };
+    return {
+      ...(a.first ? { first: blank(a.first) } : {}),
+      ...(a.last ? { last: blank(a.last) } : {}),
+    };
   }
 
   anonymousId(): string {
@@ -792,6 +826,9 @@ class S10ClientImpl implements S10Client {
 
   setConsent(consent: ConsentState): void {
     this.config.consent = { ...this.config.consent, ...consent };
+    if (this.touches.first || this.touches.last) {
+      writeJson("localStorage", ATTRIBUTION_KEY, this.consented(this.touches));
+    }
   }
 
   async sendRaw(
@@ -803,6 +840,9 @@ class S10ClientImpl implements S10Client {
   ): Promise<boolean> {
     if (this.destroyed) return false;
     const resource = this.resource();
+    // No page address: it would undo the caller's own URL scrubbing, and by
+    // send time the visitor may be on a page the payload was never about.
+    const { current_url, pathname, referrer, ...context } = this.buildContext() ?? {};
     const env = buildEnvelope({
       kind: "raw",
       name,
@@ -811,7 +851,7 @@ class S10ClientImpl implements S10Client {
         anonymous_id: this.anonId,
         session_id: getSessionId(),
       },
-      context: this.buildContext(),
+      context,
       ...(resource ? { resource } : {}),
       body,
       attributes,
@@ -866,7 +906,7 @@ class S10ClientImpl implements S10Client {
     });
     if (touch) {
       this.touches = recordTouch(this.touches, touch);
-      writeJson("localStorage", ATTRIBUTION_KEY, this.touches);
+      writeJson("localStorage", ATTRIBUTION_KEY, this.consented(this.touches));
     }
   }
 
@@ -1129,6 +1169,23 @@ class S10ClientImpl implements S10Client {
     return [...this.queue];
   }
 
+  private observeMarkedClicks(): void {
+    document.addEventListener(
+      "click",
+      (e) => {
+        const el = e.target as Element | null;
+        if (!el?.tagName || typeof el.closest !== "function") return;
+        const marked = el.closest("[data-s10-event]");
+        const name = marked?.getAttribute("data-s10-event");
+        if (!marked || !name) return;
+        const label = marked.getAttribute("data-s10-label") ?? "";
+        if (name in VITALS) this.vital(name as VitalName, { label });
+        else this.event(name, { label });
+      },
+      { capture: true, passive: true },
+    );
+  }
+
   private observeDomInteractions(): void {
     if (typeof document === "undefined") return;
 
@@ -1137,15 +1194,6 @@ class S10ClientImpl implements S10Client {
       (e) => {
         const el = e.target as Element | null;
         if (!el?.tagName) return;
-        if (this.config.autoClickEvents && typeof el.closest === "function") {
-          const marked = el.closest("[data-s10-event]");
-          const name = marked?.getAttribute("data-s10-event");
-          if (marked && name) {
-            const label = marked.getAttribute("data-s10-label") ?? "";
-            if (name in VITALS) this.vital(name as VitalName, { label });
-            else this.event(name, { label });
-          }
-        }
         this._recordRawBreadcrumb({
           signal_id: generateUlid(),
           kind: "event" as SignalKind,

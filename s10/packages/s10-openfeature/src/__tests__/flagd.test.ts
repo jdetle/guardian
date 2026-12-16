@@ -32,6 +32,17 @@ test("a value of the wrong type falls back to the default instead of leaking thr
   expect(await new FlagdHttpClient("http://flagd").getStringValue("copy", "a")).toBe("a");
 });
 
+test("a flag flagd does not have gives the caller's default, not the snapshot", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch;
+  try {
+    const client = new FlagdHttpClient("http://flagd.test", JSON.stringify({ old: true }));
+    expect(await client.getBooleanValue("old", false)).toBe(false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("an error status uses the snapshot, as a timeout does", async () => {
   globalThis.fetch = (async () => new Response("down", { status: 503 })) as unknown as typeof fetch;
   expect(await new FlagdHttpClient("http://flagd", snapshot).getStringValue("copy", "default")).toBe("snapshot-copy");
