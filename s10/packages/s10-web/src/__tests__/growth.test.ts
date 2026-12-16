@@ -21,6 +21,7 @@ function memoryStorage() {
 }
 
 let docListeners: Record<string, ((e: any) => void)[]> = {};
+let winListeners: Record<string, ((e: any) => void)[]> = {};
 
 /** Simulate arriving on a page: a fresh document at this URL from this referrer. */
 function visit(url: string, referrer = "") {
@@ -37,7 +38,11 @@ function visit(url: string, referrer = "") {
   g.window = {
     location: { href: u.href, pathname: u.pathname, search: u.search, hostname: u.hostname, origin: u.origin },
     screen: { width: 1440, height: 900 },
+    addEventListener: (type: string, fn: (e: any) => void) => {
+      (winListeners[type] ??= []).push(fn);
+    },
   };
+  winListeners = {};
 }
 
 let sent: { status: number; lines: any[] }[] = [];
@@ -262,6 +267,63 @@ describe("vitals", () => {
     for (const fn of docListeners.visibilitychange ?? []) fn({});
     const engaged = sent.flatMap((b) => b.lines).find((e) => e.name === "page.engaged");
     expect(engaged.measurements.engaged_ms).toBeGreaterThanOrEqual(1000);
+    expect(s10.queueSize()).toBe(0);
+  });
+});
+
+describe("usage patterns", () => {
+  const node = (tagName: string, attrs: Record<string, string>, closest: Record<string, any> = {}) => ({
+    tagName,
+    id: attrs.id ?? "",
+    classList: [],
+    getAttribute: (n: string) => attrs[n] ?? null,
+    closest: (sel: string) => (sel === "form" ? closest.form ?? null : closest.control ?? null),
+  });
+  const fire = (type: string, e: any) => { for (const fn of docListeners[type] ?? []) fn(e); };
+  const named = (c: S10Client, name: string) => c.peekQueue().filter((e: SignalEnvelope) => e.name === name);
+
+  test("clicks say which control, never what it says, and ids lose embedded record numbers", () => {
+    const s10 = make({ autoCapture: true });
+    const button: any = node("BUTTON", { id: "delete-booking-48213", "aria-label": "Delete Ada's booking" });
+    button.closest = () => button;
+    fire("click", { target: button, clientX: 10, clientY: 10 });
+    expect(named(s10, "ui.click")[0].attributes).toEqual({ selector: "#delete-booking-N", tag: "button" });
+    // A click on plain text is not a control and is not recorded.
+    fire("click", { target: node("P", {}), clientX: 300, clientY: 300 });
+    expect(named(s10, "ui.click")).toHaveLength(1);
+  });
+
+  test("three fast clicks in one spot are a rage click, reported once", () => {
+    const s10 = make({ autoCapture: true });
+    const dead = node("DIV", { id: "map" });
+    for (let i = 0; i < 5; i++) fire("click", { target: dead, clientX: 50, clientY: 50 });
+    expect(named(s10, "ui.rage_click")).toHaveLength(1);
+    expect(named(s10, "ui.rage_click")[0].attributes).toEqual({ selector: "#map", tag: "div" });
+  });
+
+  test("a form left half filled reports where the person stopped, and a submitted one does not", () => {
+    const s10 = make({ autoCapture: true });
+    const signup = node("FORM", { id: "signup" });
+    const search = node("FORM", { "data-s10-form": "search" });
+    fire("focusin", { target: node("INPUT", { name: "email", value: "ada@example.com" }, { form: signup }) });
+    fire("focusin", { target: node("INPUT", { name: "phone" }, { form: signup }) });
+    fire("focusin", { target: node("INPUT", { name: "q" }, { form: search }) });
+    fire("submit", { target: search });
+    for (const fn of winListeners.pagehide ?? []) fn({});
+    const all = sent.flatMap((b) => b.lines);
+    expect(all.find((e) => e.name === "form.submitted").attributes).toEqual({ form: "search", fields_touched: 1 });
+    const abandoned = all.filter((e) => e.name === "form.abandoned");
+    expect(abandoned).toHaveLength(1);
+    expect(abandoned[0].attributes).toEqual({ form: "signup", last_field: "phone", fields_touched: 2 });
+    expect(JSON.stringify(all)).not.toContain("ada@example.com");
+    expect(s10.queueSize()).toBe(0);
+  });
+
+  test("nothing is captured unless asked", () => {
+    const s10 = make();
+    const button: any = node("BUTTON", { id: "x" });
+    button.closest = () => button;
+    fire("click", { target: button, clientX: 1, clientY: 1 });
     expect(s10.queueSize()).toBe(0);
   });
 });

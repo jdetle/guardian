@@ -156,3 +156,52 @@ A batch that fails with a network error, 408, 429 or 5xx is sent again on the ne
 ### What S10 cannot answer from this data yet
 
 The events are stored and can be read with `query_signals` and `aggregate_signals`. The query API has no experiment report: funnels take step names only, with no split by `experiments` or `utm_campaign`, and do not join a visitor's anonymous id to their user id after sign-in. Conversion rate per variant needs that query work.
+
+## Usage patterns without content
+
+```ts
+createS10({ ingestUrl, key, autoCapture: true, autoEngagement: true });
+```
+
+| Event | Attributes | Tells you |
+|---|---|---|
+| `ui.click` | `selector`, `tag` | Which controls get used, and which never do |
+| `ui.rage_click` | `selector`, `tag` | Where something looks clickable or is not responding |
+| `form.submitted` | `form`, `fields_touched` | Which forms get finished |
+| `form.abandoned` | `form`, `last_field`, `fields_touched` | Which field people give up at |
+| `page.engaged` | `engaged_ms`, `scroll_pct` (measurements) | Whether a page is read |
+
+Only selectors and field names are sent: no text, no values. Runs of three or more digits in a selector, form or field name become `N`, so an id like `booking-48213` does not travel with each click. Name a form with `data-s10-form="signup"`. These events are not mirrored to ad platforms.
+
+## Session replay
+
+Replay is a separate entry point, and rrweb is downloaded only for sessions that are recorded.
+
+```ts
+import { startReplay } from "@jdetle/s10-web/replay";
+
+const replay = await startReplay(s10, {
+  sampleRate: 0.25,
+  excludePaths: ["/oauth", "/account/security"],
+  scrubUrl: (u) => u.replace(/\/invite\/[^/]+/, "/invite/[token]"),
+});
+```
+
+What a recording contains by default:
+
+- Every text node replaced character for character with `*`. Layout and length survive; content does not.
+- Every input, textarea and select value masked.
+- Images, video, audio, canvas, iframes and embeds replaced by blank boxes.
+- `title`, `alt`, `aria-label`, `placeholder` and similar attributes masked.
+- Link and form targets without their query string or fragment, then passed through `scrubUrl`.
+- Nothing from pages matching `excludePaths`. Recording pauses there and restarts from a fresh snapshot afterwards.
+
+Masking happens in the browser before anything is sent. Ingest does not scrub replay chunks.
+
+- `data-s10-unmask` on an element shows it and its descendants as written. Use it for your own interface copy (navigation, headings, button labels), never for anything a user entered or that names a person.
+- `data-s10-block` leaves an element out entirely. Put it on anything sensitive as a second guard alongside `excludePaths`.
+- What is still visible: page structure, CSS class names, element ids, `data-*` attribute values, the path of each URL, and pointer and scroll movement. Keep personal data out of ids, classes and `data-*` attributes.
+
+A recording stops after 30 minutes or 20 MB of events (`maxDurationMs`, `maxBytes`). Sampling is decided once per session. `startReplay` does not ask for consent: call it when your privacy policy allows.
+
+Chunks are stored as `kind=raw`, `name="replay.chunk"` with `attributes.replay_id` and `attributes.seq`; `replay.started` and `replay.stopped` events mark the session. The console has no player yet. To watch one, fetch a recording's chunks in `seq` order, concatenate `body.events` and hand them to `rrweb-player`.

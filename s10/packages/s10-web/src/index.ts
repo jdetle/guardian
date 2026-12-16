@@ -16,6 +16,7 @@ import {
   recordTouch,
   VITALS,
   type Attribution,
+  type AttrValue,
   type Breadcrumb,
   type DomNode,
   type DomSnapshot,
@@ -110,6 +111,14 @@ export interface S10Config {
   autoClickEvents?: boolean;
   /** Times a batch is re-sent after a network error, 429 or 5xx. Default: 3. */
   maxRetries?: number;
+  /**
+   * Record how people use the page, never what they see or type:
+   * `ui.click` (which control), `ui.rage_click` (three fast clicks in one
+   * spot), `form.submitted` and `form.abandoned` (which form, which field
+   * they stopped at). Only selectors and field names are sent; no text, no
+   * values. Default: false.
+   */
+  autoCapture?: boolean;
 }
 
 export type { MirrorConfig, ConsentState };
@@ -281,6 +290,36 @@ export function getElementSelector(el: Element): string {
   return selector.slice(0, 80);
 }
 
+/**
+ * A selector for pattern events. Long digit runs are replaced so an element
+ * id that embeds a record or user id does not travel with every click.
+ */
+function patternSelector(el: Element): string {
+  return getElementSelector(el).replace(/\d{3,}/g, "N");
+}
+
+/** A form's label for pattern events: what the developer called it, never its contents. */
+function formName(form: Element): string {
+  const raw =
+    form.getAttribute("data-s10-form") ||
+    form.getAttribute("id") ||
+    form.getAttribute("name") ||
+    stripQuery(form.getAttribute("action") ?? "") ||
+    "form";
+  return raw.replace(/\d{3,}/g, "N").slice(0, 80);
+}
+
+/** A field's name for pattern events. Never its value. */
+function fieldName(field: Element): string {
+  const raw = field.getAttribute("name") || field.getAttribute("id") || field.getAttribute("type") || field.tagName.toLowerCase();
+  return raw.replace(/\d{3,}/g, "N").slice(0, 80);
+}
+
+function stripQuery(url: string): string {
+  const cut = url.search(/[?#]/);
+  return cut === -1 ? url : url.slice(0, cut);
+}
+
 /** Tags to skip entirely during DOM serialization. */
 const DOM_SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG"]);
 
@@ -441,6 +480,19 @@ export interface S10Client {
   anonymousId(): string;
   /** Update consent at runtime, e.g. from a cookie banner. */
   setConsent(consent: ConsentState): void;
+  /**
+   * Send one `kind=raw` envelope straight away, outside the event queue, with
+   * this visitor's identity. For payloads too large to batch, such as session
+   * replay chunks. Resolves to whether ingest accepted it. Ingest does not
+   * scrub raw bodies: clean the payload before calling this.
+   */
+  sendRaw(
+    name: string,
+    body: unknown,
+    attributes?: Record<string, AttrValue>,
+    measurements?: Record<string, number>,
+    opts?: { unloading?: boolean },
+  ): Promise<boolean>;
   flush(): Promise<void>;
   destroy(): void;
   /** Test helper: current queue length */
@@ -466,6 +518,7 @@ type ResolvedS10Config = S10Config & {
   autoEngagement: boolean;
   autoClickEvents: boolean;
   maxRetries: number;
+  autoCapture: boolean;
 };
 
 class S10ClientImpl implements S10Client {
@@ -506,6 +559,7 @@ class S10ClientImpl implements S10Client {
       autoEngagement: false,
       autoClickEvents: true,
       maxRetries: 3,
+      autoCapture: false,
       ...config,
     };
     this._breadcrumbLimit = Math.min(this.config.breadcrumbLimit, 50);
@@ -514,6 +568,9 @@ class S10ClientImpl implements S10Client {
     this.start();
     if (this.config.autoDomBreadcrumbs !== false && typeof document !== "undefined") {
       this.observeDomInteractions();
+    }
+    if (this.config.autoCapture && typeof document !== "undefined") {
+      this.observePatterns();
     }
   }
 
@@ -735,6 +792,52 @@ class S10ClientImpl implements S10Client {
 
   setConsent(consent: ConsentState): void {
     this.config.consent = { ...this.config.consent, ...consent };
+  }
+
+  async sendRaw(
+    name: string,
+    body: unknown,
+    attributes?: Record<string, AttrValue>,
+    measurements?: Record<string, number>,
+    opts: { unloading?: boolean } = {},
+  ): Promise<boolean> {
+    if (this.destroyed) return false;
+    const resource = this.resource();
+    const env = buildEnvelope({
+      kind: "raw",
+      name,
+      identity: {
+        distinct_id: this.effectiveDistinctId(),
+        anonymous_id: this.anonId,
+        session_id: getSessionId(),
+      },
+      context: this.buildContext(),
+      ...(resource ? { resource } : {}),
+      body,
+      attributes,
+      measurements,
+    });
+    const line = JSON.stringify(env) + "\n";
+    const url = `${this.config.ingestUrl}/v2/envelopes`;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.config.key}`,
+      "Content-Type": "application/x-ndjson",
+    };
+    try {
+      if (opts.unloading) {
+        // The page is going away: no time to compress. Browsers refuse
+        // keepalive bodies over 64 KB, so only small payloads can outlive it.
+        void fetch(url, { method: "POST", headers, body: line, keepalive: line.length < 60_000 }).catch(() => {});
+        return true;
+      }
+      const compressed = await gzipString(line);
+      if (compressed) headers["Content-Encoding"] = "gzip";
+      const res = await fetch(url, { method: "POST", headers, body: (compressed ?? line) as BodyInit });
+      return res.ok;
+    } catch (e) {
+      if (this.config.debug) console.warn("[s10] raw send failed", e);
+      return false;
+    }
   }
 
   /** Read stored attribution and experiments, and record this page load's touch. */
@@ -1104,12 +1207,95 @@ class S10ClientImpl implements S10Client {
     );
   }
 
+  /** Forms someone typed into and has not submitted: form → where they got to. */
+  private openForms = new Map<Element, { form: string; last_field: string; fields: Set<string> }>();
+
+  /**
+   * Usage patterns without content. Goes straight to the queue rather than
+   * through `event()`, so these are never mirrored to ad platforms.
+   */
+  private observePatterns(): void {
+    const INTERACTIVE = "a, button, [role=button], [role=tab], [role=menuitem], [role=link], input, select, textarea, summary, label";
+    const record = (name: string, attributes: Record<string, string | number>) =>
+      this.enqueue("event", { name, category: "product" as SignalCategory, attributes });
+
+    let recent: { t: number; x: number; y: number }[] = [];
+    let lastRage = 0;
+    document.addEventListener(
+      "click",
+      (e) => {
+        const target = e.target as Element | null;
+        if (!target?.tagName) return;
+        const now = Date.now();
+        const x = (e as MouseEvent).clientX ?? 0;
+        const y = (e as MouseEvent).clientY ?? 0;
+        recent = recent.filter((c) => now - c.t < 1000 && Math.abs(c.x - x) < 30 && Math.abs(c.y - y) < 30);
+        recent.push({ t: now, x, y });
+        const control = typeof target.closest === "function" ? target.closest(INTERACTIVE) : null;
+        if (recent.length >= 3 && now - lastRage > 2000) {
+          lastRage = now;
+          recent = [];
+          record("ui.rage_click", { selector: patternSelector(control ?? target), tag: (control ?? target).tagName.toLowerCase() });
+        }
+        if (control) record("ui.click", { selector: patternSelector(control), tag: control.tagName.toLowerCase() });
+      },
+      { capture: true, passive: true },
+    );
+
+    document.addEventListener(
+      "focusin",
+      (e) => {
+        const field = e.target as Element | null;
+        const form = typeof field?.closest === "function" ? field.closest("form") : null;
+        if (!field || !form || !["INPUT", "SELECT", "TEXTAREA"].includes(field.tagName)) return;
+        const name = fieldName(field);
+        const open = this.openForms.get(form) ?? { form: formName(form), last_field: name, fields: new Set<string>() };
+        open.last_field = name;
+        open.fields.add(name);
+        this.openForms.set(form, open);
+      },
+      { capture: true, passive: true },
+    );
+
+    document.addEventListener(
+      "submit",
+      (e) => {
+        const form = e.target as Element | null;
+        if (!form?.tagName) return;
+        const open = this.openForms.get(form);
+        this.openForms.delete(form);
+        record("form.submitted", { form: formName(form), fields_touched: open?.fields.size ?? 0 });
+      },
+      { capture: true, passive: true },
+    );
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pagehide", () => {
+        this.reportAbandonedForms();
+        this.flushSync();
+      });
+    }
+  }
+
+  /** Emit `form.abandoned` for every form typed into and left unsubmitted. */
+  private reportAbandonedForms(): void {
+    for (const open of this.openForms.values()) {
+      this.enqueue("event", {
+        name: "form.abandoned",
+        category: "product" as SignalCategory,
+        attributes: { form: open.form, last_field: open.last_field, fields_touched: open.fields.size },
+      });
+    }
+    this.openForms.clear();
+  }
+
   private observeNavigation(): void {
     if (typeof window === "undefined") return;
     if (typeof MutationObserver === "undefined") return;
     let lastPathname = window.location.pathname;
     const observer = new MutationObserver(() => {
       if (window.location.pathname !== lastPathname) {
+        this.reportAbandonedForms();
         // Credit the engagement to the page being left, not the one arrived at.
         this.reportEngagement({ ...this.buildContext(), pathname: lastPathname, current_url: undefined });
         if (this.config.autoEngagement) this.visibleSince = Date.now();
