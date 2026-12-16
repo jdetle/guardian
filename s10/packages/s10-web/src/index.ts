@@ -6,14 +6,28 @@
  */
 
 import {
+  assignVariant,
   buildEnvelope,
+  buildVital,
+  CLICK_ID_PARAMS,
+  EXPERIMENT_EXPOSURE_EVENT,
   generateUlid,
+  parseForcedVariants,
+  parseTouch,
+  recordTouch,
+  VITALS,
+  type Attribution,
+  type AttrValue,
   type Breadcrumb,
   type DomNode,
   type DomSnapshot,
   type SignalCategory,
   type SignalEnvelope,
   type SignalKind,
+  type Variants,
+  type VitalDefinition,
+  type VitalName,
+  type VitalProps,
 } from "@jdetle/s10-schema";
 
 import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
@@ -21,6 +35,7 @@ import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
 import {
   mirrorEvent,
   mirrorIdentify,
+  mirrorVital,
   type ConsentState,
   type MirrorConfig,
 } from "./mirror.js";
@@ -58,13 +73,88 @@ export interface S10Config {
   domSnapshotMaxNodes?: number;
   /** Max depth to recurse in a DOM snapshot. Default: 20, capped at 40. */
   domSnapshotMaxDepth?: number;
+  /**
+   * Deployment environment, stamped on every envelope as `resource.environment`.
+   * Use "production" in production: S10's prod-error feed only lists errors
+   * tagged `prod` or `production`, so untagged browser errors never reach it.
+   */
+  environment?: string;
+  /** Release identifier, stamped as `resource.service_version` and on bugs. */
+  release?: string;
+  /** Stamped as `resource.service_name`. */
+  serviceName?: string;
+  /**
+   * Use this anonymous id instead of the one in localStorage. Pass the id your
+   * server put in a first-party cookie so the server and the browser assign
+   * the same experiment variant (and server-rendered HTML matches the client).
+   */
+  anonymousId?: string;
+  /**
+   * Send the anonymous id as `distinct_id` until `identify()` is called.
+   * S10's funnel, retention and stickiness queries skip events with no
+   * `distinct_id`, so without this, visitors who never sign in are invisible
+   * to them. With it, a visitor's events before and after sign-in sit under
+   * two ids until the query side stitches them. Default: false.
+   */
+  anonymousDistinctId?: boolean;
+  /** Days a campaign touch keeps being credited on later visits. Default: 30. */
+  attributionWindowDays?: number;
+  /**
+   * Emit `page.engaged` (visible time and scroll depth) when a page is left.
+   * Useful for judging landing-page variants before conversions add up.
+   * Default: false.
+   */
+  autoEngagement?: boolean;
+  /**
+   * Turn clicks on elements marked `data-s10-event="cta.clicked"` into events,
+   * with `data-s10-label` as the label. Default: true.
+   */
+  autoClickEvents?: boolean;
+  /** Times a batch is re-sent after a network error, 429 or 5xx. Default: 3. */
+  maxRetries?: number;
+  /**
+   * Record how people use the page, never what they see or type:
+   * `ui.click` (which control), `ui.rage_click` (three fast clicks in one
+   * spot), `form.submitted` and `form.abandoned` (which form, which field
+   * they stopped at). Only selectors and field names are sent; no text, no
+   * values. Default: false.
+   */
+  autoCapture?: boolean;
 }
 
 export type { MirrorConfig, ConsentState };
+export { VITALS } from "@jdetle/s10-schema";
+export type { Attribution, Touch, Variants, VitalName, VitalProps } from "@jdetle/s10-schema";
 
 // ── Session / identity storage ─────────────────────────────────────────────────
 
 const ANON_ID_KEY = "s10_anon_id";
+const ATTRIBUTION_KEY = "s10_attribution";
+const EXPERIMENTS_KEY = "s10_experiments";
+const FORCED_KEY = "s10_exp_forced";
+const EXPOSED_KEY = "s10_exp_exposed";
+/** `?s10_exp=hero:benefit` pins a variant, so an ad can link to its matching page. */
+const FORCE_PARAM = "s10_exp";
+const EXPERIMENT_TTL_MS = 30 * 86_400_000;
+const MAX_TRACKED_EXPERIMENTS = 10;
+const MAX_QUEUE = 1000;
+
+function readJson<T>(store: "localStorage" | "sessionStorage", key: string): T | undefined {
+  try {
+    const raw = globalThis[store]?.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeJson(store: "localStorage" | "sessionStorage", key: string, value: unknown): void {
+  try {
+    globalThis[store]?.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage blocked or full: the value lives for this page load only.
+  }
+}
 const SESSION_KEY = "s10_session";
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -199,6 +289,51 @@ export function getElementSelector(el: Element): string {
     }
   }
   return selector.slice(0, 80);
+}
+
+/**
+ * A selector for pattern events. Long digit runs are replaced so an element
+ * id that embeds a record or user id does not travel with every click.
+ */
+function patternSelector(el: Element): string {
+  return redactName(getElementSelector(el));
+}
+
+/** Strip what looks like data from a developer-given name: emails, tokens, ids. */
+function redactName(name: string): string {
+  return name
+    .replace(/[^\s"'\[\]#=]*(?:@|%40)[^"'\]]*/g, "redacted")
+    .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, "N")
+    .replace(/[A-Za-z0-9]{16,}/g, (run) => (/\d/.test(run) ? "N" : run))
+    .replace(/\d{3,}/g, "N");
+}
+
+/** A form's label for pattern events: what the developer called it, never its contents. */
+function formName(form: Element): string {
+  const raw =
+    form.getAttribute("data-s10-form") ||
+    form.getAttribute("id") ||
+    form.getAttribute("name") ||
+    "form";
+  return redactName(raw).slice(0, 80);
+}
+
+/** A field's name for pattern events. Never its value. */
+function fieldName(field: Element): string {
+  const raw = field.getAttribute("name") || field.getAttribute("id") || field.getAttribute("type") || field.tagName.toLowerCase();
+  return redactName(raw).slice(0, 80);
+}
+
+function stripClickIds(href: string): string {
+  try {
+    const url = new URL(href);
+    const found = CLICK_ID_PARAMS.filter((p) => url.searchParams.has(p));
+    if (found.length === 0) return href;
+    for (const p of found) url.searchParams.delete(p);
+    return url.toString();
+  } catch {
+    return href;
+  }
 }
 
 /** Tags to skip entirely during DOM serialization. */
@@ -338,6 +473,42 @@ export interface S10Client {
    * measurement set emits nothing.
    */
   metric(name: string, measurements: Record<string, number>, attrs?: Record<string, unknown>): void;
+  /**
+   * Record a business vital (`lead.captured`, `signup.completed`,
+   * `payment.succeeded`, ...). The event carries this visitor's first and
+   * last campaign touch and their experiment variants, and is mirrored to
+   * the ad platforms as the standard event they optimize on.
+   */
+  vital(name: VitalName, props?: VitalProps): void;
+  /**
+   * Put this visitor in an experiment and return their variant, or `null`
+   * when the key or variants are unusable (show your default). The same
+   * visitor always gets the same variant. Records one `experiment.exposure`
+   * per session, so call it where the variant is actually shown.
+   *
+   * In server-rendered apps do not branch the first render on the result:
+   * render the server's variant (see `anonymousId`) or switch after mount.
+   */
+  experiment(key: string, variants: Variants): string | null;
+  /** This visitor's first and last campaign touch, to store with a signup. */
+  attribution(): Attribution;
+  /** The id experiments bucket on. */
+  anonymousId(): string;
+  /** Update consent at runtime, e.g. from a cookie banner. */
+  setConsent(consent: ConsentState): void;
+  /**
+   * Send one `kind=raw` envelope straight away, outside the event queue, with
+   * this visitor's identity. For payloads too large to batch, such as session
+   * replay chunks. Resolves to whether ingest accepted it. Ingest does not
+   * scrub raw bodies: clean the payload before calling this.
+   */
+  sendRaw(
+    name: string,
+    body: unknown,
+    attributes?: Record<string, AttrValue>,
+    measurements?: Record<string, number>,
+    opts?: { unloading?: boolean },
+  ): Promise<boolean>;
   flush(): Promise<void>;
   destroy(): void;
   /** Test helper: current queue length */
@@ -358,12 +529,28 @@ type ResolvedS10Config = S10Config & {
   captureText: boolean;
   domSnapshotMaxNodes: number;
   domSnapshotMaxDepth: number;
+  anonymousDistinctId: boolean;
+  attributionWindowDays: number;
+  autoEngagement: boolean;
+  autoClickEvents: boolean;
+  maxRetries: number;
+  autoCapture: boolean;
 };
 
 class S10ClientImpl implements S10Client {
   private config: ResolvedS10Config;
   private queue: SignalEnvelope[] = [];
-  private anonymousId: string;
+  private attempts = new WeakMap<SignalEnvelope, number>();
+  private failures = 0;
+  private backoffUntil = 0;
+  private touches: Attribution = {};
+  private assignments: Record<string, { v: string; at: number }> = {};
+  private forced: Record<string, string> = {};
+  private exposed = new Set<string>();
+  private engagedMs = 0;
+  private visibleSince: number | undefined;
+  private maxScroll = 0;
+  private anonId: string;
   private distinctId: string | undefined;
   private flushTimer: ReturnType<typeof setInterval> | undefined;
   private destroyed = false;
@@ -383,28 +570,47 @@ class S10ClientImpl implements S10Client {
       captureText: false,
       domSnapshotMaxNodes: 500,
       domSnapshotMaxDepth: 20,
+      anonymousDistinctId: false,
+      attributionWindowDays: 30,
+      autoEngagement: false,
+      autoClickEvents: true,
+      maxRetries: 3,
+      autoCapture: false,
       ...config,
     };
     this._breadcrumbLimit = Math.min(this.config.breadcrumbLimit, 50);
-    this.anonymousId = getAnonymousId();
+    this.anonId = this.config.anonymousId || getAnonymousId();
+    this.loadGrowthState();
     this.start();
     if (this.config.autoDomBreadcrumbs !== false && typeof document !== "undefined") {
       this.observeDomInteractions();
+    }
+    if (this.config.autoClickEvents && typeof document !== "undefined") {
+      this.observeMarkedClicks();
+    }
+    if (this.config.autoCapture && typeof document !== "undefined") {
+      this.observePatterns();
     }
   }
 
   private start(): void {
     if (this.config.flushIntervalMs > 0) {
       this.flushTimer = setInterval(() => {
-        if (!this.destroyed) this.flush();
+        if (!this.destroyed) this.autoFlush();
       }, this.config.flushIntervalMs);
     }
 
     if (typeof document !== "undefined") {
+      if (this.config.autoEngagement) this.observeEngagement();
       document.addEventListener("visibilitychange", () => {
         // Synchronous so the queue actually reaches the network as the page
         // freezes — an awaited gzip flush() drops the batch on hard hide.
-        if (document.visibilityState === "hidden") this.flushSync();
+        if (document.visibilityState === "hidden") {
+          this.reportEngagement();
+          this.flushSync();
+        } else if (this.config.autoEngagement) {
+          this.visibleSince = Date.now();
+        }
       });
     }
 
@@ -421,11 +627,14 @@ class S10ClientImpl implements S10Client {
   private buildContext(): SignalEnvelope["context"] {
     if (typeof window === "undefined") return undefined;
     const device = detectDevice();
-    const utm = getUtm();
+    // The URL's own utm_* win; otherwise credit the stored campaign touch, so
+    // events after the landing page still say which campaign brought the visit.
+    const urlUtm = getUtm();
+    const utm = Object.keys(urlUtm).length > 0 ? urlUtm : this.touchUtm();
     return {
-      current_url: window.location.href,
+      current_url: this.consentedUrl(window.location.href),
       pathname: window.location.pathname,
-      referrer: (typeof document !== "undefined" && document.referrer) || undefined,
+      referrer: (typeof document !== "undefined" && this.consentedUrl(document.referrer)) || undefined,
       screen_width: window.screen?.width,
       screen_height: window.screen?.height,
       device_type: device.device_type,
@@ -461,14 +670,16 @@ class S10ClientImpl implements S10Client {
   private enqueue(kind: SignalKind, partial: Partial<SignalEnvelope>): SignalEnvelope {
     if (this.destroyed) return null as unknown as SignalEnvelope;
 
+    const resource = this.resource();
     const env = buildEnvelope({
       kind,
       identity: {
-        distinct_id: this.distinctId,
-        anonymous_id: this.anonymousId,
+        distinct_id: this.effectiveDistinctId(),
+        anonymous_id: this.anonId,
         session_id: getSessionId(),
       },
       context: this.buildContext(),
+      ...(resource ? { resource } : {}),
       ...partial,
     });
 
@@ -479,11 +690,23 @@ class S10ClientImpl implements S10Client {
       console.log("[s10]", kind, partial.name ?? "", env);
     }
 
+    const cap = Math.max(MAX_QUEUE, this.config.batchSize);
+    if (this.queue.length > cap) this.queue.splice(0, this.queue.length - cap);
+
     if (this.queue.length >= this.config.batchSize) {
-      this.flush();
+      this.autoFlush();
     }
 
     return env;
+  }
+
+  /**
+   * The timer's and the batch-size trigger's flush. After a failed send it
+   * waits (1s, 2s, 4s ... 30s) so an outage does not use up every retry
+   * within a few events. An explicit `flush()` always sends.
+   */
+  private autoFlush(): void {
+    if (Date.now() >= this.backoffUntil) void this.flush();
   }
 
   event(name: string, attrs?: Record<string, unknown>): void {
@@ -526,12 +749,252 @@ class S10ClientImpl implements S10Client {
     });
   }
 
+  vital(name: VitalName, props: VitalProps = {}): void {
+    if (!(name in VITALS)) return;
+    const consent = this.config.consent ?? {};
+    const built = buildVital(name, props, {
+      attribution: this.touches,
+      experiments: this.activeExperiments(),
+      includeClickId: consent.marketing !== false,
+    });
+    const env = this.enqueue("event", {
+      name: built.name,
+      category: built.category as SignalCategory,
+      attributes: built.attributes,
+      measurements: built.measurements,
+    });
+    if (this.config.mirror && env) {
+      mirrorVital(
+        name,
+        VITALS[name] as VitalDefinition,
+        { value: props.value, currency: built.attributes.currency as string, label: props.label, plan: props.plan },
+        this.config.mirror,
+        consent,
+        { signalId: env.signal_id },
+      );
+    }
+  }
+
+  experiment(key: string, variants: Variants): string | null {
+    const names = Array.isArray(variants) ? (variants as readonly string[]) : Object.keys(variants);
+    const pinned = this.forced[key];
+    const forced = pinned !== undefined && names.includes(pinned);
+    const variant = forced ? pinned : assignVariant(key, this.anonId, variants);
+    if (variant === null) return null;
+
+    if (this.assignments[key]?.v !== variant) {
+      this.assignments[key] = { v: variant, at: Date.now() };
+      const newest = Object.entries(this.assignments)
+        .sort((a, b) => b[1].at - a[1].at)
+        .slice(0, MAX_TRACKED_EXPERIMENTS);
+      this.assignments = Object.fromEntries(newest);
+      writeJson("localStorage", EXPERIMENTS_KEY, this.assignments);
+    }
+
+    const seen = `${key}=${variant}`;
+    if (!this.exposed.has(seen)) {
+      this.exposed.add(seen);
+      writeJson("sessionStorage", EXPOSED_KEY, [...this.exposed].slice(-50));
+      this.enqueue("event", {
+        name: EXPERIMENT_EXPOSURE_EVENT,
+        category: "product" as SignalCategory,
+        attributes: { experiment: key, variant, forced },
+      });
+    }
+    return variant;
+  }
+
+  /** A page address as it may be sent: no ad click ids without marketing consent. */
+  private consentedUrl(url: string): string {
+    return this.config.consent?.marketing === false ? stripClickIds(url) : url;
+  }
+
+  attribution(): Attribution {
+    return this.consented(this.touches);
+  }
+
+  /** Without marketing consent, ad click ids are not stored or handed out. */
+  private consented(a: Attribution): Attribution {
+    if (this.config.consent?.marketing !== false) return { ...a };
+    const blank = (t: Attribution["first"]) => t && { ...t, click_id: "", click_id_type: "" };
+    return {
+      ...(a.first ? { first: blank(a.first) } : {}),
+      ...(a.last ? { last: blank(a.last) } : {}),
+    };
+  }
+
+  anonymousId(): string {
+    return this.anonId;
+  }
+
+  setConsent(consent: ConsentState): void {
+    this.config.consent = { ...this.config.consent, ...consent };
+    if (this.touches.first || this.touches.last) {
+      writeJson("localStorage", ATTRIBUTION_KEY, this.consented(this.touches));
+    }
+  }
+
+  async sendRaw(
+    name: string,
+    body: unknown,
+    attributes?: Record<string, AttrValue>,
+    measurements?: Record<string, number>,
+    opts: { unloading?: boolean } = {},
+  ): Promise<boolean> {
+    if (this.destroyed) return false;
+    const resource = this.resource();
+    // No page address: it would undo the caller's own URL scrubbing, and by
+    // send time the visitor may be on a page the payload was never about.
+    const { current_url, pathname, referrer, ...context } = this.buildContext() ?? {};
+    const env = buildEnvelope({
+      kind: "raw",
+      name,
+      identity: {
+        distinct_id: this.effectiveDistinctId(),
+        anonymous_id: this.anonId,
+        session_id: getSessionId(),
+      },
+      context,
+      ...(resource ? { resource } : {}),
+      body,
+      attributes,
+      measurements,
+    });
+    const line = JSON.stringify(env) + "\n";
+    const url = `${this.config.ingestUrl}/v2/envelopes`;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.config.key}`,
+      "Content-Type": "application/x-ndjson",
+    };
+    try {
+      if (opts.unloading) {
+        // The page is going away: no time to compress. Browsers refuse
+        // keepalive bodies over 64 KB, so only small payloads can outlive it.
+        void fetch(url, { method: "POST", headers, body: line, keepalive: line.length < 60_000 }).catch(() => {});
+        return true;
+      }
+      const compressed = await gzipString(line);
+      if (compressed) headers["Content-Encoding"] = "gzip";
+      const res = await fetch(url, { method: "POST", headers, body: (compressed ?? line) as BodyInit });
+      return res.ok;
+    } catch (e) {
+      if (this.config.debug) console.warn("[s10] raw send failed", e);
+      return false;
+    }
+  }
+
+  /** Read stored attribution and experiments, and record this page load's touch. */
+  private loadGrowthState(): void {
+    this.touches = readJson<Attribution>("localStorage", ATTRIBUTION_KEY) ?? {};
+    if (this.config.consent?.marketing === false && (this.touches.first || this.touches.last)) {
+      writeJson("localStorage", ATTRIBUTION_KEY, this.consented(this.touches));
+    }
+    const cutoff = Date.now() - EXPERIMENT_TTL_MS;
+    const stored = readJson<Record<string, { v: string; at: number }>>("localStorage", EXPERIMENTS_KEY) ?? {};
+    this.assignments = Object.fromEntries(
+      Object.entries(stored).filter(([, a]) => typeof a?.v === "string" && a.at > cutoff),
+    );
+    this.forced = readJson<Record<string, string>>("sessionStorage", FORCED_KEY) ?? {};
+    this.exposed = new Set(readJson<string[]>("sessionStorage", EXPOSED_KEY) ?? []);
+
+    if (typeof window === "undefined" || !window.location) return;
+    const search = window.location.search ?? "";
+    const pins = parseForcedVariants(new URLSearchParams(search).get(FORCE_PARAM));
+    if (Object.keys(pins).length > 0) {
+      this.forced = { ...this.forced, ...pins };
+      writeJson("sessionStorage", FORCED_KEY, this.forced);
+    }
+    const touch = parseTouch({
+      search,
+      referrer: typeof document !== "undefined" ? document.referrer : "",
+      host: window.location.hostname,
+      pathname: window.location.pathname,
+    });
+    if (touch) {
+      this.touches = recordTouch(this.touches, touch);
+      writeJson("localStorage", ATTRIBUTION_KEY, this.consented(this.touches));
+    }
+  }
+
+  private activeExperiments(): Record<string, string> {
+    return Object.fromEntries(Object.entries(this.assignments).map(([k, a]) => [k, a.v]));
+  }
+
+  /** The stored last touch as utm_* context, while inside the attribution window. */
+  private touchUtm(): Record<string, string> {
+    const last = this.touches.last;
+    if (!last || Date.now() - last.at > this.config.attributionWindowDays * 86_400_000) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of [
+      ["utm_source", last.source],
+      ["utm_medium", last.medium],
+      ["utm_campaign", last.campaign],
+      ["utm_content", last.content],
+      ["utm_term", last.term],
+    ]) {
+      if (v) out[k] = v;
+    }
+    return out;
+  }
+
+  private effectiveDistinctId(): string | undefined {
+    return this.distinctId ?? (this.config.anonymousDistinctId ? this.anonId : undefined);
+  }
+
+  private resource(): SignalEnvelope["resource"] {
+    const { environment, release, serviceName } = this.config;
+    if (!environment && !release && !serviceName) return undefined;
+    return {
+      ...(serviceName ? { service_name: serviceName } : {}),
+      ...(release ? { service_version: release } : {}),
+      ...(environment ? { environment } : {}),
+      sdk_name: "@jdetle/s10-web",
+      sdk_language: "javascript",
+    };
+  }
+
+  private observeEngagement(): void {
+    if (document.visibilityState !== "hidden") this.visibleSince = Date.now();
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    window.addEventListener(
+      "scroll",
+      () => {
+        const doc = document.documentElement;
+        const height = doc?.scrollHeight ?? 0;
+        if (height <= 0) return;
+        const seen = ((window.scrollY ?? 0) + (window.innerHeight ?? 0)) / height;
+        this.maxScroll = Math.max(this.maxScroll, Math.min(1, seen));
+      },
+      { passive: true },
+    );
+  }
+
+  /** Emit `page.engaged` for the page being left, then start counting afresh. */
+  private reportEngagement(context?: SignalEnvelope["context"]): void {
+    if (!this.config.autoEngagement) return;
+    if (this.visibleSince !== undefined) {
+      this.engagedMs += Date.now() - this.visibleSince;
+      this.visibleSince = undefined;
+    }
+    const engaged = this.engagedMs;
+    const scroll = this.maxScroll;
+    this.engagedMs = 0;
+    this.maxScroll = 0;
+    if (engaged < 1000) return;
+    this.enqueue("event", {
+      name: "page.engaged",
+      category: "product" as SignalCategory,
+      measurements: { engaged_ms: Math.round(engaged), scroll_pct: Math.round(scroll * 100) },
+      ...(context ? { context } : {}),
+    });
+  }
+
   identify(userId: string, traits?: Record<string, unknown>): void {
     this.distinctId = userId;
     this.enqueue("identify", {
       identity: {
         distinct_id: userId,
-        anonymous_id: this.anonymousId,
+        anonymous_id: this.anonId,
         session_id: getSessionId(),
       },
       attributes: traits
@@ -571,7 +1034,7 @@ class S10ClientImpl implements S10Client {
               captureText: this.config.captureText === true,
             });
             return {
-              url: typeof window !== "undefined" ? window.location.href : "",
+              url: typeof window !== "undefined" ? this.consentedUrl(window.location.href) : "",
               occurred_at: new Date().toISOString(),
               root: node,
               node_count: count,
@@ -587,7 +1050,7 @@ class S10ClientImpl implements S10Client {
         fingerprint: undefined,
         stack: err.stack,
         breadcrumbs: [...this._breadcrumbs],
-        release: undefined,
+        release: this.config.release,
         dom_snapshot: domSnapshot,
       },
       attributes: ctx
@@ -623,17 +1086,43 @@ class S10ClientImpl implements S10Client {
         body = compressed;
       }
 
-      await fetch(url, {
+      const res = await fetch(url, {
         method: "POST",
         headers,
         body: body as BodyInit,
         keepalive: true,
       });
+      // A 4xx means the batch itself was refused; sending it again cannot help.
+      if (res && (res.status === 408 || res.status === 429 || res.status >= 500)) {
+        this.requeue(envelopes);
+      } else {
+        this.failures = 0;
+        this.backoffUntil = 0;
+      }
     } catch (e) {
       if (this.config.debug) {
         console.warn("[s10] send failed", e);
       }
+      this.requeue(envelopes);
     }
+  }
+
+  /**
+   * Put a failed batch back at the front of the queue for the next flush.
+   * Safe to repeat: ingest ignores a `signal_id` it has already stored.
+   */
+  private requeue(envelopes: SignalEnvelope[]): void {
+    if (this.destroyed) return;
+    const retry = envelopes.filter((e) => {
+      const n = (this.attempts.get(e) ?? 0) + 1;
+      this.attempts.set(e, n);
+      return n <= this.config.maxRetries;
+    });
+    if (retry.length === 0) return;
+    this.failures++;
+    this.backoffUntil = Date.now() + Math.min(30_000, 1000 * 2 ** (this.failures - 1));
+    this.queue.unshift(...retry);
+    if (this.queue.length > MAX_QUEUE) this.queue.length = MAX_QUEUE;
   }
 
   /**
@@ -684,6 +1173,23 @@ class S10ClientImpl implements S10Client {
 
   peekQueue(): SignalEnvelope[] {
     return [...this.queue];
+  }
+
+  private observeMarkedClicks(): void {
+    document.addEventListener(
+      "click",
+      (e) => {
+        const el = e.target as Element | null;
+        if (!el?.tagName || typeof el.closest !== "function") return;
+        const marked = el.closest("[data-s10-event]");
+        const name = marked?.getAttribute("data-s10-event");
+        if (!marked || !name) return;
+        const label = marked.getAttribute("data-s10-label") ?? "";
+        if (name in VITALS) this.vital(name as VitalName, { label });
+        else this.event(name, { label });
+      },
+      { capture: true, passive: true },
+    );
   }
 
   private observeDomInteractions(): void {
@@ -755,12 +1261,98 @@ class S10ClientImpl implements S10Client {
     );
   }
 
+  /** Forms someone typed into and has not submitted: form → where they got to. */
+  private openForms = new Map<Element, { form: string; last_field: string; fields: Set<string> }>();
+
+  /**
+   * Usage patterns without content. Goes straight to the queue rather than
+   * through `event()`, so these are never mirrored to ad platforms.
+   */
+  private observePatterns(): void {
+    const INTERACTIVE = "a, button, [role=button], [role=tab], [role=menuitem], [role=link], input, select, textarea, summary, label";
+    const record = (name: string, attributes: Record<string, string | number>) =>
+      this.enqueue("event", { name, category: "product" as SignalCategory, attributes });
+
+    let recent: { t: number; x: number; y: number }[] = [];
+    let lastRage = 0;
+    document.addEventListener(
+      "click",
+      (e) => {
+        const target = e.target as Element | null;
+        if (!target?.tagName) return;
+        const now = Date.now();
+        const x = (e as MouseEvent).clientX ?? 0;
+        const y = (e as MouseEvent).clientY ?? 0;
+        recent = recent.filter((c) => now - c.t < 1000 && Math.abs(c.x - x) < 30 && Math.abs(c.y - y) < 30);
+        recent.push({ t: now, x, y });
+        const control = typeof target.closest === "function" ? target.closest(INTERACTIVE) : null;
+        if (recent.length >= 3 && now - lastRage > 2000) {
+          lastRage = now;
+          recent = [];
+          record("ui.rage_click", { selector: patternSelector(control ?? target), tag: (control ?? target).tagName.toLowerCase() });
+        }
+        if (control) record("ui.click", { selector: patternSelector(control), tag: control.tagName.toLowerCase() });
+      },
+      { capture: true, passive: true },
+    );
+
+    document.addEventListener(
+      "focusin",
+      (e) => {
+        const field = e.target as Element | null;
+        const form = typeof field?.closest === "function" ? field.closest("form") : null;
+        if (!field || !form || !["INPUT", "SELECT", "TEXTAREA"].includes(field.tagName)) return;
+        const name = fieldName(field);
+        const open = this.openForms.get(form) ?? { form: formName(form), last_field: name, fields: new Set<string>() };
+        open.last_field = name;
+        open.fields.add(name);
+        this.openForms.set(form, open);
+      },
+      { capture: true, passive: true },
+    );
+
+    document.addEventListener(
+      "submit",
+      (e) => {
+        const form = e.target as Element | null;
+        if (!form?.tagName) return;
+        const open = this.openForms.get(form);
+        this.openForms.delete(form);
+        record("form.submitted", { form: formName(form), fields_touched: open?.fields.size ?? 0 });
+      },
+      { capture: true, passive: true },
+    );
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pagehide", () => {
+        this.reportAbandonedForms();
+        this.flushSync();
+      });
+    }
+  }
+
+  /** Emit `form.abandoned` for every form typed into and left unsubmitted. */
+  private reportAbandonedForms(): void {
+    for (const open of this.openForms.values()) {
+      this.enqueue("event", {
+        name: "form.abandoned",
+        category: "product" as SignalCategory,
+        attributes: { form: open.form, last_field: open.last_field, fields_touched: open.fields.size },
+      });
+    }
+    this.openForms.clear();
+  }
+
   private observeNavigation(): void {
     if (typeof window === "undefined") return;
     if (typeof MutationObserver === "undefined") return;
     let lastPathname = window.location.pathname;
     const observer = new MutationObserver(() => {
       if (window.location.pathname !== lastPathname) {
+        this.reportAbandonedForms();
+        // Credit the engagement to the page being left, not the one arrived at.
+        this.reportEngagement({ ...this.buildContext(), pathname: lastPathname, current_url: undefined });
+        if (this.config.autoEngagement) this.visibleSince = Date.now();
         lastPathname = window.location.pathname;
         this.page();
       }
@@ -840,7 +1432,7 @@ class S10ClientImpl implements S10Client {
         attributes,
         context: {
           ...this.buildContext(),
-          current_url: pageUrl,
+          current_url: this.consentedUrl(pageUrl),
           pathname: pagePath,
         },
       });

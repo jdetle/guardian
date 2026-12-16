@@ -1,6 +1,6 @@
 {
   "name": "@jdetle/s10-web",
-  "version": "2.0.0-alpha.4",
+  "version": "2.0.0-alpha.6",
   "description": "S10 browser + Edge SDK \u2014 the v2 ingest contract client for web apps",
   "license": "UNLICENSED",
   "type": "module",
@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./replay": {
+      "types": "./dist/replay.d.ts",
+      "import": "./dist/replay.js",
+      "default": "./dist/replay.js"
     }
   },
   "files": [
@@ -20,11 +25,12 @@
     "test": "bun test src/__tests__",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "bun run build:bundle && bun run build:types",
-    "build:bundle": "bun build ./src/index.ts --outfile dist/index.js --minify --target browser",
+    "build:bundle": "bun build ./src/index.ts --outfile dist/index.js --minify --target browser && bun build ./src/replay.ts --outfile dist/replay.js --minify --target browser --external rrweb",
     "build:types": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@jdetle/s10-schema": "2.0.0-alpha.2",
+    "@jdetle/s10-schema": "2.0.0-alpha.3",
+    "rrweb": "^2.4.0",
     "web-vitals": "^4.2.4"
   },
   "devDependencies": {

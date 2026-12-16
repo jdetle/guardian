@@ -119,3 +119,67 @@ export function mirrorIdentify(
     }
   }
 }
+
+/**
+ * Mirror a business vital to the ad platforms under the standard event name
+ * each one optimizes campaigns on (Meta `Purchase`, GA4 `purchase`, ...).
+ * A custom-named event cannot be picked as a campaign's conversion goal the
+ * same way, so vitals must not go through `mirrorEvent`.
+ *
+ * Only value, currency, label and plan are shared. Attribution and click ids
+ * stay in s10.
+ */
+export function mirrorVital(
+  name: string,
+  def: { meta?: string; ga4?: string },
+  payload: { value?: number; currency?: string; label?: string; plan?: string },
+  mirrors: MirrorConfig,
+  consent: ConsentState,
+  parity?: MirrorParityKey,
+): void {
+  const insertId = parity?.signalId;
+  const money: Record<string, unknown> = {};
+  if (typeof payload.value === "number" && Number.isFinite(payload.value)) {
+    money.value = payload.value;
+    if (payload.currency) money.currency = payload.currency;
+  }
+  const props: Record<string, unknown> = { ...money };
+  if (payload.label) props.label = payload.label;
+  if (payload.plan) props.plan = payload.plan;
+
+  if (consent.analytics !== false && mirrors.posthog) {
+    try {
+      mirrors.posthog.capture(name, insertId ? { ...props, $insert_id: insertId } : props);
+    } catch {
+      // swallow
+    }
+  }
+
+  if (consent.analytics !== false && mirrors.ga4) {
+    try {
+      const g = (globalThis as Record<string, unknown>)["gtag"];
+      if (typeof g === "function") {
+        (g as (...args: unknown[]) => void)("event", def.ga4 ?? name.replace(/\./g, "_"), {
+          ...props,
+          send_to: mirrors.ga4.measurementId,
+          ...(insertId ? { event_id: insertId, transaction_id: insertId } : {}),
+        });
+      }
+    } catch {
+      // swallow
+    }
+  }
+
+  if (consent.marketing !== false && mirrors.meta) {
+    try {
+      const f = (globalThis as Record<string, unknown>)["fbq"] as ((...args: unknown[]) => void) | undefined;
+      if (typeof f === "function") {
+        const dedup = insertId ? [{ eventID: insertId }] : [];
+        if (def.meta) f("track", def.meta, money, ...dedup);
+        else f("trackCustom", name, props, ...dedup);
+      }
+    } catch {
+      // swallow
+    }
+  }
+}
