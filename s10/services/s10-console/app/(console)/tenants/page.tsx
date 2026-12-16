@@ -2,7 +2,7 @@ import { EmptyState } from "@/app/components/charts";
 import { Icon } from "@/app/components/Icon";
 import { TenantsTable } from "@/app/components/TenantsTable";
 import { ROLES, resolveScope } from "@/lib/enums";
-import { fetchTimeseries, listTenants, type Scope } from "@/lib/s10";
+import { fetchTenantSparks, listTenants } from "@/lib/s10";
 
 export const dynamic = "force-dynamic";
 
@@ -20,18 +20,7 @@ export default async function TenantsPage({ searchParams }: { searchParams: Sear
 
   // 14-day daily volume sparkline per tenant (same source as Admin).
   const now = Date.now();
-  const sparks = operator
-    ? await Promise.all(
-        tenants.map((t) =>
-          fetchTimeseries(
-            { fromMs: now - 14 * 86_400_000, toMs: now, bucket: "day" },
-            { role: "operator", tenant: t.tenant_id } as Scope,
-          )
-            .then((pts) => pts.map((p) => p.count))
-            .catch(() => [] as number[]),
-        ),
-      )
-    : [];
+  const sparks = operator ? await fetchTenantSparks(tenants) : [];
 
   return (
     <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>

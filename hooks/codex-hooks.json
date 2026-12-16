@@ -25,7 +25,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Agent|spawn_agent",
+        "matcher": "Bash|Agent|spawn_agent|exec_command|shell_command|shell",
         "hooks": [
           {
             "type": "command",

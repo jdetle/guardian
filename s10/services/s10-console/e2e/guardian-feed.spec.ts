@@ -16,11 +16,12 @@ test("feed rejects a missing or wrong token without redirecting to login", async
   await api.dispose();
 });
 
-test("feed lists open prod issues with console deep links", async () => {
+test("feed lists open prod issues with console deep links", async ({ page }) => {
   const api = await request.newContext({ baseURL: BASE_URL });
   const res = await api.get(FEED, { headers: { authorization: `Bearer ${GUARDIAN_TOKEN}` } });
   expect(res.status()).toBe(200);
   const feed = await res.json();
+  expect(feed.environment_scope).toBe("production");
   expect(feed.window_ms).toBe(1440 * 60_000);
   expect(feed.tenants_checked).toBeGreaterThan(0);
   expect(feed.tenant_failures).toEqual([]);
@@ -29,6 +30,8 @@ test("feed lists open prod issues with console deep links", async () => {
     expect(e.tenant).not.toBe("s10-console");
     expect(e.url).toContain(`${BASE_URL}/bug?tenant=${encodeURIComponent(e.tenant)}`);
   }
+  await page.goto(feed.errors[0].url);
+  await expect(page.getByText("cannot read properties of undefined (reading 'total')", { exact: false }).first()).toBeVisible();
   // newest first
   const seen = feed.errors.map((e: { last_seen_ms: number }) => e.last_seen_ms);
   expect([...seen].sort((a, b) => b - a)).toEqual(seen);

@@ -7,6 +7,7 @@ import { resolveScope } from "@/lib/enums";
 import { deriveFingerprint, issueGroupKey } from "@/lib/issue-grouping";
 import {
   fetchIssues,
+  fetchBugOccurrence,
   fetchTrace,
   queryEnvelopes,
   type EnvelopeRow,
@@ -140,6 +141,12 @@ function groupIssues(rows: EnvelopeRow[]): BugIssue[] {
 export default async function BugPage({ searchParams }: { searchParams: SearchParams }) {
   const raw = await searchParams;
   const sp = await resolveScope(raw);
+  const from = Number(raw.from);
+  const to = Number(raw.to);
+  const range = Number.isSafeInteger(from) && Number.isSafeInteger(to) &&
+    from > 0 && to > from && to - from <= 30 * 86_400_000
+    ? { fromMs: from, toMs: to }
+    : { fromMs: sp.fromMs, toMs: sp.toMs };
   const corr = readCorrelation(raw);
   const scope: Scope = { role: sp.role, tenant: sp.tenant, includeSelf: sp.includeSelf };
   const redacted = sp.role === "viewer" || sp.role === "query_key";
@@ -162,6 +169,29 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
   }
   const traceTree = traceParam ? <TraceTree traceId={traceParam} nodes={traceNodes} /> : null;
 
+  // Detail view: a specific crash was selected from the list.
+  if (signalParam) {
+    const match = await fetchBugOccurrence(signalParam, scope).catch(() => null);
+    if (match) {
+      return (
+        <>
+          {traceTree}
+          <BugContext
+            bug={toBugView(match)}
+            redacted={redacted}
+            backHref={baseQs ? `?${baseQs}` : "?"}
+          />
+        </>
+      );
+    }
+    return (
+      <div className="page">
+        <ErrorState message="Occurrence unavailable" />
+        <a href={baseQs ? `?${baseQs}` : "?"}>Back to issues</a>
+      </div>
+    );
+  }
+
   // Single-tenant scopes use the server-grouped issue list (with verdicts);
   // the cross-tenant operator view and the ?signal= drill-in still read raw
   // envelopes. Correlation filters (?trace=/?did=) also force the raw path —
@@ -176,7 +206,7 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
   try {
     if (useIssues) {
       const records = await fetchIssues(
-        { fromMs: sp.fromMs, toMs: sp.toMs, limit: 200 },
+        { ...range, limit: 200 },
         scope,
       );
       serverIssues = records.map((r) => ({
@@ -198,19 +228,18 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
               tab: "generations",
               issue: r.fingerprint,
               generation: r.latest_signal_id,
-              from: String(sp.fromMs),
-              to: String(sp.toMs),
+              from: String(range.fromMs),
+              to: String(range.toMs),
             })}`
           : undefined,
       }));
     }
     // Raw envelopes back the detail drill-in and the fallback list.
-    if (!useIssues || signalParam) {
+    if (!useIssues) {
       rows = await queryEnvelopes(
         {
           kind: "bug",
-          fromMs: sp.fromMs,
-          toMs: sp.toMs,
+          ...range,
           limit: 500,
           order: "newest",
           attributeFilters: attributeFiltersForCorrelation(corr),
@@ -234,24 +263,6 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
         </div>
       </div>
     );
-  }
-
-  // Detail view: a specific crash was selected from the list.
-  if (signalParam) {
-    const match = rows.find((r) => r.signal_id === signalParam);
-    if (match) {
-      return (
-        <>
-          {traceTree}
-          <BugContext
-            bug={toBugView(match)}
-            redacted={redacted}
-            backHref={baseQs ? `?${baseQs}` : "?"}
-          />
-        </>
-      );
-    }
-    // Stale / out-of-window id → fall through to the list.
   }
 
   return (

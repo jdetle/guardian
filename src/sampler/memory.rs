@@ -103,6 +103,128 @@ impl MemoryInfo {
     }
 }
 
+const HOST_VM_INFO64: i32 = 4;
+
+/// `struct vm_statistics64` from `<mach/vm_statistics.h>`: the 64-bit counters, which add the
+/// compressor and the anonymous / file-backed split that the 32-bit flavor lacks.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct VmStatistics64 {
+    free_count: natural_t,
+    active_count: natural_t,
+    inactive_count: natural_t,
+    wire_count: natural_t,
+    zero_fill_count: u64,
+    reactivations: u64,
+    pageins: u64,
+    pageouts: u64,
+    faults: u64,
+    cow_faults: u64,
+    lookups: u64,
+    hits: u64,
+    purges: u64,
+    purgeable_count: natural_t,
+    speculative_count: natural_t,
+    decompressions: u64,
+    compressions: u64,
+    swapins: u64,
+    swapouts: u64,
+    compressor_page_count: natural_t,
+    throttled_count: natural_t,
+    external_page_count: natural_t,
+    internal_page_count: natural_t,
+    total_uncompressed_pages_in_compressor: u64,
+}
+
+extern "C" {
+    fn host_statistics64(
+        host: host_t,
+        flavor: i32,
+        host_info: *mut VmStatistics64,
+        count: *mut u32,
+    ) -> i32;
+}
+
+/// Where physical memory is going, in the same terms as Activity Monitor's Memory tab.
+/// Reported for people to read; the pressure level is not computed from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryBreakdown {
+    /// Anonymous memory apps have allocated (not purgeable).
+    pub app_bytes: u64,
+    /// Memory the kernel cannot page out.
+    pub wired_bytes: u64,
+    /// Physical memory holding compressed pages.
+    pub compressed_bytes: u64,
+    /// File cache and purgeable memory: given back as soon as something needs it.
+    pub cached_bytes: u64,
+    /// What is left: total minus the four above.
+    pub free_bytes: u64,
+    pub page_size: u64,
+    /// Pages read back from swap since boot (a running total).
+    pub swapins: u64,
+    /// Pages written to swap since boot (a running total).
+    pub swapouts: u64,
+}
+
+impl MemoryBreakdown {
+    pub fn sample() -> Option<Self> {
+        unsafe {
+            let host = mach_host_self();
+            let mut page_size: u32 = 0;
+            if host_page_size(host, &mut page_size) != KERN_SUCCESS {
+                return None;
+            }
+            let mut info = VmStatistics64::default();
+            let mut count =
+                (mem::size_of::<VmStatistics64>() / mem::size_of::<natural_t>()) as u32;
+            if host_statistics64(host, HOST_VM_INFO64, &mut info, &mut count) != KERN_SUCCESS {
+                return None;
+            }
+            Some(Self::from_pages(
+                PageCounts {
+                    internal: info.internal_page_count as u64,
+                    external: info.external_page_count as u64,
+                    purgeable: info.purgeable_count as u64,
+                    wired: info.wire_count as u64,
+                    compressor: info.compressor_page_count as u64,
+                },
+                page_size as u64,
+                total_physical_memory()?,
+                info.swapins,
+                info.swapouts,
+            ))
+        }
+    }
+
+    fn from_pages(pages: PageCounts, page_size: u64, total_bytes: u64, swapins: u64, swapouts: u64) -> Self {
+        let app_bytes = pages.internal.saturating_sub(pages.purgeable) * page_size;
+        let wired_bytes = pages.wired * page_size;
+        let compressed_bytes = pages.compressor * page_size;
+        let cached_bytes = (pages.external + pages.purgeable) * page_size;
+        let accounted = app_bytes + wired_bytes + compressed_bytes + cached_bytes;
+        Self {
+            app_bytes,
+            wired_bytes,
+            compressed_bytes,
+            cached_bytes,
+            free_bytes: total_bytes.saturating_sub(accounted),
+            page_size,
+            swapins,
+            swapouts,
+        }
+    }
+}
+
+/// The page counts a breakdown is built from.
+#[derive(Clone, Copy, Debug, Default)]
+struct PageCounts {
+    internal: u64,
+    external: u64,
+    purgeable: u64,
+    wired: u64,
+    compressor: u64,
+}
+
 fn total_physical_memory() -> Option<u64> {
     let mut size: u64 = 0;
     let mut len = mem::size_of::<u64>();
@@ -200,5 +322,44 @@ mod pressure_level_tests {
     fn sampling_never_panics_and_is_known_on_macos() {
         // The sysctl exists on every supported macOS; a real machine reports a known level.
         assert_ne!(MemoryPressureLevel::sample(), MemoryPressureLevel::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod breakdown_tests {
+    use super::*;
+
+    const PAGE: u64 = 16_384;
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn splits_pages_the_way_activity_monitor_does() {
+        let pages = PageCounts { internal: 1000, external: 400, purgeable: 100, wired: 300, compressor: 200 };
+        let b = MemoryBreakdown::from_pages(pages, PAGE, 8 * GB, 7, 9);
+        assert_eq!(b.app_bytes, 900 * PAGE);
+        assert_eq!(b.cached_bytes, 500 * PAGE);
+        assert_eq!(b.wired_bytes, 300 * PAGE);
+        assert_eq!(b.compressed_bytes, 200 * PAGE);
+        assert_eq!(b.free_bytes, 8 * GB - 1900 * PAGE);
+        assert_eq!((b.swapins, b.swapouts), (7, 9));
+    }
+
+    #[test]
+    fn free_never_underflows_when_counts_exceed_total() {
+        let pages = PageCounts { internal: 10, external: 0, purgeable: 50, wired: 1_000_000, compressor: 0 };
+        let b = MemoryBreakdown::from_pages(pages, PAGE, GB, 0, 0);
+        assert_eq!(b.app_bytes, 0);
+        assert_eq!(b.free_bytes, 0);
+    }
+
+    #[test]
+    fn live_sample_accounts_for_most_of_physical_memory() {
+        let b = MemoryBreakdown::sample().expect("host_statistics64 works on macOS");
+        let total = total_physical_memory().unwrap();
+        let used = b.app_bytes + b.wired_bytes + b.compressed_bytes + b.cached_bytes;
+        assert!(b.wired_bytes > 0 && b.app_bytes > 0, "{b:?}");
+        // The four categories are counted at slightly different instants, so allow slack.
+        assert!(used <= total + total / 20, "{b:?} vs total {total}");
+        assert!(used >= total / 4, "{b:?} vs total {total}");
     }
 }

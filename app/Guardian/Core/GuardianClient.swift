@@ -18,6 +18,8 @@ final class GuardianClient: ObservableObject {
     /// the hooks have failed open.
     @Published private(set) var isStale = false
     @Published private(set) var today: DayStats?
+    /// The most recent days guardiand has accounted for, oldest first (at most seven).
+    @Published private(set) var recentDays: [DayEntry] = []
     @Published private(set) var diskReport: DiskReport?
     @Published private(set) var diskScanning = false
     @Published private(set) var diskScanError: String?
@@ -25,7 +27,9 @@ final class GuardianClient: ObservableObject {
     @Published private(set) var deletingPaths: Set<String> = []
     /// The outcome of the last delete, in a sentence.
     @Published private(set) var deleteMessage: String?
-    @Published var history: [GuardianStateData] = []
+    /// The trend the dashboard draws, oldest first: guardiand's saved hour (`history.json`,
+    /// 0.12+) followed by the samples this app has read since.
+    @Published private(set) var timeline: [HistoryPoint] = []
     @Published var sessions: [SessionRecord] = []
     /// How Guardian's hooks stand for each agent (`guardian hooks status --json`); empty
     /// until first read, or with a guardian too old to say.
@@ -43,10 +47,19 @@ final class GuardianClient: ObservableObject {
     @Published private(set) var promptControlError: String?
 
     private let guardianDir: URL
+    /// The CLI this app runs: always the installed one. `guardianDir` can be a snapshot
+    /// fixture, which is data only, and nothing it brought with it is ever executed.
+    private let cliURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".guardian/guardian")
     private let stateFileURL: URL
     private let queueFileURL: URL
     private let dbPath: String
     private let statsFileURL: URL
+    private let historyFileURL: URL
+    /// Points from `history.json`, as last read.
+    private var savedPoints: [HistoryPoint] = []
+    /// Samples this app read from `state.json`, one per distinct `sampled_at`.
+    private var livePoints: [HistoryPoint] = []
     private let promptControlQueue = DispatchQueue(label: "guardian.prompt-controls")
     private let scanQueue = DispatchQueue(label: "guardian.disk-scan", qos: .utility)
     private let savedScanQueue = DispatchQueue(label: "guardian.disk-saved-scan", qos: .utility)
@@ -54,22 +67,28 @@ final class GuardianClient: ObservableObject {
     private let sessionsQueue = DispatchQueue(label: "guardian.sessions", qos: .utility)
     private var timer: Timer?
 
-    static let maxHistoryCount = 150
+    /// The trend reaches back this far.
+    static let timelineSeconds: TimeInterval = 3600
+    /// Cap on samples the app keeps itself: an hour at one every 4 s.
+    static let maxLivePoints = 900
 
-    init() {
+    /// `directory` replaces `~/.guardian`; it exists so snapshots can be drawn from a fixture.
+    init(directory: URL? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let guardianDir = home.appendingPathComponent(".guardian")
+        let guardianDir = directory ?? home.appendingPathComponent(".guardian")
         self.guardianDir = guardianDir
         self.stateFileURL = guardianDir.appendingPathComponent("state.json")
         self.queueFileURL = guardianDir.appendingPathComponent("agent_queue.jsonl")
         self.dbPath = guardianDir.appendingPathComponent("sessions.db").path
         self.statsFileURL = guardianDir.appendingPathComponent("pressure_stats.json")
+        self.historyFileURL = guardianDir.appendingPathComponent("history.json")
     }
 
     /// Start reading ~/.guardian. Safe to call more than once.
     func startPolling() {
         guard timer == nil else { return }
         loadPromptControls()
+        loadHistory()
         loadState()
         loadQueue()
         loadStats()
@@ -85,8 +104,10 @@ final class GuardianClient: ObservableObject {
             // guardiand saves the day's totals about once a minute; keep "Today" in step,
             // including across midnight.
             ticks += 1
-            if ticks % 15 == 0 { self?.loadStats() }
-            // Sessions change with every prompt and tool call; hooks only when installed.
+            if ticks % 15 == 0 {
+                self?.loadStats()
+                self?.loadHistory()
+            }
             if ticks % 4 == 0 { self?.loadSessions() }
             if ticks % 150 == 0 { self?.loadHookStatus() }
         }
@@ -128,12 +149,40 @@ final class GuardianClient: ObservableObject {
         guard let data = try? Data(contentsOf: statsFileURL),
               let file = try? JSONDecoder().decode(PressureStatsFile.self, from: data) else {
             if today != nil { today = nil }
+            if !recentDays.isEmpty { recentDays = [] }
             return
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         today = file.days[formatter.string(from: Date())]
+        recentDays = file.days
+            .compactMap { key, stats in
+                formatter.date(from: key).map { DayEntry(key: key, date: $0, stats: stats) }
+            }
+            .filter { $0.stats.totalSecs > 0 }
+            .sorted { $0.key < $1.key }
+            .suffix(7)
+            .map { $0 }
+    }
+
+    /// The last hour as guardiand saved it. Absent with a daemon older than 0.12; the trend
+    /// then holds only what this app has sampled since it started.
+    func loadHistory() {
+        let data = try? Data(contentsOf: historyFileURL)
+        savedPoints = data.flatMap { try? JSONDecoder().decode(HistoryFile.self, from: $0) }?.points
+            .sorted { $0.date < $1.date } ?? []
+        rebuildTimeline()
+    }
+
+    private func rebuildTimeline() {
+        // The saved points are ten-second averages; live samples only fill in after them.
+        let savedEnd = savedPoints.last?.date ?? .distantPast
+        var merged = savedPoints + livePoints.filter { $0.date > savedEnd }
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-Self.timelineSeconds)
+        merged.removeAll { $0.date < cutoff || $0.date > now }
+        if merged != timeline { timeline = merged }
     }
 
     /// Show the scan guardiand keeps up to date in the background, at once and without
@@ -141,7 +190,7 @@ final class GuardianClient: ObservableObject {
     /// newer report is already shown, or with a guardian too old to keep one.
     func loadSavedDiskScan() {
         guard diskReport == nil, !diskScanning else { return }
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         savedScanQueue.async {
             let process = Process()
             process.executableURL = executable
@@ -174,7 +223,7 @@ final class GuardianClient: ObservableObject {
         guard !diskScanning else { return }
         diskScanning = true
         diskScanError = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         scanQueue.async {
             let process = Process()
             process.executableURL = executable
@@ -207,7 +256,7 @@ final class GuardianClient: ObservableObject {
 
     func runPromptControl(_ arguments: [String]) {
         promptControlError = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         promptControlQueue.async {
             let process = Process()
             process.executableURL = executable
@@ -242,7 +291,7 @@ final class GuardianClient: ObservableObject {
         guard deletingPaths.isEmpty, !chosen.isEmpty else { return }
         deletingPaths = Set(chosen.map(\.path))
         deleteMessage = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         // Not the scan queue: a delete must not wait behind a scan that is running.
         deleteQueue.async {
             let process = Process()
@@ -290,7 +339,7 @@ final class GuardianClient: ObservableObject {
     /// which files would be committed, to which branch, pushed where. Changes nothing.
     /// `completion` runs on the main queue; nil when the command could not be run.
     func planSave(_ target: DiskTarget, completion: @escaping (SavePlanResult?) -> Void) {
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         deleteQueue.async {
             let data = Self.run(executable, ["disk", "save", "--plan", "--json", target.path])
             let result = data.flatMap { try? JSONDecoder().decode([SavePlanResult].self, from: $0) }?.first
@@ -306,7 +355,7 @@ final class GuardianClient: ObservableObject {
         guard deletingPaths.isEmpty else { return }
         deletingPaths = [target.path]
         deleteMessage = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         deleteQueue.async {
             let data = Self.run(
                 executable,
@@ -377,24 +426,48 @@ final class GuardianClient: ObservableObject {
     }
 
     private func loadState() {
-        let written = (try? FileManager.default.attributesOfItem(atPath: stateFileURL.path))?[.modificationDate] as? Date
-        let stale = written.map { Date().timeIntervalSince($0) > Self.staleSeconds } ?? true
+        guard let data = try? Data(contentsOf: stateFileURL),
+              let decoded = try? JSONDecoder().decode(GuardianStateData.self, from: data) else {
+            if !isStale { isStale = true }
+            rebuildTimeline()
+            return
+        }
+        let age = decoded.sampledDate.map { Date().timeIntervalSince($0) }
+        let stale = age.map { !(0...Self.staleSeconds).contains($0) } ?? true
         if isStale != stale { isStale = stale }
-
-        guard let data = try? Data(contentsOf: stateFileURL) else { return }
-        guard let decoded = try? JSONDecoder().decode(GuardianStateData.self, from: data) else { return }
 
         // Always called on the main thread (timer, launch, snapshot), so publish directly.
         state = decoded
-        history.append(decoded)
-        if history.count > Self.maxHistoryCount {
-            history.removeFirst(history.count - Self.maxHistoryCount)
+        // One point per sample: while guardiand is down the same sample is read repeatedly.
+        guard let date = decoded.sampledDate else {
+            rebuildTimeline()
+            return
         }
+        if date == livePoints.last?.date {
+            rebuildTimeline()
+            return
+        }
+        if let last = livePoints.last?.date, date < last {
+            livePoints.removeAll { $0.date >= date }
+            savedPoints.removeAll { $0.date >= date }
+        }
+        livePoints.append(HistoryPoint(
+            date: date,
+            cpuPercent: decoded.cpuPercent,
+            memoryAvailableGb: decoded.memoryAvailableGb,
+            swapUsedPercent: decoded.swapUsedPercent,
+            pressure: decoded.pressure
+        ))
+        if livePoints.count > Self.maxLivePoints {
+            livePoints.removeFirst(livePoints.count - Self.maxLivePoints)
+        }
+        rebuildTimeline()
     }
 
     /// Read everything once, synchronously (launch and `--render-panel`).
     func refreshNow() {
         loadPromptControls()
+        loadHistory()
         loadState()
         loadStats()
         loadSessions()
@@ -456,7 +529,7 @@ final class GuardianClient: ObservableObject {
 
     /// Ask the CLI how each agent's hooks stand.
     func loadHookStatus() {
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         sessionsQueue.async {
             let data = Self.run(executable, ["hooks", "status", "--json"])
             let status = data.flatMap { try? JSONDecoder().decode([HookClientStatus].self, from: $0) } ?? []
@@ -474,7 +547,7 @@ final class GuardianClient: ObservableObject {
         guard !installingHooks else { return }
         installingHooks = true
         hookMessage = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         let arguments = ["hooks", "install"] + (clients.isEmpty ? ["--upgrade"] : clients.map { "--" + $0 })
         sessionsQueue.async {
             let ran = Self.run(executable, arguments) != nil

@@ -1,3 +1,4 @@
+import { summarizeAlerts } from "@/lib/alert-summary";
 import { EmptyState } from "@/app/components/charts";
 import { StatTile } from "@/app/components/screen-bits";
 import { UptimePanel, type UptimeCheckRow } from "@/app/components/UptimePanel";
@@ -46,38 +47,45 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
       ? queryEnvelopes(
           { fromMs: sp.fromMs, toMs: sp.toMs, kind: "event", name: "alert.fired", limit: 50, order: "newest" },
           platformScope,
-        ).catch(() => [] as EnvelopeRow[])
+        ).catch(() => null)
       : Promise.resolve([] as EnvelopeRow[]),
     crossTenant
       ? fetchMetricsAggregate(
           { name: "uptime.check", kind: "event", value: "measurements.ok", groupBy: "attributes.check", ...uptimeRange },
           platformScope,
-        ).catch(() => [])
+        ).catch(() => null)
       : Promise.resolve([]),
     crossTenant
       ? fetchMetricsAggregate(
           { name: "uptime.check", kind: "event", value: "measurements.latency_ms", groupBy: "attributes.check", ...uptimeRange },
           platformScope,
-        ).catch(() => [])
+        ).catch(() => null)
       : Promise.resolve([]),
   ]);
 
-  const latencyByCheck = new Map(latency.map((r) => [r.key, r]));
-  const uptimeRows: UptimeCheckRow[] = availability
+  const latencyByCheck = new Map((latency ?? []).map((r) => [r.key, r]));
+  const uptimeRows: UptimeCheckRow[] = (availability ?? [])
     .map((r) => ({
       check: r.key || "(unnamed)",
       availability: r.avg,
       samples: r.count,
-      avgLatencyMs: latencyByCheck.get(r.key)?.avg ?? 0,
-      p95LatencyMs: latencyByCheck.get(r.key)?.p95 ?? 0,
+      avgLatencyMs: latencyByCheck.get(r.key)?.avg ?? null,
+      p95LatencyMs: latencyByCheck.get(r.key)?.p95 ?? null,
     }))
     .sort((a, b) => a.check.localeCompare(b.check));
 
   const states: AlertState[] = alerts ?? [];
-  const firing = states.filter((a) => a.status === "firing");
-  const newestEval = states.reduce((acc, a) => Math.max(acc, a.last_eval_ms), 0);
+  const summary = summarizeAlerts(alerts, Date.now());
+  const { firing, newestEval } = summary;
+  const status = {
+    unavailable: "Unavailable",
+    awaiting: "Awaiting evaluation",
+    stale: "Evaluation stale",
+    firing: `${nf(firing)} firing`,
+    clear: "all clear",
+  }[summary.kind];
 
-  const historyRows = history.map((row) => {
+  const historyRows = (history ?? []).map((row) => {
     const env = obj(row.envelope);
     const attrs = obj(env.attributes);
     return {
@@ -104,10 +112,10 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
         </div>
         <span
           className="chip"
-          style={{ ["--chip-c" as string]: firing.length ? "var(--c-clay)" : "var(--ok)" }}
+          style={{ ["--chip-c" as string]: summary.kind === "clear" ? "var(--ok)" : "var(--c-clay)" }}
         >
           <span className="chip-dot" />
-          {firing.length ? `${nf(firing.length)} firing` : "all clear"}
+          {status}
         </span>
       </div>
 
@@ -115,15 +123,15 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
         <StatTile
           label="Rules"
           icon="alert"
-          value={nf(states.length)}
+          value={alerts == null ? "—" : nf(states.length)}
           sub={<span className="muted">evaluated every 5 min</span>}
         />
         <StatTile
           label="Firing"
           icon="bug"
-          value={nf(firing.length)}
-          accent={firing.length ? "var(--c-clay)" : "var(--ok)"}
-          sub={<span className="muted">{firing.length ? "needs attention" : "nothing red"}</span>}
+          value={summary.kind === "firing" || summary.kind === "clear" ? nf(firing) : "—"}
+          accent={summary.kind === "clear" ? "var(--ok)" : "var(--c-clay)"}
+          sub={<span className="muted">{summary.kind === "unavailable" || summary.kind === "stale" ? "No current evaluation" : "Rule states"}</span>}
         />
         <StatTile
           label="Last evaluation"
@@ -216,7 +224,9 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
         </div>
       </div>
 
-      {crossTenant ? <UptimePanel rows={uptimeRows} /> : null}
+      {crossTenant ? availability == null
+        ? <EmptyState glyph="alert" title="Uptime data unavailable" />
+        : <UptimePanel rows={uptimeRows} /> : null}
 
       {crossTenant ? (
         <div className="panel">
@@ -229,7 +239,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
           </div>
           <div className="panel-pad">
             {historyRows.length === 0 ? (
-              <EmptyState glyph="check" title="No alerts fired in this window" hint="Transitions land here as alert.fired events under the _platform tenant." />
+              <EmptyState glyph="check" title={history == null ? "Alert history unavailable" : "No alerts fired in this window"} hint="Transitions land here as alert.fired events under the _platform tenant." />
             ) : (
               <table className="tbl">
                 <thead>

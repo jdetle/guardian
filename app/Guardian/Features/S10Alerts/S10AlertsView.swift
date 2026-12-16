@@ -12,6 +12,7 @@ struct S10AlertsView: View {
     @State private var signIn: Task<Void, Never>?
     @State private var refreshing = false
     @State private var loaded = false
+    @State private var lastFetched: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -19,10 +20,23 @@ struct S10AlertsView: View {
                 HStack {
                     Text(account ?? "S10 Alerts").font(.headline)
                     Spacer()
-                    Button("Refresh") { Task { await refresh(token) } }.disabled(refreshing)
+                    Button("Refresh") { Task { await refresh(token) } }.disabled(refreshing).keyboardShortcut("r")
                     Button("Sign Out") { signOut() }
                 }
-                if refreshing && !loaded {
+                if let lastFetched {
+                    Text("Last successful refresh \(lastFetched.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let evaluated = alerts.compactMap(\.last_eval_ms).max(), evaluated > 0 {
+                    let date = Date(timeIntervalSince1970: evaluated / 1000)
+                    Text("Rules last evaluated \(date.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(Date().timeIntervalSince(date) > 900 ? DashboardPalette.warning : .secondary)
+                }
+                if message != nil && alerts.isEmpty && !refreshing {
+                    ContentUnavailableView("Alerts unavailable", systemImage: "exclamationmark.triangle")
+                } else if refreshing && !loaded {
                     ProgressView("Loading alerts…")
                 } else if loaded && alerts.isEmpty {
                     ContentUnavailableView("No S10 alert rules", systemImage: "bell.slash")
@@ -30,7 +44,7 @@ struct S10AlertsView: View {
                     List(alerts) { alert in
                         HStack {
                             Image(systemName: alert.status == "firing" ? "bell.badge.fill" : "checkmark.circle")
-                                .foregroundStyle(alert.status == "firing" ? .orange : .secondary)
+                                .foregroundStyle(alert.status == "firing" ? DashboardPalette.warning : .secondary)
                             VStack(alignment: .leading) {
                                 Text(alert.title.isEmpty ? alert.rule_id : alert.title).font(.headline)
                                 Text(alert.tenant_id).foregroundStyle(.secondary)
@@ -47,7 +61,7 @@ struct S10AlertsView: View {
                 Text("Connect to S10").font(.headline)
                 TextField("Console URL", text: $address, prompt: Text("https://console.example.com"))
                     .disabled(signIn != nil)
-                    .textFieldStyle(.roundedBorder)
+                    .guardianField()
                 if let device {
                     Text("Enter this code in Microsoft’s sign-in page.")
                     Text(device.userCode).font(.title.monospaced()).textSelection(.enabled)
@@ -121,6 +135,7 @@ struct S10AlertsView: View {
                 if a.status != b.status { return a.status == "firing" }
                 return a.since_ms > b.since_ms
             }
+            lastFetched = Date()
             loaded = true
             message = nil
         } catch {
@@ -140,6 +155,7 @@ struct S10AlertsView: View {
             token = nil
             account = nil
             alerts = []
+            lastFetched = nil
             loaded = false
             message = nil
         } catch {

@@ -4,23 +4,35 @@ struct DockerView: View {
     @EnvironmentObject private var client: GuardianClient
     @State private var containers: [ContainerInfo] = []
     @State private var isRefreshing = false
+    @State private var refreshError = false
+    @State private var loaded = false
+    @State private var pending: Set<String> = []
+    @State private var failed: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Docker Containers")
-                    .font(.title2.bold())
+                Text("Containers")
+                    .font(.headline)
                 Spacer()
-                dockerSummary
+                if loaded && !refreshError && !client.isStale { dockerSummary }
                 Button("Refresh") {
                     refreshContainers()
                 }
                 .disabled(isRefreshing)
+                .keyboardShortcut("r")
             }
             .padding(.horizontal)
             .padding(.top)
 
-            if containers.isEmpty {
+            if refreshError {
+                Label("Docker unavailable", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
+            if isRefreshing && !loaded {
+                ProgressView("Loading containers…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if containers.isEmpty && loaded && !refreshError {
                 VStack(spacing: 8) {
                     Image(systemName: "shippingbox")
                         .font(.largeTitle)
@@ -32,7 +44,7 @@ struct DockerView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if !containers.isEmpty {
                 Table(containers) {
                     TableColumn("Name") { container in
                         Text(container.name)
@@ -42,8 +54,8 @@ struct DockerView: View {
 
                     TableColumn("Status") { container in
                         HStack(spacing: 4) {
-                            Circle()
-                                .fill(container.state == "running" ? .green : .orange)
+                            Rectangle()
+                                .fill(container.state == "running" ? DashboardPalette.good : DashboardPalette.warning)
                                 .frame(width: 6, height: 6)
                             Text(container.state.capitalized)
                                 .font(.caption)
@@ -53,18 +65,26 @@ struct DockerView: View {
 
                     TableColumn("Actions") { container in
                         HStack(spacing: 4) {
-                            if container.state == "running" {
-                                Button(action: { pauseContainer(container.name) }) {
+                            if pending.contains(container.name) {
+                                ProgressView().controlSize(.small)
+                            } else if container.state == "running" {
+                                Button(action: { setPaused(true, name: container.name) }) {
                                     Image(systemName: "pause.circle")
                                 }
                                 .buttonStyle(.borderless)
+                                .accessibilityLabel("Pause \(container.name)")
                                 .help("Pause container")
                             } else if container.state == "paused" {
-                                Button(action: { unpauseContainer(container.name) }) {
+                                Button(action: { setPaused(false, name: container.name) }) {
                                     Image(systemName: "play.circle")
                                 }
                                 .buttonStyle(.borderless)
-                                .help("Unpause container")
+                                .accessibilityLabel("Resume \(container.name)")
+                                .help("Resume container")
+                            }
+                            if failed.contains(container.name) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .accessibilityLabel("Action failed for \(container.name)")
                             }
                         }
                     }
@@ -86,10 +106,11 @@ struct DockerView: View {
     }
 
     private func refreshContainers() {
+        guard !isRefreshing else { return }
         isRefreshing = true
         DispatchQueue.global().async {
-            let output = shellSync("docker ps --format '{{.Names}}\\t{{.State}}\\t{{.Status}}'")
-            let parsed = output.split(separator: "\n").compactMap { line -> ContainerInfo? in
+            let output = runDocker(["ps", "--format", "{{.Names}}\t{{.State}}"])
+            let parsed = (output ?? "").split(separator: "\n").compactMap { line -> ContainerInfo? in
                 let parts = line.split(separator: "\t", maxSplits: 2)
                 guard parts.count >= 2 else { return nil }
                 return ContainerInfo(
@@ -99,41 +120,47 @@ struct DockerView: View {
             }
 
             DispatchQueue.main.async {
-                containers = parsed
+                if output != nil { containers = parsed }
+                loaded = output != nil
+                refreshError = output == nil
                 isRefreshing = false
             }
         }
     }
 
-    private func pauseContainer(_ name: String) {
+    private func setPaused(_ paused: Bool, name: String) {
+        guard pending.insert(name).inserted else { return }
+        failed.remove(name)
         DispatchQueue.global().async {
-            _ = shellSync("docker pause \(name)")
-            DispatchQueue.main.async { refreshContainers() }
+            let success = runDocker([paused ? "pause" : "unpause", "--", name]) != nil
+            DispatchQueue.main.async {
+                pending.remove(name)
+                if !success { failed.insert(name) }
+                refreshContainers()
+            }
         }
     }
 
-    private func unpauseContainer(_ name: String) {
-        DispatchQueue.global().async {
-            _ = shellSync("docker unpause \(name)")
-            DispatchQueue.main.async { refreshContainers() }
-        }
-    }
-
-    private func shellSync(_ command: String) -> String {
+    private func runDocker(_ arguments: [String]) -> String? {
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = ["-c", command]
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["docker"] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH", default: "/usr/bin:/bin"] += ":/usr/local/bin:/opt/homebrew/bin"
+        process.environment = environment
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
+            return process.terminationStatus == 0 ? String(decoding: output, as: UTF8.self) : nil
         } catch {
-            return ""
+            return nil
         }
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
     }
+
 }
 
 struct ContainerInfo: Identifiable {

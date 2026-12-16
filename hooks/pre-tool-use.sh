@@ -1,14 +1,20 @@
 #!/bin/bash
 # Guardian preToolUse hook (Cursor).
 # Allows by default and provides system load context so agents can be aware.
-# Only denies subagent spawns when hook_policy.json tool_gate.deny_subagents_on opts in.
+# Resource decisions require an active profile and blocking opt-in.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$SCRIPT_DIR" != "${BASH_SOURCE[0]}" ]] || SCRIPT_DIR=.
+# Skip loading the legacy jq helpers on the hot path.
+input=""
+IFS= read -r -d '' input || true
+cli="$HOME/.guardian/guardian"
+if [ -x "$cli" ] && "$cli" hook-eval "${GUARDIAN_HOOK_FORMAT:-cursor}" pre 2>/dev/null <<<"$input"; then
+    exit 0
+fi
 source "$SCRIPT_DIR/lib.sh"
 source "$SCRIPT_DIR/tool-gate-common.sh"
-
-input=$(read_hook_input)
 if ! printf '%s' "$input" | jq empty 2>/dev/null; then
     input="{}"
 fi

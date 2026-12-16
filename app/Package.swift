@@ -9,5 +9,6 @@ let package = Package(
             name: "Guardian",
             path: "Guardian"
         ),
+        .testTarget(name: "GuardianTests", dependencies: ["Guardian"], path: "Tests"),
     ]
 )

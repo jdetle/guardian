@@ -32,10 +32,13 @@ export type ProdErrorsFeed = {
   generated_at_ms: number;
   window_ms: number;
   console_url: string;
+  environment_scope: "production";
   tenants_checked: number;
   /** Tenants whose issue query failed; their errors are missing from `errors`. */
   tenant_failures: string[];
   errors: ProdError[];
+  tenants_succeeded: number;
+  has_more: boolean;
 };
 
 /** Parse `?window_min=`; anything invalid falls back to the default. */
@@ -71,8 +74,9 @@ export function buildFeed(input: {
   now: number;
   windowMs: number;
   consoleUrl: string;
-  issuesByTenant: Map<string, IssueRecord[]>;
+  issuesByTenant: Map<string, (IssueRecord & { occurrence_kind?: "bug" | "generation" })[]>;
   failures: string[];
+  hasMore?: boolean;
 }): ProdErrorsFeed {
   const since = input.now - input.windowMs;
   const base = input.consoleUrl.replace(/\/$/, "");
@@ -81,8 +85,13 @@ export function buildFeed(input: {
     for (const i of issues) {
       const live = i.status === "open" || i.regressed;
       if (!live || i.last_seen_ms < since) continue;
-      const qs = new URLSearchParams({ tenant, win: "24h" });
-      if (i.latest_signal_id) qs.set("signal", i.latest_signal_id);
+      const qs = new URLSearchParams({ tenant, win: "24h", from: String(since), to: String(input.now) });
+      const generation = i.occurrence_kind === "generation";
+      if (generation) {
+        qs.set("tab", "generations");
+        qs.set("issue", i.fingerprint);
+      }
+      if (i.latest_signal_id) qs.set(generation ? "generation" : "signal", i.latest_signal_id);
       errors.push({
         tenant,
         fingerprint: i.fingerprint,
@@ -93,7 +102,7 @@ export function buildFeed(input: {
         first_seen_ms: i.first_seen_ms,
         last_seen_ms: i.last_seen_ms,
         regressed: i.regressed,
-        url: `${base}/bug?${qs}`,
+        url: `${base}/${generation ? "llm" : "bug"}?${qs}`,
       });
     }
   }
@@ -102,7 +111,10 @@ export function buildFeed(input: {
     generated_at_ms: input.now,
     window_ms: input.windowMs,
     console_url: base,
+    environment_scope: "production",
     tenants_checked: input.issuesByTenant.size + input.failures.length,
+    tenants_succeeded: input.issuesByTenant.size,
+    has_more: !!input.hasMore || errors.length > MAX_ERRORS,
     tenant_failures: [...input.failures].sort(),
     errors: errors.slice(0, MAX_ERRORS),
   };

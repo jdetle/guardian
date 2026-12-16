@@ -6,6 +6,8 @@ struct ProdErrorsView: View {
     @EnvironmentObject private var s10: ProdErrorsClient
     @State private var showingConnect = false
 
+    @State private var selectedIssue: ProdError.ID?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
@@ -45,15 +47,15 @@ struct ProdErrorsView: View {
 
     private var header: some View {
         HStack {
-            Text("Prod Errors")
-                .font(.title2.bold())
+            Text("Production coverage")
+                .font(.headline)
             if let n = s10.feed?.errors.count, s10.status != .notConfigured {
                 Text("\(n)")
                     .font(.caption.bold())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(n == 0 ? Color.green.opacity(0.2) : Color.red.opacity(0.2))
-                    .clipShape(Capsule())
+                    .background(n == 0 && s10.feed.map(isComplete) == true && s10.status == .ok ? DashboardPalette.good.opacity(0.2) : Color.secondary.opacity(0.12))
+
             }
             Spacer()
             Picker("Window", selection: $s10.windowMinutes) {
@@ -66,6 +68,7 @@ struct ProdErrorsView: View {
             .fixedSize()
             Button("Refresh") { s10.refresh() }
                 .disabled(s10.status == .notConfigured)
+                .keyboardShortcut("r")
             Button {
                 showingConnect = true
             } label: {
@@ -83,15 +86,15 @@ struct ProdErrorsView: View {
                     .padding(.horizontal)
                 if feed.errors.isEmpty {
                     placeholder(
-                        icon: "checkmark.seal",
-                        title: "No open errors",
-                        detail: "Nothing open has fired in prod in the last \(windowLabel(feed.windowMs)) across \(feed.tenantsChecked) tenant\(feed.tenantsChecked == 1 ? "" : "s")."
+                        icon: isComplete(feed) && s10.status == .ok ? "checkmark.seal" : "exclamationmark.triangle",
+                        title: emptyTitle(feed),
+                        detail: "\(feed.successfulTenants) of \(feed.tenantsChecked) tenants checked · \(windowLabel(feed.windowMs))"
                     ) { EmptyView() }
                 } else {
-                    Table(feed.errors) {
+                    Table(feed.errors, selection: $selectedIssue) {
                         TableColumn("Error") { (e: ProdError) in
                             HStack(spacing: 6) {
-                                Circle()
+                                Rectangle()
                                     .fill(severityColor(e.severity))
                                     .frame(width: 7, height: 7)
                                 Text(e.title)
@@ -100,7 +103,7 @@ struct ProdErrorsView: View {
                                 if e.regressed {
                                     Text("regressed")
                                         .font(.caption2.bold())
-                                        .foregroundStyle(.orange)
+                                        .foregroundStyle(DashboardPalette.warning)
                                 }
                             }
                         }
@@ -136,23 +139,46 @@ struct ProdErrorsView: View {
                         }
                     }
                     .padding(.horizontal)
-                    .padding(.bottom)
+                    if let issue = feed.errors.first(where: { $0.id == selectedIssue }) {
+                        HStack {
+                            Text("\(issue.severity.capitalized) · First seen \(issue.firstSeen.formatted())")
+                                .font(.caption)
+                            Spacer()
+                            Button("Open occurrence") { open(issue.url) }
+                                .keyboardShortcut(.return, modifiers: [])
+                        }
+                        .padding(.horizontal)
+                    }
                 }
             }
         }
+    }
+
+    private func isComplete(_ feed: ProdErrorsFeed) -> Bool {
+        feed.tenantsChecked > 0 && feed.successfulTenants == feed.tenantsChecked
+    }
+
+    private func emptyTitle(_ feed: ProdErrorsFeed) -> String {
+        if s10.status != .ok { return "Production data unavailable" }
+        if feed.tenantsChecked == 0 { return "No eligible tenants" }
+        if !isComplete(feed) { return "Partial coverage" }
+        return "No open errors"
     }
 
     private func statusLine(_ feed: ProdErrorsFeed) -> some View {
         HStack(spacing: 8) {
             if case .failed(let message) = s10.status {
                 Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DashboardPalette.warning)
             } else if let t = s10.lastFetched {
-                Text("Updated \(t.formatted(date: .omitted, time: .shortened)) · checks every minute while this tab is open")
+                Text("Updated \(t.formatted(date: .omitted, time: .shortened)) · \(feed.successfulTenants) of \(feed.tenantsChecked) tenants · \(windowLabel(feed.windowMs))")
             }
             if !feed.tenantFailures.isEmpty {
                 Text("· couldn't read: \(feed.tenantFailures.joined(separator: ", "))")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DashboardPalette.warning)
+            }
+            if feed.hasMore == true {
+                Text("\(feed.errors.count) shown · More available")
             }
             Spacer()
             Button("Open console") { open(feed.consoleUrl + "/bug") }
@@ -187,9 +213,9 @@ struct ProdErrorsView: View {
     private func severityColor(_ severity: String) -> Color {
         switch severity.lowercased() {
         case "fatal", "critical": return .purple
-        case "error": return .red
-        case "warning", "warn": return .orange
-        default: return .gray
+        case "error": return DashboardPalette.critical
+        case "warning", "warn": return DashboardPalette.warning
+        default: return DashboardPalette.inactive
         }
     }
 
@@ -205,27 +231,43 @@ private struct ConnectSheet: View {
     @State private var url = ""
     @State private var token = ""
 
+    @State private var connectionError: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("s10 Console Connection").font(.headline)
             TextField("Console URL", text: $url, prompt: Text("https://console.example.com"))
+                .guardianField()
             SecureField("Feed token", text: $token, prompt: Text(s10.hasToken ? "Saved in Keychain. Leave blank to keep it." : "S10_CONSOLE_GUARDIAN_TOKEN"))
+                .guardianField()
             Text("The token is the console's S10_CONSOLE_GUARDIAN_TOKEN. Guardian keeps it in your login Keychain.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let connectionError {
+                Label(connectionError, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(DashboardPalette.critical)
+            }
             HStack {
                 if s10.hasToken {
                     Button("Disconnect", role: .destructive) {
-                        s10.disconnect()
-                        isPresented = false
+                        do {
+                            try s10.disconnect()
+                            isPresented = false
+                        } catch {
+                            connectionError = error.localizedDescription
+                        }
                     }
                 }
                 Spacer()
                 Button("Cancel") { isPresented = false }
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    s10.configure(consoleURL: url, token: token)
-                    isPresented = false
+                    do {
+                        try s10.configure(consoleURL: url, token: token)
+                        isPresented = false
+                    } catch {
+                        connectionError = error.localizedDescription
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(url.isEmpty || (token.isEmpty && !s10.hasToken))

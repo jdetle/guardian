@@ -72,3 +72,40 @@ pub fn cpu_usage_percent(prev: &CpuSnapshot, curr: &CpuSnapshot) -> f64 {
     let active_delta = curr.active().saturating_sub(prev.active());
     (active_delta as f64 / total_delta as f64) * 100.0
 }
+
+/// The 1, 5 and 15 minute load averages, or `None` when the system does not report them.
+pub fn load_average() -> Option<[f64; 3]> {
+    let mut loads = [0f64; 3];
+    let got = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+    if got == 3 && loads.iter().all(|l| l.is_finite() && *l >= 0.0) {
+        Some(loads)
+    } else {
+        None
+    }
+}
+
+/// Logical CPU cores available to this process (0 when unknown).
+pub fn core_count() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_share_of_the_interval() {
+        let prev = CpuSnapshot { user: 100, system: 50, idle: 850, nice: 0 };
+        let curr = CpuSnapshot { user: 130, system: 60, idle: 910, nice: 0 };
+        assert!((cpu_usage_percent(&prev, &curr) - 40.0).abs() < 1e-9);
+        assert_eq!(cpu_usage_percent(&curr, &curr), 0.0);
+    }
+
+    #[test]
+    fn live_load_average_and_cores_are_reported() {
+        assert!(load_average().is_some());
+        assert!(core_count() >= 1);
+    }
+}

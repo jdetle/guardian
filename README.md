@@ -131,6 +131,9 @@ A shield appears at the right of the menu bar; its shape follows the level (outl
 
 The dashboard's **Prod Errors** tab shows the errors happening in production right now, read from an [S10](s10/README.md) console: each open (or regressed) issue seen in the last 15 minutes, hour or day across your apps, with event and user counts, newest first. Double-click a row, or press **Open**, to go to that issue in the console. To connect it, set `S10_CONSOLE_GUARDIAN_TOKEN` on the console, then press the gear in the tab and enter the console URL and that token. Guardian keeps the token in your login Keychain, and polls once a minute only while the tab is open.
 
+Deploy the bundled S10 query service before updating its console. The feed groups open and regressed issues with `resource.environment` set to `prod` or `production` (for Sentry events, the event's own `environment`), ignoring case and surrounding spaces. Untagged telemetry is outside this feed. Existing Guardian users may need to re-enter their feed token once so it can be stored for that console address.
+
+
 It notifies you only when load becomes critical or the disk becomes critical. The app needs macOS 14 and the Swift toolchain to build; it reads `~/.guardian/` and calls `~/.guardian/guardian`, so install the daemon first.
 
 ### Tool gate (`[tool_gate]`)
@@ -413,7 +416,16 @@ cat ~/.guardian/state.json | jq '{
 | **`agents`** | Resident memory per coding agent, in MB: **`cursor_mb`**, **`claude_mb`** (desktop app + Claude Code CLI), **`codex_mb`**, and **`total_mb`**. Matched on executable path via `ps`; agents launched through a generic runtime (e.g. an npm install running as `node`) are not attributed. |
 | **`cursor`** | Aggregate Cursor **`resident_memory_megabytes`** (processes running from `Cursor.app`), **`process_count`**, and related diagnostics. |
 | **`docker`** | Running-container CPU/memory when Docker is available. |
+| **`memory_breakdown`** | Physical memory by use, in GB, as Activity Monitor splits it: **`app_gb`**, **`wired_gb`**, **`compressed_gb`**, **`cached_gb`** (given back on demand) and **`free_gb`**. For reading; the level is not computed from it. (0.12+) |
+| **`swap`** | **`used_gb`** / **`total_gb`**, and **`in_mb_per_sec`** / **`out_mb_per_sec`**: how fast pages moved through swap since the previous sample. A full but idle swap is history; a busy one means the machine is paging now. (0.12+) |
+| **`top_apps`** | The eight apps holding the most resident memory, largest first: **`name`**, **`memory_mb`**, **`cpu_percent`** (100 = one core) and **`processes`**. Helper processes are counted with the app bundle they run from, so the sums overstate memory the helpers share. (0.12+) |
+| **`load_average`** / **`cpu_cores`** | The 1, 5 and 15 minute load averages, and the core count to read them against. (0.12+) |
+| **`thresholds`** | The limits this sample was classified against, after any zeno relaxation: strained and critical values for CPU, memory and swap, and the disk warn and critical percentages. (0.12+) |
 | **`sampled_at`** | Time of this sample (RFC3339). Shell hooks **fail-open** if the file is missing, **stale** (older than ~30 seconds), future-dated, or has no `sampled_at` at all: they assume `clear` so a stopped daemon does not block you forever. |
+
+**The last hour (`history.json`)**
+
+`state.json` holds only the latest sample. From 0.12, `guardiand` also keeps the last hour in **`~/.guardian/history.json`**, one point every ten seconds (`cpu_percent`, `memory_available_gb`, `swap_used_percent` averaged over the ten seconds, and the highest `pressure` published in them), saved about once a minute. The dashboard's History chart draws it; hooks do not read it.
 
 **Plain-language read**
 
@@ -458,3 +470,5 @@ Pull requests to `main` (not direct pushes); bump **`Cargo.toml`** SemVer per [C
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+See [resource-aware agent hooks](docs/resource-budget.md) for shared CPU, memory and storage limits, profile selection and rollback.

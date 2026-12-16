@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 
 input=$(read_hook_input)
+guardian_budget stop "$input" >/dev/null || true
 ensure_db
 
 if ! printf '%s' "$input" | jq empty 2>/dev/null; then

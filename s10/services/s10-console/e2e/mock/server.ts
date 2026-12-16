@@ -413,6 +413,45 @@ async function handle(req: Request): Promise<Response> {
     });
   }
 
+  if (path === "/v1/issues/production" && req.method === "POST") {
+    if (p.role !== "operator") return json({ error: "operator_required" }, 403);
+    const body = await req.json() as { tenants: string[]; from_ms: number; to_ms: number };
+    const issues = corpus.envelopes.filter((e) =>
+      body.tenants.includes(e.tenant_id) && e.kind === "bug" &&
+      (e.envelope.resource as { environment?: string } | undefined)?.environment === "production" &&
+      e.ingested_at_ms >= body.from_ms && e.ingested_at_ms < body.to_ms
+    ).map((e) => ({
+      tenant: e.tenant_id, occurrence_kind: "bug", fingerprint: e.name,
+      title: e.name, count: 1, affected_users: 1, status: "open", regressed: false,
+      first_seen_ms: e.ingested_at_ms, last_seen_ms: e.ingested_at_ms,
+      latest_signal_id: e.signal_id, severity: e.severity,
+    }));
+    return json({ issues, has_more: false });
+  }
+
+  if (path.startsWith("/v1/bug-occurrences/")) {
+    const signal = decodeURIComponent(path.split("/").at(-1) ?? "");
+    const tenant = p.role === "operator" ? url.searchParams.get("tenant_id") : p.tenant;
+    const bug = corpus.envelopes.find((e) =>
+      e.kind === "bug" && e.signal_id === signal && (!tenant || tenant === e.tenant_id));
+    if (!bug) return json({ error: "not_found" }, 404);
+    return json({ row: p.role === "viewer" ? anonymizedRow(bug) : fullRow(bug) });
+  }
+
+  if (path === "/v1/tenant-daily-volume") {
+    if (p.role !== "operator") return json({ error: "operator_required" }, 403);
+    const day = 86_400_000;
+    const start = Date.now() - 14 * day;
+    const series = new Map<string, number[]>();
+    for (const e of corpus.envelopes) {
+      if (e.ingested_at_ms < start || e.ingested_at_ms > Date.now()) continue;
+      const counts = series.get(e.tenant_id) ?? Array<number>(15).fill(0);
+      counts[Math.floor(e.ingested_at_ms / day) - Math.floor(start / day)]++;
+      series.set(e.tenant_id, counts);
+    }
+    return json({ series: Object.fromEntries(series) });
+  }
+
   if (path === "/v1/issues" && req.method === "GET") {
     // Mirror the real handler: RBAC single-tenant; bug envelopes grouped by
     // bug.fingerprint → attributes.fingerprint → name, joined to verdicts.

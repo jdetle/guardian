@@ -1,39 +1,79 @@
 import AppKit
 import SwiftUI
 
-/// `Guardian --render-panel <file.png> [--with-disk]` draws the menu bar panel to a PNG from
-/// the live ~/.guardian state and exits. It exists so the panel can be checked (and
-/// screenshotted for docs) without clicking through the menu bar.
+/// Draws a view to a PNG and exits, so the interface can be checked (and screenshotted for
+/// docs) without clicking through the menu bar.
+///
+///     Guardian --render-panel <file.png> [--with-disk]
+///     Guardian --render-dashboard <file.png> [--metric cpu|memory|swap] [--width <points>]
+///
+/// Both read the live `~/.guardian` state unless `--guardian-dir <dir>` names another
+/// directory of the same files (a fixture). `--dark` and `--light` pick the appearance.
 @MainActor
 enum PanelSnapshot {
-    /// The output path when the process was started in snapshot mode.
-    static var requestedPath: String? {
+    private static func value(after flag: String) -> String? {
         let args = CommandLine.arguments
-        guard let flag = args.firstIndex(of: "--render-panel"), args.count > flag + 1 else { return nil }
-        return args[flag + 1]
+        guard let index = args.firstIndex(of: flag), args.count > index + 1 else { return nil }
+        return args[index + 1]
     }
 
-    static func render(to path: String, client: GuardianClient) -> Bool {
+    /// Draws the requested snapshot. Returns nil when the process was started normally.
+    static func runIfRequested() -> Bool? {
+        let panelPath = value(after: "--render-panel")
+        let dashboardPath = value(after: "--render-dashboard")
+        guard panelPath != nil || dashboardPath != nil else { return nil }
+
+        let client = value(after: "--guardian-dir")
+            .map { GuardianClient(directory: URL(fileURLWithPath: $0, isDirectory: true)) }
+            ?? GuardianClient.shared
         client.refreshNow()
-        client.loadHookStatus()
-        if CommandLine.arguments.contains("--with-disk") {
-            client.scanDisk()
-            while client.diskScanning {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        if let panelPath {
+            // Hook status and a disk scan come from the CLI looking at this machine,
+            // so a fixture render leaves them empty.
+            let live = value(after: "--guardian-dir") == nil
+            if live { client.loadHookStatus() }
+            if live && CommandLine.arguments.contains("--with-disk") {
+                client.scanDisk()
+                while client.diskScanning {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                }
             }
+            return draw(MenuBarView().environmentObject(client), width: nil, to: panelPath)
         }
 
-        let panel = MenuBarView()
+        let metric = value(after: "--metric").flatMap(TrendMetric.init(rawValue:)) ?? .cpu
+        let width = value(after: "--width").flatMap(Double.init) ?? 800
+        guard let dashboardPath else { return false }
+        if CommandLine.arguments.contains("--with-sidebar") {
+            let height = value(after: "--height").flatMap(Double.init) ?? 760
+            let dashboard = ContentView()
+                .frame(width: width, height: height)
+                .environmentObject(client)
+            return draw(dashboard, width: width, to: dashboardPath)
+        }
+        let dashboard = SystemDashboard(metric: metric)
+            .padding(20)
             .environmentObject(client)
+        return draw(dashboard, width: width, to: dashboardPath)
+    }
+
+    private static func draw(_ content: some View, width: Double?, to path: String) -> Bool {
+        let appearance: NSAppearance? =
+            CommandLine.arguments.contains("--dark") ? NSAppearance(named: .darkAqua)
+            : CommandLine.arguments.contains("--light") ? NSAppearance(named: .aqua)
+            : nil
+        let root = content
+            .frame(width: width.map { CGFloat($0) })
             .background(Color(nsColor: .windowBackgroundColor))
-        let view = NSHostingView(rootView: panel)
+        let view = NSHostingView(rootView: root)
         view.frame = NSRect(origin: .zero, size: view.fittingSize)
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        if let appearance { window.appearance = appearance }
         window.contentView = view
         view.layoutSubtreeIfNeeded()
-        // Give SwiftUI a moment to finish its first layout pass, and the session and hook
-        // readings (two short subprocesses) a moment to come back.
-        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        // Give SwiftUI a moment to finish its first layout pass.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         view.frame = NSRect(origin: .zero, size: view.fittingSize)
         view.layoutSubtreeIfNeeded()
 

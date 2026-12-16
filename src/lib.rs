@@ -1,12 +1,14 @@
 #![allow(dead_code)]
 
 pub mod agent_hooks;
+pub mod budget;
 mod background_scan;
 mod classifier;
 pub mod config;
 mod dir_list;
 pub mod disk_targets;
 mod docker;
+mod history;
 mod hook_policy;
 mod sampler;
 mod session_db;
@@ -19,13 +21,16 @@ use classifier::{classify_with_band, ClassifierInput, PressureLevel};
 use config::{load_config_report, parse_config, ConfigSource, GuardianConfig};
 use hook_policy::write_hook_policy;
 use docker::stats::DockerClient;
-use sampler::cpu::{cpu_usage_percent, CpuSnapshot};
+use sampler::cpu::{core_count, cpu_usage_percent, load_average, CpuSnapshot};
 use sampler::disk::compute_disk_state;
-use sampler::memory::{MemoryInfo, MemoryPressureLevel};
-use sampler::process::{AgentRss, ProcessInfo};
+use sampler::memory::{MemoryBreakdown, MemoryInfo, MemoryPressureLevel};
+use sampler::process::{ProcessInfo, ProcessTable};
 use sampler::swap::SwapInfo;
 use sampler::thermal::ThermalState;
-use state::{AgentsState, CursorState, DiskState, DockerState, GuardianState, write_state};
+use state::{
+    write_state, AgentsState, CursorState, DiskState, DockerState, GuardianState,
+    MemoryBreakdownState, SwapState, ThresholdsState, TopApp,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -348,7 +353,13 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut last_strained_reasons: Vec<String> = Vec::new();
     let mut samples: u64 = 0;
     let mut stats = stats::PressureStats::load();
+    let history_path = history::history_path();
+    let mut history = history::History::load(&history_path, chrono::Utc::now().timestamp());
+    // The kernel's running swap totals from the previous sample, to turn into a rate.
+    let mut prev_breakdown: Option<(MemoryBreakdown, Instant)> = None;
+    let cpu_cores = core_count();
     let mut last_tick = Instant::now();
+    let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
 
     loop {
@@ -419,8 +430,9 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         };
 
         let steps = crate::zeno::load_zeno_steps();
-        let merged = crate::zeno::apply_zeno(config, steps);
-        if steps != last_hook_steps || config_changed {
+        let mut merged = crate::zeno::apply_zeno(config, steps);
+        merged.resource_budget.profile = budget::profile_override().unwrap_or(merged.resource_budget.profile);
+        if steps != last_hook_steps || config_changed || scheduler.profile != Some(merged.resource_budget.profile) {
             if let Err(e) = write_hook_policy(&merged) {
                 eprintln!("[guardiand] warning: could not write hook_policy.json: {e}");
             }
@@ -485,7 +497,25 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         // Process killer: identify and kill top resource abusers
         handle_process_killer(config, &procs, pressure);
 
-        let agent_rss = AgentRss::sample();
+        let process_table = ProcessTable::sample();
+        let agent_rss = process_table.agent_rss();
+        let top_apps: Vec<TopApp> = process_table
+            .top_apps(TOP_APPS)
+            .into_iter()
+            .map(TopApp::from)
+            .collect();
+
+        let breakdown = MemoryBreakdown::sample();
+        let swap_state = SwapState::from_samples(
+            swap.as_ref(),
+            prev_breakdown.as_ref().map(|(b, _)| b),
+            breakdown.as_ref(),
+            prev_breakdown
+                .as_ref()
+                .map(|(_, at)| at.elapsed().as_secs_f64())
+                .unwrap_or(0.0),
+        );
+        prev_breakdown = breakdown.map(|b| (b, Instant::now()));
         let cursor_rss_mb = agent_rss.cursor_mb;
         let agents_state = AgentsState {
             cursor_mb: agent_rss.cursor_mb,
@@ -508,7 +538,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         disk_scan.tick(scan_minutes, pressure, &disk_state.level);
 
         let now = chrono::Utc::now().to_rfc3339();
-        let guardian_state = GuardianState {
+        let mut guardian_state = GuardianState {
+            resource_budget: None,
             pressure,
             pressure_reasons: held_reasons.clone(),
             config_problems: watcher.problems.clone(),
@@ -524,21 +555,50 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
             disk: disk_state,
             process_count: procs.as_ref().map(|p| p.total_count).unwrap_or(0),
             max_proc_per_uid: procs.as_ref().map(|p| p.max_proc_per_uid).unwrap_or(0),
+            load_average: load_average().map(|l| l.map(|v| (v * 100.0).round() / 100.0)),
+            cpu_cores,
+            memory_breakdown: breakdown.as_ref().map(MemoryBreakdownState::from_sample),
+            swap: swap_state,
+            top_apps,
+            thresholds: Some(ThresholdsState::from_config(&merged)),
             sampled_at: now,
         };
 
+        guardian_state.resource_budget = Some(scheduler.sample(&guardian_state, &merged));
         if let Err(e) = write_state(&guardian_state) {
             eprintln!("[guardiand] write state error: {e}");
         }
 
+        history.record_with_interval(
+            chrono::Utc::now().timestamp(),
+            history::HistorySample {
+                cpu_percent: cpu_pct,
+                memory_available_gb: mem_available_gb,
+                swap_used_percent: swap_pct,
+                pressure,
+            },
+            config.sample_interval(),
+        );
+
         if samples % STATS_SAVE_EVERY == 0 {
             save_stats(&mut stats);
+            save_history(&history, &history_path);
         }
 
         prev_pressure = pressure;
     }
 
     save_stats(&mut stats);
+    save_history(&history, &history_path);
+}
+
+/// How many apps `state.json` lists under `top_apps`.
+const TOP_APPS: usize = 8;
+
+fn save_history(history: &history::History, path: &std::path::Path) {
+    if let Err(e) = history.save(path) {
+        eprintln!("[guardiand] could not write history.json: {e}");
+    }
 }
 
 /// Persist the per-day level accounting every N samples (~1 min at the default interval).
@@ -553,6 +613,7 @@ fn save_stats(stats: &mut stats::PressureStats) {
 
 fn write_shutdown_state() {
     let shutdown_state = GuardianState {
+        resource_budget: None,
         pressure: PressureLevel::Clear,
         pressure_reasons: Vec::new(),
         config_problems: Vec::new(),
@@ -568,6 +629,12 @@ fn write_shutdown_state() {
         disk: DiskState::default(),
         process_count: 0,
         max_proc_per_uid: 0,
+        load_average: None,
+        cpu_cores: 0,
+        memory_breakdown: None,
+        swap: SwapState::default(),
+        top_apps: Vec::new(),
+        thresholds: None,
         sampled_at: chrono::Utc::now().to_rfc3339(),
     };
     if let Err(e) = write_state(&shutdown_state) {

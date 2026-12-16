@@ -47,6 +47,7 @@ esac
 
 # The prompt is going to the agent: its session is working until Stop says the turn is over.
 guardian_record_prompt "$input"
+guardian_budget_prompt "$input"
 
 case "$PG_OUTCOME" in
     pass_msg)

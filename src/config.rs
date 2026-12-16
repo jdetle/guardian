@@ -22,6 +22,8 @@ pub struct GuardianConfig {
     #[serde(default)]
     pub queue: QueueConfig,
     #[serde(default)]
+    pub resource_budget: crate::budget::Settings,
+    #[serde(default)]
     pub tool_gate: ToolGateConfig,
     #[serde(default)]
     pub hysteresis: HysteresisConfig,
@@ -39,6 +41,7 @@ impl Default for GuardianConfig {
             cursorignore_policy: CursorIgnorePolicyConfig::default(),
             disk: DiskConfig::default(),
             queue: QueueConfig::default(),
+            resource_budget: Default::default(),
             tool_gate: ToolGateConfig::default(),
             hysteresis: HysteresisConfig::default(),
         }
@@ -755,6 +758,9 @@ impl GuardianConfig {
             &self.tool_gate.deny_subagents_on,
             PRESSURE_CUTOFFS,
         );
+        if !self.resource_budget.valid() {
+            w.push("resource_budget thresholds must be positive and ordered. Using defaults.".into());
+        }
         for (client, mode) in &self.prompt_gate.clients {
             if !CLIENTS.contains(&client.as_str()) {
                 w.push(format!(

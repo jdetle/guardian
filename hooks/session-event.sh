@@ -28,6 +28,9 @@ client=$(guardian_hook_client)
 
 input=$(cat 2>/dev/null || true)
 [ -n "$input" ] || exit 0
+if [ "$event" != prompt ]; then
+    guardian_budget "$event" "$input" >/dev/null || true
+fi
 command -v jq >/dev/null 2>&1 && command -v sqlite3 >/dev/null 2>&1 || exit 0
 
 ensure_db

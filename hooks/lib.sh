@@ -491,3 +491,18 @@ guardian_cursorignore_should_warn() {
     jq --arg p "$path_key" '. + {($p): true}' "$cache" > "${cache}.tmp" 2>/dev/null && mv "${cache}.tmp" "$cache" 2>/dev/null || true
     return 0
 }
+
+# The packaged CLI evaluates one snapshot. Older installations fall back to shell policy.
+guardian_budget() {
+    [ -x "$GUARDIAN_DIR/guardian" ] || return 78
+    "$GUARDIAN_DIR/guardian" hook-eval "${GUARDIAN_HOOK_FORMAT:-cursor}" "$1" 2>/dev/null <<<"$2"
+}
+
+guardian_budget_prompt() {
+    local guidance
+    guidance=$(guardian_budget prompt "$1") || return 0
+    if [ -n "$guidance" ]; then
+        PG_MESSAGE="${PG_MESSAGE:-} $guidance"
+        PG_OUTCOME=pass_msg
+    fi
+}

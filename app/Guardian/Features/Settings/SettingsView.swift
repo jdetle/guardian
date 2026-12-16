@@ -4,6 +4,13 @@ struct SettingsView: View {
     @State private var configText: String = ""
     @State private var isSaving = false
     @State private var statusMessage: String?
+    @State private var savedText = ""
+    @State private var confirmReload = false
+    @State private var confirmStop = false
+    @State private var advanced = false
+    @EnvironmentObject private var client: GuardianClient
+    @AppStorage("s10ConsoleURL") private var productionConsole = ""
+    @AppStorage("guardian.s10-alerts.console") private var alertsConsole = ""
 
     private let configPath: String = {
         FileManager.default.homeDirectoryForCurrentUser
@@ -12,72 +19,67 @@ struct SettingsView: View {
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Guardian Configuration")
-                    .font(.title2.bold())
-                Spacer()
-                if let msg = statusMessage {
-                    Text(msg)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        Form {
+            Section("Prompt policy") {
+                LabeledContent("Mode", value: client.isStale ? "Inactive" :
+                    client.snoozeUntil != nil ? "Snoozed" : client.blockingOn ? "Pausing enabled" : "Warnings only")
+            }
+            Section("Connections") {
+                LabeledContent("Production errors · Feed token",
+                               value: productionConsole.isEmpty ? "Not connected" : productionConsole)
+                LabeledContent("S10 alerts · Microsoft sign-in",
+                               value: alertsConsole.isEmpty ? "Not connected" : alertsConsole)
+            }
+            Section("Service management") {
+                HStack {
+                    Button("Restart daemon") { restartDaemon() }
+                    Button("Stop daemon", role: .destructive) { confirmStop = true }
+                    Button("Open logs") { openLogs() }
                 }
-                Button("Save") {
-                    saveConfig()
-                }
-                .disabled(isSaving)
-                Button("Reload") {
-                    loadConfig()
+                if let statusMessage {
+                    Text(statusMessage).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal)
-            .padding(.top)
-
-            Text(configPath)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
-
-            TextEditor(text: $configText)
-                .font(.system(.body, design: .monospaced))
-                .padding(4)
-                .background(.background.secondary)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal)
-                .padding(.bottom)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Service Management")
-                    .font(.headline)
-                    .padding(.horizontal)
-
-                HStack(spacing: 12) {
-                    Button("Restart Daemon") {
-                        restartDaemon()
-                    }
-                    Button("Stop Daemon") {
-                        stopDaemon()
-                    }
-                    Button("Open Logs") {
-                        openLogs()
+            Section {
+                DisclosureGroup("Advanced configuration", isExpanded: $advanced) {
+                    Text(configPath).font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $configText)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(minHeight: 160)
+                        .accessibilityLabel("Guardian TOML configuration")
+                    HStack {
+                        Button("Save") { saveConfig() }
+                            .disabled(isSaving || configText == savedText)
+                        Button("Reload") {
+                            if configText == savedText { loadConfig() } else { confirmReload = true }
+                        }
                     }
                 }
-                .padding(.horizontal)
-                .padding(.bottom)
             }
         }
-        .onAppear { loadConfig() }
+        .formStyle(.grouped)
+        .onAppear { if configText.isEmpty { loadConfig() } }
+        .confirmationDialog("Discard unsaved edits?", isPresented: $confirmReload) {
+            Button("Discard and reload", role: .destructive) { loadConfig() }
+        }
+        .confirmationDialog("Stop the Guardian daemon?", isPresented: $confirmStop) {
+            Button("Stop daemon", role: .destructive) { stopDaemon() }
+        } message: {
+            Text("Live readings and prompt gates will stop.")
+        }
     }
 
     private func loadConfig() {
         do {
             configText = try String(contentsOfFile: configPath, encoding: .utf8)
-            statusMessage = "Loaded"
+            savedText = configText
+            statusMessage = nil
         } catch {
             configText = """
             # Guardian config not found.
             # Run the install script to create a default config.
             """
+            savedText = configText
             statusMessage = "Config not found"
         }
     }
@@ -86,7 +88,7 @@ struct SettingsView: View {
         isSaving = true
         do {
             try configText.write(toFile: configPath, atomically: true, encoding: .utf8)
-            statusMessage = "Saved"
+            savedText = configText
             restartDaemon()
         } catch {
             statusMessage = "Save failed: \(error.localizedDescription)"
@@ -95,13 +97,13 @@ struct SettingsView: View {
     }
 
     private func restartDaemon() {
-        shell("launchctl unload ~/Library/LaunchAgents/com.guardian.guardiand.plist 2>/dev/null; launchctl load ~/Library/LaunchAgents/com.guardian.guardiand.plist")
-        statusMessage = "Daemon restarted"
+        let succeeded = shell("launchctl unload ~/Library/LaunchAgents/com.guardian.guardiand.plist 2>/dev/null; launchctl load ~/Library/LaunchAgents/com.guardian.guardiand.plist")
+        statusMessage = succeeded ? "Daemon restarted" : "Couldn’t restart the daemon"
     }
 
     private func stopDaemon() {
-        shell("launchctl unload ~/Library/LaunchAgents/com.guardian.guardiand.plist 2>/dev/null")
-        statusMessage = "Daemon stopped"
+        let succeeded = shell("launchctl unload ~/Library/LaunchAgents/com.guardian.guardiand.plist 2>/dev/null")
+        statusMessage = succeeded ? "Daemon stopped" : "Couldn’t stop the daemon"
     }
 
     private func openLogs() {
@@ -111,19 +113,18 @@ struct SettingsView: View {
     }
 
     @discardableResult
-    private func shell(_ command: String) -> String {
+    private func shell(_ command: String) -> Bool {
         let process = Process()
-        let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = ["-c", command]
-        process.standardOutput = pipe
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
             process.waitUntilExit()
         } catch {
-            return ""
+            return false
         }
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return process.terminationStatus == 0
     }
 }

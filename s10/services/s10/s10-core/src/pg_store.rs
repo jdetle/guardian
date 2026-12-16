@@ -89,6 +89,104 @@ impl PostgresRawStore {
     }
 }
 
+impl PostgresRawStore {
+    async fn issue_rows(
+        &self,
+        tenants: &[String],
+        from_ms: i64,
+        to_ms: i64,
+        limit: i64,
+        production: bool,
+    ) -> anyhow::Result<Vec<(String, IssueRow, String)>> {
+        let (environment, verdict) = if production {
+            (
+                "lower(btrim(coalesce(nullif(btrim(envelope->'resource'->>'environment'), ''), \
+                     envelope->'attributes'->>'sentry.environment'))) IN ('prod', 'production')",
+                "(coalesce(s.status, 'open') = 'open' OR (s.status = 'resolved' AND max(r.ingested_at) > s.updated_at))",
+            )
+        } else {
+            ("TRUE", "TRUE")
+        };
+        let ai_fingerprint = ai_issue_fingerprint_sql();
+        let sql = format!(
+            "WITH occurrences AS ( \
+                SELECT r.*, \
+                       coalesce(envelope->'bug'->>'fingerprint', \
+                                envelope->'attributes'->>'fingerprint', envelope->>'name', '') AS fp, \
+                       coalesce(envelope->>'name', '') AS title, \
+                       coalesce(envelope->>'severity', '') AS severity \
+                FROM raw_envelopes r \
+                WHERE tenant_id = ANY($1) AND kind = 'bug' AND ingested_at >= $2 AND ingested_at < $3 AND {environment} \
+                UNION ALL \
+                SELECT r.*, {ai_fingerprint} AS fp, \
+                       concat({AI_SERVICE}, ' / ', {AI_OPERATION}, ': ', {AI_REASON}) AS title, \
+                       'error' AS severity \
+                FROM raw_envelopes r \
+                WHERE tenant_id = ANY($1) AND ingested_at >= $2 AND ingested_at < $3 AND {environment} \
+                  AND {AI_GENERATION} AND {AI_OUTCOME} = 'failure' \
+                  AND length({AI_SERVICE}) BETWEEN 1 AND 128 \
+                  AND length({AI_OPERATION}) BETWEEN 1 AND 128 \
+                  AND length({AI_REASON}) BETWEEN 1 AND 128 \
+             ) \
+             SELECT r.tenant_id, r.fp, count(*) AS n, \
+                (EXTRACT(EPOCH FROM min(r.ingested_at)) * 1000)::bigint AS first_ms, \
+                (EXTRACT(EPOCH FROM max(r.ingested_at)) * 1000)::bigint AS last_ms, \
+                count(distinct nullif(envelope->'identity'->>'distinct_id', '')) AS affected, \
+                (array_agg(CASE WHEN r.kind = 'bug' THEN 'bug' ELSE 'generation' END ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS occurrence_kind, \
+                (array_agg(r.signal_id ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS latest_signal_id, \
+                (array_agg(r.title ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS title, \
+                (array_agg(r.severity ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS severity, \
+                coalesce(s.status, 'open') AS status, \
+                coalesce((EXTRACT(EPOCH FROM s.updated_at) * 1000)::bigint, 0) AS status_updated_ms \
+             FROM occurrences r \
+             LEFT JOIN issue_states s ON s.tenant_id = r.tenant_id AND s.fingerprint = r.fp \
+             GROUP BY r.tenant_id, r.fp, s.status, s.updated_at \
+             HAVING {verdict} \
+             ORDER BY last_ms DESC, r.tenant_id, r.fp \
+             LIMIT $4"
+        );
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
+        let rows: Vec<PgRow> = sqlx::query(&sql)
+            .bind(tenants)
+            .bind(ms_to_dt(from_ms))
+            .bind(ms_to_dt(to_ms))
+            .bind(limit.clamp(1, MAX_QUERY_LIMIT))
+            .fetch_all(&mut *tx)
+            .await
+            .context("issues query")?;
+        tx.commit().await?;
+
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("tenant_id")?,
+                    IssueRow {
+                        fingerprint: r.try_get("fp").context("fp")?,
+                        title: r.try_get("title").context("title")?,
+                        count: r.try_get("n").context("n")?,
+                        first_seen_ms: r.try_get("first_ms").context("first_ms")?,
+                        last_seen_ms: r.try_get("last_ms").context("last_ms")?,
+                        affected_users: r.try_get("affected").context("affected")?,
+                        latest_signal_id: r
+                            .try_get("latest_signal_id")
+                            .context("latest_signal_id")?,
+                        severity: r.try_get("severity").context("severity")?,
+                        status: r.try_get("status").context("status")?,
+                        status_updated_ms: r
+                            .try_get("status_updated_ms")
+                            .context("status_updated_ms")?,
+                    },
+                    r.try_get("occurrence_kind")?,
+                ))
+            })
+            .collect()
+    }
+}
+
 #[async_trait]
 impl RawStore for PostgresRawStore {
     async fn ping(&self) -> anyhow::Result<()> {
@@ -790,62 +888,35 @@ impl RawStore for PostgresRawStore {
         // never reaches SQL.
         let trunc_unit = granularity_trunc(q.granularity)?;
 
-        // Both aggregations read the same distinct-(identity, period) activity
-        // set. The CTE is index-served and cheap, so each query rebuilds it with
-        // its own bound parameters rather than sharing a temp table.
         let mut tx = self.pool.begin().await.context("stickiness tx begin")?;
         sqlx::query("SET LOCAL statement_timeout = '30s'")
             .execute(&mut *tx)
-            .await
-            .context("stickiness set statement_timeout")?;
-
-        // Histogram: how many identities were active in exactly N periods.
-        let mut hb: QueryBuilder<Postgres> = QueryBuilder::new("");
-        push_stickiness_activity(&mut hb, trunc_unit, q);
-        hb.push(
-            ", per_user AS (SELECT uid, count(*)::bigint AS active_periods FROM activity GROUP BY uid) \
-             SELECT active_periods, count(*)::bigint AS users \
-             FROM per_user GROUP BY active_periods ORDER BY active_periods",
+            .await?;
+        let mut qb = QueryBuilder::<Postgres>::new("");
+        push_stickiness_activity(&mut qb, trunc_unit, q);
+        qb.push(
+            ", per_user AS (SELECT count(*) AS periods FROM activity GROUP BY uid)
+             SELECT false AS series, periods AS bucket, count(*) AS n FROM per_user GROUP BY periods
+             UNION ALL
+             SELECT true, EXTRACT(EPOCH FROM period)::bigint * 1000, count(*)
+             FROM activity GROUP BY period ORDER BY series, bucket",
         );
-        let hist_rows = hb
+        let rows = qb
             .build()
             .fetch_all(&mut *tx)
             .await
-            .context("stickiness histogram query")?;
-
-        // DAU/WAU: distinct active identities per period.
-        let mut pb: QueryBuilder<Postgres> = QueryBuilder::new("");
-        push_stickiness_activity(&mut pb, trunc_unit, q);
-        pb.push(
-            "SELECT (EXTRACT(EPOCH FROM period)::bigint * 1000) AS t, count(*)::bigint AS active \
-             FROM activity GROUP BY period ORDER BY period",
-        );
-        let period_rows = pb
-            .build()
-            .fetch_all(&mut *tx)
-            .await
-            .context("stickiness period query")?;
-        tx.commit().await.context("stickiness tx commit")?;
-
-        let histogram = hist_rows
-            .iter()
-            .map(|r| {
-                Ok((
-                    r.try_get::<i64, _>("active_periods")
-                        .context("active_periods")?,
-                    r.try_get::<i64, _>("users").context("users")?,
-                ))
-            })
-            .collect::<anyhow::Result<Vec<(i64, i64)>>>()?;
-        let period_active = period_rows
-            .iter()
-            .map(|r| {
-                Ok((
-                    r.try_get::<i64, _>("t").context("t")?,
-                    r.try_get::<i64, _>("active").context("active")?,
-                ))
-            })
-            .collect::<anyhow::Result<Vec<(i64, i64)>>>()?;
+            .context("stickiness query")?;
+        tx.commit().await?;
+        let mut histogram = Vec::new();
+        let mut period_active = Vec::new();
+        for row in rows {
+            let point = (row.try_get("bucket")?, row.try_get("n")?);
+            if row.try_get::<bool, _>("series")? {
+                period_active.push(point);
+            } else {
+                histogram.push(point);
+            }
+        }
 
         Ok(StickinessResult {
             histogram,
@@ -929,70 +1000,39 @@ impl RawStore for PostgresRawStore {
         to_ms: i64,
         limit: i64,
     ) -> anyhow::Result<Vec<IssueRow>> {
-        let ai_fingerprint = ai_issue_fingerprint_sql();
-        let sql = format!(
-            "WITH occurrences AS ( \
-                SELECT r.*, \
-                       coalesce(envelope->'bug'->>'fingerprint', \
-                                envelope->'attributes'->>'fingerprint', envelope->>'name', '') AS fp, \
-                       coalesce(envelope->>'name', '') AS title, \
-                       coalesce(envelope->>'severity', '') AS severity \
-                FROM raw_envelopes r \
-                WHERE tenant_id = $1 AND kind = 'bug' AND ingested_at >= $2 AND ingested_at < $3 \
-                UNION ALL \
-                SELECT r.*, {ai_fingerprint} AS fp, \
-                       concat({AI_SERVICE}, ' / ', {AI_OPERATION}, ': ', {AI_REASON}) AS title, \
-                       'error' AS severity \
-                FROM raw_envelopes r \
-                WHERE tenant_id = $1 AND ingested_at >= $2 AND ingested_at < $3 \
-                  AND {AI_GENERATION} AND {AI_OUTCOME} = 'failure' \
-                  AND length({AI_SERVICE}) BETWEEN 1 AND 128 \
-                  AND length({AI_OPERATION}) BETWEEN 1 AND 128 \
-                  AND length({AI_REASON}) BETWEEN 1 AND 128 \
-             ) \
-             SELECT r.fp, count(*) AS n, \
-                (EXTRACT(EPOCH FROM min(r.ingested_at)) * 1000)::bigint AS first_ms, \
-                (EXTRACT(EPOCH FROM max(r.ingested_at)) * 1000)::bigint AS last_ms, \
-                count(distinct nullif(envelope->'identity'->>'distinct_id', '')) AS affected, \
-                (array_agg(r.signal_id ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS latest_signal_id, \
-                (array_agg(r.title ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS title, \
-                (array_agg(r.severity ORDER BY r.ingested_at DESC, r.signal_id DESC))[1] AS severity, \
-                coalesce(s.status, 'open') AS status, \
-                coalesce((EXTRACT(EPOCH FROM s.updated_at) * 1000)::bigint, 0) AS status_updated_ms \
-             FROM occurrences r \
-             LEFT JOIN issue_states s ON s.tenant_id = r.tenant_id AND s.fingerprint = r.fp \
-             GROUP BY r.fp, s.status, s.updated_at \
-             ORDER BY last_ms DESC, r.fp \
-             LIMIT $4"
-        );
+        Ok(self
+            .issue_rows(&[tenant.to_owned()], from_ms, to_ms, limit, false)
+            .await?
+            .into_iter()
+            .map(|(_, issue, _)| issue)
+            .collect())
+    }
 
-        let rows: Vec<PgRow> = sqlx::query(&sql)
-            .bind(tenant)
-            .bind(ms_to_dt(from_ms))
-            .bind(ms_to_dt(to_ms))
-            .bind(limit.clamp(1, MAX_QUERY_LIMIT))
-            .fetch_all(&self.pool)
-            .await
-            .context("issues query")?;
+    async fn tenant_daily_volume(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<Vec<(String, i64, i64)>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
+        let rows = sqlx::query_as(
+            "SELECT tenant_id, floor(EXTRACT(EPOCH FROM ingested_at) / 86400)::bigint AS day, count(*)
+             FROM raw_envelopes WHERE ingested_at >= $1 AND ingested_at < $2 GROUP BY tenant_id, day",
+        ).bind(ms_to_dt(from_ms)).bind(ms_to_dt(to_ms)).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
 
-        rows.iter()
-            .map(|r| {
-                Ok(IssueRow {
-                    fingerprint: r.try_get("fp").context("fp")?,
-                    title: r.try_get("title").context("title")?,
-                    count: r.try_get("n").context("n")?,
-                    first_seen_ms: r.try_get("first_ms").context("first_ms")?,
-                    last_seen_ms: r.try_get("last_ms").context("last_ms")?,
-                    affected_users: r.try_get("affected").context("affected")?,
-                    latest_signal_id: r.try_get("latest_signal_id").context("latest_signal_id")?,
-                    severity: r.try_get("severity").context("severity")?,
-                    status: r.try_get("status").context("status")?,
-                    status_updated_ms: r
-                        .try_get("status_updated_ms")
-                        .context("status_updated_ms")?,
-                })
-            })
-            .collect()
+    async fn production_issues(
+        &self,
+        tenants: &[String],
+        from_ms: i64,
+        to_ms: i64,
+        limit: i64,
+    ) -> anyhow::Result<Vec<(String, IssueRow, String)>> {
+        self.issue_rows(tenants, from_ms, to_ms, limit, true).await
     }
 
     async fn upsert_issue_state(
@@ -1656,13 +1696,13 @@ fn push_stickiness_activity(
     q: &StickinessQuery<'_>,
 ) {
     qb.push(
-        "WITH activity AS (\
+        "WITH activity AS MATERIALIZED (\
            SELECT envelope->'identity'->>'distinct_id' AS uid, \
                   date_trunc('",
     )
     .push(trunc_unit)
     .push(
-        "', ingested_at) AS period \
+        "', ingested_at AT TIME ZONE 'UTC') AS period \
            FROM raw_envelopes \
            WHERE tenant_id = ",
     )

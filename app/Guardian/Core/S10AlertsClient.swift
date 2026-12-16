@@ -8,6 +8,7 @@ struct S10Alert: Decodable, Identifiable {
     let severity: String
     let status: String
     let since_ms: Double
+    let last_eval_ms: Double?
 
     var id: [String] { [tenant_id, rule_id] }
 }
@@ -44,8 +45,10 @@ struct S10AlertsClient {
     }
 
     let origin: URL
+    private let credentialService: String
 
-    init(address: String) throws {
+    init(address: String, credentialService: String = "guardian.s10-alerts") throws {
+        self.credentialService = credentialService
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var parts = URLComponents(string: value),
               let host = parts.host?.lowercased(), !host.isEmpty,
@@ -58,6 +61,9 @@ struct S10AlertsClient {
         parts.host = host
         parts.scheme = parts.scheme?.lowercased()
         parts.path = ""
+        if (parts.scheme == "https" && parts.port == 443) || (parts.scheme == "http" && parts.port == 80) {
+            parts.port = nil
+        }
         guard let url = parts.url else { throw Failure.invalidURL }
         origin = url
     }
@@ -65,7 +71,7 @@ struct S10AlertsClient {
     private var keychainQuery: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "guardian.s10-alerts",
+            kSecAttrService as String: credentialService,
             kSecAttrAccount as String: origin.absoluteString
         ]
     }
@@ -130,7 +136,7 @@ struct S10AlertsClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(
