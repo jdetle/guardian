@@ -1,6 +1,6 @@
 {
   "name": "@jdetle/s10-node",
-  "version": "2.0.0-alpha.4",
+  "version": "2.0.0-alpha.5",
   "description": "S10 Node/Bun server SDK \u2014 v2 ingest client for /v2/envelopes",
   "license": "UNLICENSED",
   "type": "module",
@@ -23,7 +23,7 @@
     "build": "bun run build:deps && tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@jdetle/s10-schema": "2.0.0-alpha.2"
+    "@jdetle/s10-schema": "2.0.0-alpha.3"
   },
   "devDependencies": {
     "bun-types": "latest",

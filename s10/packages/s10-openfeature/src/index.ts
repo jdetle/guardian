@@ -54,6 +54,20 @@ export class SnapshotFlagClient implements FlagClient {
   }
 }
 
+export interface FlagEvaluation {
+  flag: string;
+  variant: string;
+  reason?: string;
+  context?: EvaluationContext;
+}
+
+/** flagd resolves each value type through its own method. */
+const FLAGD_METHOD = {
+  boolean: "ResolveBoolean",
+  string: "ResolveString",
+  number: "ResolveFloat",
+} as const;
+
 /**
  * HTTP-backed flag client that hits flagd's HTTP provider.
  * Falls back to snapshot on error.
@@ -65,6 +79,12 @@ export class FlagdHttpClient implements FlagClient {
     private flagdUrl: string,
     snapshotJson = "{}",
     private timeoutMs = 200,
+    /**
+     * Called with the variant flagd served, so a flag used as an experiment
+     * can be recorded: `(e) => s10.event("experiment.exposure", { experiment:
+     * e.flag, variant: e.variant, forced: false }, { distinctId: e.context?.targetingKey })`.
+     */
+    private onEvaluation?: (e: FlagEvaluation) => void,
   ) {
     this.snapshot = new SnapshotFlagClient(snapshotJson);
   }
@@ -79,7 +99,7 @@ export class FlagdHttpClient implements FlagClient {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
       const res = await fetch(
-        `${this.flagdUrl}/schema.v1.Service/ResolveBoolean`,
+        `${this.flagdUrl}/schema.v1.Service/${FLAGD_METHOD[type]}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -88,9 +108,19 @@ export class FlagdHttpClient implements FlagClient {
         },
       );
       clearTimeout(timer);
-      if (!res.ok) return defaultValue;
-      const data = (await res.json()) as { value?: T };
-      return (data.value as T) ?? defaultValue;
+      // An error status is flagd being unavailable as much as a timeout is:
+      // fall through to the snapshot rather than the caller's default.
+      if (!res.ok) throw new Error(`flagd ${res.status}`);
+      const data = (await res.json()) as { value?: T; variant?: string; reason?: string };
+      const value = typeof data.value === type ? (data.value as T) : defaultValue;
+      if (this.onEvaluation && data.variant) {
+        try {
+          this.onEvaluation({ flag, variant: data.variant, reason: data.reason, context });
+        } catch {
+          // Reporting an exposure must never change what the flag returns.
+        }
+      }
+      return value;
     } catch {
       if (type === "boolean") {
         return this.snapshot.getBooleanValue(flag, defaultValue as boolean) as Promise<T>;
@@ -121,12 +151,13 @@ export class FlagdHttpClient implements FlagClient {
 export function getClient(opts?: {
   flagdUrl?: string;
   snapshotJson?: string;
+  onEvaluation?: (e: FlagEvaluation) => void;
 }): FlagClient {
   const url =
     opts?.flagdUrl ??
     (typeof process !== "undefined" ? process.env.FLAGD_URL : undefined);
   if (url) {
-    return new FlagdHttpClient(url, opts?.snapshotJson);
+    return new FlagdHttpClient(url, opts?.snapshotJson, undefined, opts?.onEvaluation);
   }
   return new SnapshotFlagClient(opts?.snapshotJson ?? "{}");
 }

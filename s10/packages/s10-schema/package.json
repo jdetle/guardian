@@ -1,6 +1,6 @@
 {
   "name": "@jdetle/s10-schema",
-  "version": "2.0.0-alpha.2",
+  "version": "2.0.0-alpha.3",
   "description": "S10 SignalEnvelope canonical types and helpers \u2014 the v2 ingest contract",
   "license": "UNLICENSED",
   "type": "module",

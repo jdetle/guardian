@@ -7,7 +7,7 @@
     },
     "packages/s10-node": {
       "name": "@jdetle/s10-node",
-      "version": "2.0.0-alpha.4",
+      "version": "2.0.0-alpha.5",
       "dependencies": {
         "@jdetle/s10-schema": "2.0.0-alpha.2",
       },
@@ -18,11 +18,11 @@
     },
     "packages/s10-openfeature": {
       "name": "@s10/openfeature",
-      "version": "0.1.0",
+      "version": "0.1.1",
     },
     "packages/s10-schema": {
       "name": "@jdetle/s10-schema",
-      "version": "2.0.0-alpha.2",
+      "version": "2.0.0-alpha.3",
       "devDependencies": {
         "bun-types": "latest",
         "typescript": "^5",
@@ -30,7 +30,7 @@
     },
     "packages/s10-web": {
       "name": "@jdetle/s10-web",
-      "version": "2.0.0-alpha.4",
+      "version": "2.0.0-alpha.5",
       "dependencies": {
         "@jdetle/s10-schema": "2.0.0-alpha.2",
         "web-vitals": "^4.2.4",

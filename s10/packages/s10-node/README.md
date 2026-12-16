@@ -56,3 +56,26 @@ Omit unobserved measurements. Optional measurements include `queue_wait_ms`,
 `output_tokens` and `cost_usd`. Unknown rejection causes are reported as
 `unknown`. The generation list and detail API expose these failure diagnostics
 under `failure` when present. Existing generation envelopes remain valid.
+
+## Growth tracking
+
+A server handles many people at once, so say who each event is about. `identify()` sets one identity for the whole client and is only right for single-user processes.
+
+```ts
+// Payment webhook: money is recorded here, not in the browser.
+s10.vital(
+  "payment.succeeded",
+  { value: 19, currency: "USD", mrr: 19, plan: "pro" },
+  { distinctId: user.id, attribution: user.signupAttribution, experiments: user.experiments },
+);
+
+// Server-side experiment: same variant as the browser SDK for the same id.
+const variant = s10.experiment("hero_copy", ["control", "benefit"], anonymousIdFromCookie);
+
+// Daily ad spend, keyed like your utm_* links, for cost per lead and CAC.
+s10.adSpend({ source: "facebook", campaign: "launch", content: "reel_a", day: "2026-12-14", amount: 42.5, currency: "USD", clicks: 310 });
+```
+
+`attribution` is what `s10.attribution()` returned in the browser at signup. Vitals, their fixed attribute set and the experiment rules are described in the `@jdetle/s10-web` README. Report a day of ad spend once, after the platform has finished restating it: ingest keeps the first report for a (source, campaign, content, day) row.
+
+Failed batches (network error, 408, 429, 5xx) are retried up to `maxRetries` (default 3).

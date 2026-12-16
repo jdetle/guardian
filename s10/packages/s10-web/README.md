@@ -75,3 +75,84 @@ bun install
 ## Alternative: npmjs private org
 
 If you later buy an npm org that owns the `@s10` scope, change `publishConfig.registry` and `name` to `@s10/web` and drop the alias.
+
+## Growth tracking: campaigns, experiments and business vitals
+
+Everything below is opt-in at the call site and adds no network requests of its own.
+
+### Tag production, and count anonymous visitors
+
+```ts
+const s10 = createS10({
+  ingestUrl, key,
+  environment: "production",   // S10's prod-error feed only lists errors tagged prod/production
+  release: process.env.NEXT_PUBLIC_APP_VERSION,
+  anonymousDistinctId: true,   // funnels, retention and stickiness skip events with no distinct_id
+  autoEngagement: true,        // page.engaged: visible time + scroll depth per page
+});
+```
+
+### Campaign attribution
+
+Tag every link you post: `?utm_source=instagram&utm_medium=paid_social&utm_campaign=launch&utm_content=reel_a`.
+Use `utm_content` for the creative; that is the thing you are testing.
+
+The SDK records the first and the latest campaign touch per browser (from `utm_*`, an ad click id such as `fbclid`/`ttclid`/`gclid`, or an external referrer). For 30 days (`attributionWindowDays`) every event's `context.utm_*` carries the latest touch, not only the landing page view. A direct or same-site visit never overwrites a campaign.
+
+`s10.attribution()` returns `{ first, last }`. Store it with the account at signup and pass it to `@jdetle/s10-node` when a payment arrives, so revenue is credited to the campaign.
+
+### Business vitals
+
+```ts
+s10.vital("lead.captured", { label: "waitlist" });
+s10.vital("signup.completed");
+s10.vital("activation.reached", { label: "first_route_planned" });
+s10.vital("checkout.started", { plan: "pro", value: 19, currency: "USD" });
+```
+
+| Stage | Vitals |
+|---|---|
+| Acquisition | `cta.clicked`, `lead.captured` |
+| Activation | `signup.started`, `signup.completed`, `activation.reached` |
+| Revenue | `checkout.started`, `trial.started`, `subscription.started`, `subscription.changed`, `subscription.cancelled`, `payment.succeeded`, `payment.failed`, `refund.issued` |
+| Retention | `feature.used`, `feedback.submitted` |
+| Referral | `invite.sent`, `invite.accepted`, `share.clicked` |
+
+Each vital carries the same attributes every time: `stage`, `label`, `plan`, `currency`, `experiments`, first touch (`ft_source`, `ft_medium`, `ft_campaign`), last touch (`lt_source`, `lt_medium`, `lt_campaign`, `lt_content`), `landing_path`, `click_id_type`, `click_id`. `value`, `mrr`, `quantity` and `score` are measurements. The key set is fixed on purpose: ingest rejects an event name after 500 distinct attribute-key combinations, so do not add optional attributes to a vital. Send a separate `event()` instead.
+
+Record money on the server (`@jdetle/s10-node`, from the payment webhook). A browser can be closed or blocked before it reports.
+
+Without code, mark an element and its clicks are reported:
+
+```html
+<a href="/start" data-s10-event="cta.clicked" data-s10-label="hero">Plan a tour</a>
+```
+
+With `mirror` configured, vitals reach Meta and GA4 under the standard event each optimizes on (`Lead`, `CompleteRegistration`, `InitiateCheckout`, `StartTrial`, `Subscribe`, `Purchase`; `generate_lead`, `sign_up`, `begin_checkout`, `purchase`), with the s10 `signal_id` as the dedup id. Only value, currency, label and plan are shared.
+
+### Consent
+
+Mirrors fire unless consent is explicitly `false`. If you need opt-in, create the client with `consent: { analytics: false, marketing: false }` and call `s10.setConsent({ marketing: true })` from your banner. Without marketing consent the Meta mirror is skipped and `click_id` is sent empty.
+
+### Experiments
+
+```ts
+const variant = s10.experiment("hero_copy", ["control", "benefit"]);   // or { control: 9, test: 1 }
+```
+
+- The same visitor always gets the same variant; assignment is a hash of the experiment key and the anonymous id, with no network call.
+- One `experiment.exposure` event (`experiment`, `variant`, `forced`) is recorded per session. Call `experiment()` where the variant is shown, not at startup.
+- Every later vital carries `experiments`, e.g. `hero_copy=benefit`, including on pages that never call `experiment()`.
+- An ad can link to its matching page with `?s10_exp=hero_copy:benefit`. That visit is pinned for the session and its exposure has `forced: true`; leave forced exposures out when you compare variants, because they were not randomized.
+- Keys and variant names are `[A-Za-z0-9_]`, at most 64 characters. Changing variants or weights reassigns visitors: start a new key instead.
+- If the browser blocks storage, the anonymous id changes on every page load and so can the variant.
+
+**Server-rendered React:** do not branch the first render on `experiment()`. It reads browser storage, so the client's first render would differ from the server's HTML and React would discard it. Either assign on the server (`@jdetle/s10-node` `experiment()` with an id from a first-party cookie, and pass the same id here as `anonymousId`), or render every variant and show one with CSS driven by an attribute an inline script sets before first paint.
+
+### Delivery
+
+A batch that fails with a network error, 408, 429 or 5xx is sent again on the next flush, up to `maxRetries` (default 3). Ingest ignores a `signal_id` it already has, so a retry cannot double-count. A 4xx batch is dropped.
+
+### What S10 cannot answer from this data yet
+
+The events are stored and can be read with `query_signals` and `aggregate_signals`. The query API has no experiment report: funnels take step names only, with no split by `experiments` or `utm_campaign`, and do not join a visitor's anonymous id to their user id after sign-in. Conversion rate per variant needs that query work.
