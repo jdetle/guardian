@@ -145,8 +145,16 @@ test("file names, role descriptions and cited addresses are cleaned", () => {
     el(2, "a", { download: "ada.pdf" }),
     el(3, "div", { "aria-roledescription": "Ada" }),
     el(4, "blockquote", { cite: "/notes/1?token=abc" }),
+    el(5, "a", { href: "data:text/csv;base64,QWRh" }),
+    el(6, "link", { rel: "canonical", href: "/i?token=abc" }),
+    el(7, "input", { type: "hidden", value: "abc" }),
+    el(8, "div", { style: "background:url(/p.png?sig=abc)" }),
   ])));
-  const [a, div, quote] = (snap.data as any).node.childNodes;
+  const [a, div, quote, csv, canonical, hidden, signed] = (snap.data as any).node.childNodes;
+  expect(csv.attributes.href).toBe("data:");
+  expect(canonical.attributes.href).toBe("/i");
+  expect(hidden.attributes.value).toBe("***");
+  expect(signed.attributes.style).toBe("background:url(/p.png)");
   expect(a.attributes.download).toBe("*******");
   expect(div.attributes["aria-roledescription"]).toBe("***");
   expect(quote.attributes.cite).toBe("/notes/1");

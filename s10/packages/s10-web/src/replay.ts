@@ -130,6 +130,11 @@ const CSS_SOURCES = new Set([8, 13, 15]);
 const ELEMENT = 2;
 
 const CSS_DATA_URL = /url\(\s*(?:"data:[^"]*"|'data:[^']*'|data:[^)]*)\s*\)/gi;
+const CSS_URL_QUERY = /(url\(\s*["']?(?!data:)[^)"'?#]*)\?[^)"']*/gi;
+/** Schemes whose "address" is the content itself. */
+const PAYLOAD_URL = /^\s*(data|blob|javascript):/i;
+/** `<link>` kinds the player needs, cache-buster and all. */
+const ASSET_LINK = /stylesheet|preload|icon/i;
 
 interface SerializedNode {
   type: number;
@@ -159,6 +164,8 @@ export class ReplaySanitizer {
 
   url(raw: unknown): unknown {
     if (typeof raw !== "string") return raw;
+    const payload = PAYLOAD_URL.exec(raw);
+    if (payload) return `${payload[1].toLowerCase()}:`;
     const stripped = stripUrl(raw);
     try {
       return this.opts.scrubUrl ? String(this.opts.scrubUrl(stripped)) : stripped;
@@ -170,8 +177,10 @@ export class ReplaySanitizer {
 
   /** Drop images inlined in CSS, which media blocking does not reach. */
   private css(value: unknown): unknown {
-    if (this.opts.blockMedia === false) return value;
-    if (typeof value === "string") return value.replace(CSS_DATA_URL, "url()");
+    if (typeof value === "string") {
+      const unsigned = value.replace(CSS_URL_QUERY, "$1");
+      return this.opts.blockMedia === false ? unsigned : unsigned.replace(CSS_DATA_URL, "url()");
+    }
     if (Array.isArray(value)) return value.map((v) => this.css(v));
     // rrweb sends a changed style as { property: value | [value, priority] }.
     if (value && typeof value === "object") {
@@ -186,10 +195,12 @@ export class ReplaySanitizer {
       if (key === "style" || key === "_cssText") attrs[key] = this.css(attrs[key]);
       const v = attrs[key];
       if (typeof v !== "string") continue;
-      if ((nav && URL_ATTRS.has(key)) || key === "formaction" || key === "cite") attrs[key] = this.url(v);
+      const page = tag === "link" && key === "href" && !ASSET_LINK.test(String(attrs.rel ?? ""));
+      if ((nav && URL_ATTRS.has(key)) || page || key === "formaction" || key === "cite") attrs[key] = this.url(v);
       else if (key === "ping") attrs[key] = "";
-      // rrweb keeps a radio's or checkbox's value: it is the answer itself.
-      else if (key === "value" && tag === "input" && /^(radio|checkbox)$/i.test(String(attrs.type ?? ""))) {
+      // rrweb keeps some input values (radio, checkbox, hidden, file). Only a
+      // button's is interface copy.
+      else if (key === "value" && tag === "input" && !/^(submit|button|reset)$/i.test(String(attrs.type ?? ""))) {
         attrs[key] = maskText(v);
       }
       else if (this.opts.maskAllText && !unmasked && TEXT_ATTRS.has(key)) {
@@ -208,7 +219,11 @@ export class ReplaySanitizer {
       if (UNMASK_ATTR in n.attributes) unmasked = true;
       this.attributes(n.tagName, n.attributes, unmasked);
     }
-    if (unmasked && typeof n.id === "number") this.unmasked.add(n.id);
+    // A node can move out of an unmasked subtree and keep its id.
+    if (typeof n.id === "number") {
+      if (unmasked) this.unmasked.add(n.id);
+      else this.unmasked.delete(n.id);
+    }
     if (Array.isArray(n.childNodes)) for (const c of n.childNodes) this.node(c, unmasked);
   }
 
@@ -238,7 +253,8 @@ export class ReplaySanitizer {
             if (key === "style" || key === "_cssText") change.attributes[key] = this.css(change.attributes[key]);
             const v = change.attributes[key];
             if (typeof v !== "string") continue;
-            if (URL_ATTRS.has(key) && key !== "src") change.attributes[key] = this.url(v);
+            if (key === "ping") change.attributes[key] = "";
+            else if ((URL_ATTRS.has(key) && key !== "src") || PAYLOAD_URL.test(v)) change.attributes[key] = this.url(v);
             // The tag is unknown, so this may be a radio's or checkbox's answer.
             else if (key === "value") change.attributes[key] = maskText(v);
             else if (this.opts.maskAllText && !unmasked && TEXT_ATTRS.has(key)) {
@@ -259,6 +275,32 @@ export class ReplaySanitizer {
 
 function pathExcluded(pathname: string, rules: (string | RegExp)[]): boolean {
   return rules.some((r) => (typeof r === "string" ? pathname.startsWith(r) : r.test(pathname)));
+}
+
+/** Call `changed` whenever the address changes. Returns how to stop. */
+function watchNavigation(changed: () => void): () => void {
+  const history = window.history;
+  const restore: (() => void)[] = [];
+  for (const name of ["pushState", "replaceState"] as const) {
+    const original = history?.[name];
+    if (!original) continue;
+    const wrapped = function (this: History, ...args: Parameters<History["pushState"]>) {
+      original.apply(this, args);
+      changed();
+    };
+    history[name] = wrapped;
+    restore.push(() => {
+      // Something else may have wrapped it since; leave that in place.
+      if (history[name] === wrapped) history[name] = original;
+    });
+  }
+  window.addEventListener?.("popstate", changed);
+  window.addEventListener?.("hashchange", changed);
+  restore.push(() => {
+    window.removeEventListener?.("popstate", changed);
+    window.removeEventListener?.("hashchange", changed);
+  });
+  return () => restore.forEach((undo) => undo());
 }
 
 /** One answer per session, so a session is recorded whole or not at all. */
@@ -301,10 +343,20 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
   const replayId = decision.id;
   const startedAt = Date.now();
 
+  // Latched the moment the address is excluded: a router can leave again before
+  // rrweb reports what it rendered there.
+  let paused = false;
+  const check = () => {
+    if (pathExcluded(window.location.pathname, exclude)) paused = true;
+  };
+  const unwatch = watchNavigation(check);
+  check();
+
   let rrweb: typeof import("rrweb");
   try {
     rrweb = await import("rrweb");
   } catch {
+    unwatch();
     return off;
   }
 
@@ -312,9 +364,9 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
   let bufferBytes = 0;
   let totalBytes = 0;
   let seq = 0;
-  let paused = false;
   let stopped = false;
   let stopRecording: (() => void) | undefined;
+  let generation = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const flush = (unloading = false) => {
@@ -342,26 +394,29 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
     if (stopped) return;
     stopped = true;
     handle.recording = false;
-    try {
-      stopRecording?.();
-    } catch {
-      // rrweb teardown failing leaves nothing for us to clean up.
-    }
+    unwatch();
+    teardown();
     if (timer !== undefined) clearInterval(timer);
     flush();
     if (reason) client.event("replay.stopped", { replay_id: replayId, reason }, { withoutPageAddress: true });
   };
 
+  const teardown = () => {
+    // Whatever the old recorder still has batched is dropped with it.
+    generation++;
+    try {
+      stopRecording?.();
+    } catch {
+      // rrweb teardown failing leaves nothing for us to clean up.
+    }
+    stopRecording = undefined;
+  };
+
   const resume = (): boolean => {
     if (stopped || !paused || pathExcluded(window.location.pathname, exclude)) return false;
+    teardown();
     paused = false;
-    try {
-      rrweb.record.takeFullSnapshot(true);
-    } catch {
-      stop("error");
-      return false;
-    }
-    return true;
+    return record() && !paused;
   };
 
   const handle: ReplayHandle = { replayId, recording: true, resume, stop: () => stop() };
@@ -391,32 +446,40 @@ export async function startReplay(client: ReplayTransport, options: ReplayOption
     }
   };
 
-  try {
-    stopRecording = rrweb.record({
-      emit,
-      maskAllInputs: true,
-      maskTextSelector: maskAllText ? "*" : "[data-s10-mask], [data-s10-mask] *",
-      maskTextFn: (text, element) =>
-        maskAllText && element?.closest?.(`[${UNMASK_ATTR}]`) ? text : maskText(text),
-      maskInputFn: (text) => maskText(text),
-      blockSelector: [BLOCK_SELECTOR, options.blockMedia === false ? "" : MEDIA_SELECTOR, options.blockSelector ?? ""]
-        .filter(Boolean)
-        .join(", "),
-      slimDOMOptions: "all",
-      recordCanvas: false,
-      recordCrossOriginIframes: false,
-      collectFonts: false,
-      inlineImages: false,
-      sampling: { mousemove: 100, scroll: 150, input: "last", media: 800 },
-    });
-  } catch {
-    return off;
+  /** Start a recorder, which opens with a full snapshot. False if none is running. */
+  function record(): boolean {
+    const mine = ++generation;
+    try {
+      stopRecording = rrweb.record({
+        emit: (event) => {
+          if (mine === generation) emit(event);
+        },
+        maskAllInputs: true,
+        maskTextSelector: maskAllText ? "*" : "[data-s10-mask], [data-s10-mask] *",
+        maskTextFn: (text, element) =>
+          maskAllText && element?.closest?.(`[${UNMASK_ATTR}]`) ? text : maskText(text),
+        maskInputFn: (text) => maskText(text),
+        blockSelector: [BLOCK_SELECTOR, options.blockMedia === false ? "" : MEDIA_SELECTOR, options.blockSelector ?? ""]
+          .filter(Boolean)
+          .join(", "),
+        slimDOMOptions: "all",
+        recordCanvas: false,
+        recordCrossOriginIframes: false,
+        collectFonts: false,
+        inlineImages: false,
+        sampling: { mousemove: 100, scroll: 150, input: "last", media: 800 },
+      });
+    } catch {
+      return false;
+    }
+    // The first snapshot can hit a limit inside record(), before there is a
+    // teardown function for stop() to call.
+    if (stopped) teardown();
+    return !stopped && !!stopRecording;
   }
-  if (!stopRecording) return off;
-  // The first snapshot can hit a limit inside record(), before there is a
-  // teardown function for stop() to call.
-  if (stopped) {
-    stopRecording();
+
+  if (!record()) {
+    unwatch();
     return off;
   }
 
