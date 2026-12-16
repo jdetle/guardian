@@ -29,8 +29,11 @@ enum PanelSnapshot {
         client.refreshNow()
 
         if let panelPath {
-            client.loadHookStatus()
-            if CommandLine.arguments.contains("--with-disk") {
+            // Hook status and a disk scan come from the CLI looking at this machine,
+            // so a fixture render leaves them empty.
+            let live = value(after: "--guardian-dir") == nil
+            if live { client.loadHookStatus() }
+            if live && CommandLine.arguments.contains("--with-disk") {
                 client.scanDisk()
                 while client.diskScanning {
                     RunLoop.main.run(until: Date().addingTimeInterval(0.1))

@@ -523,6 +523,16 @@ fn classify(tool: &str, cmd: &str) -> Work {
         let mut rest = args.clone().peekable();
         let (mut clean, mut builds) = (false, false);
         while let Some(a) = rest.next() {
+            // An option's value can spell an action: `-scheme clean` is a build.
+            if matches!(
+                a,
+                "-scheme" | "-workspace" | "-project" | "-target" | "-configuration" | "-sdk"
+                    | "-destination" | "-derivedDataPath" | "-arch" | "-xcconfig" | "-jobs"
+                    | "-resultBundlePath"
+            ) {
+                rest.next();
+                continue;
+            }
             clean |= a == "clean";
             builds |= matches!(a, "build" | "test" | "archive" | "analyze" | "install")
                 || a.starts_with("build-")

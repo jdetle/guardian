@@ -131,7 +131,7 @@ A shield appears at the right of the menu bar; its shape follows the level (outl
 
 The dashboard's **Prod Errors** tab shows the errors happening in production right now, read from an [S10](s10/README.md) console: each open (or regressed) issue seen in the last 15 minutes, hour or day across your apps, with event and user counts, newest first. Double-click a row, or press **Open**, to go to that issue in the console. To connect it, set `S10_CONSOLE_GUARDIAN_TOKEN` on the console, then press the gear in the tab and enter the console URL and that token. Guardian keeps the token in your login Keychain, and polls once a minute only while the tab is open.
 
-Deploy the bundled S10 query service before updating its console. The feed groups open and regressed issues with `resource.environment` set to `prod` or `production`, ignoring case and surrounding spaces. Untagged telemetry is outside this feed. Existing Guardian users may need to re-enter their feed token once so it can be stored for that console address.
+Deploy the bundled S10 query service before updating its console. The feed groups open and regressed issues with `resource.environment` set to `prod` or `production` (for Sentry events, the event's own `environment`), ignoring case and surrounding spaces. Untagged telemetry is outside this feed. Existing Guardian users may need to re-enter their feed token once so it can be stored for that console address.
 
 
 It notifies you only when load becomes critical or the disk becomes critical. The app needs macOS 14 and the Swift toolchain to build; it reads `~/.guardian/` and calls `~/.guardian/guardian`, so install the daemon first.

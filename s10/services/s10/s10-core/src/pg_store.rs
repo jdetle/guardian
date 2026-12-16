@@ -100,7 +100,7 @@ impl PostgresRawStore {
     ) -> anyhow::Result<Vec<(String, IssueRow, String)>> {
         let (environment, verdict) = if production {
             (
-                "lower(btrim(coalesce(nullif(envelope->'resource'->>'environment', ''), \
+                "lower(btrim(coalesce(nullif(btrim(envelope->'resource'->>'environment'), ''), \
                      envelope->'attributes'->>'sentry.environment'))) IN ('prod', 'production')",
                 "(coalesce(s.status, 'open') = 'open' OR (s.status = 'resolved' AND max(r.ingested_at) > s.updated_at))",
             )
