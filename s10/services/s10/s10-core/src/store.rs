@@ -121,13 +121,19 @@ pub trait RawStore: Send + Sync {
         to_ms: i64,
         limit: i64,
     ) -> anyhow::Result<Vec<IssueRow>>;
-    async fn tenant_daily_volume(&self, _from_ms: i64, _to_ms: i64)
-        -> anyhow::Result<Vec<(String, i64, i64)>>
-    {
+    async fn tenant_daily_volume(
+        &self,
+        _from_ms: i64,
+        _to_ms: i64,
+    ) -> anyhow::Result<Vec<(String, i64, i64)>> {
         anyhow::bail!("grouped tenant volume is unsupported by this store")
     }
     async fn production_issues(
-        &self, tenants: &[String], from_ms: i64, to_ms: i64, limit: i64,
+        &self,
+        tenants: &[String],
+        from_ms: i64,
+        to_ms: i64,
+        limit: i64,
     ) -> anyhow::Result<Vec<(String, IssueRow, String)>> {
         let _ = (tenants, from_ms, to_ms, limit);
         anyhow::bail!("production issue queries are unsupported by this store")

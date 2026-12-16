@@ -91,11 +91,17 @@ impl PostgresRawStore {
 
 impl PostgresRawStore {
     async fn issue_rows(
-        &self, tenants: &[String], from_ms: i64, to_ms: i64, limit: i64, production: bool,
+        &self,
+        tenants: &[String],
+        from_ms: i64,
+        to_ms: i64,
+        limit: i64,
+        production: bool,
     ) -> anyhow::Result<Vec<(String, IssueRow, String)>> {
         let (environment, verdict) = if production {
             (
-                "lower(btrim(envelope->'resource'->>'environment')) IN ('prod', 'production')",
+                "lower(btrim(coalesce(nullif(envelope->'resource'->>'environment', ''), \
+                     envelope->'attributes'->>'sentry.environment'))) IN ('prod', 'production')",
                 "(coalesce(s.status, 'open') = 'open' OR (s.status = 'resolved' AND max(r.ingested_at) > s.updated_at))",
             )
         } else {
@@ -141,7 +147,9 @@ impl PostgresRawStore {
         );
 
         let mut tx = self.pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout = '15s'").execute(&mut *tx).await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
         let rows: Vec<PgRow> = sqlx::query(&sql)
             .bind(tenants)
             .bind(ms_to_dt(from_ms))
@@ -154,24 +162,29 @@ impl PostgresRawStore {
 
         rows.iter()
             .map(|r| {
-                Ok((r.try_get("tenant_id")?, IssueRow {
-                    fingerprint: r.try_get("fp").context("fp")?,
-                    title: r.try_get("title").context("title")?,
-                    count: r.try_get("n").context("n")?,
-                    first_seen_ms: r.try_get("first_ms").context("first_ms")?,
-                    last_seen_ms: r.try_get("last_ms").context("last_ms")?,
-                    affected_users: r.try_get("affected").context("affected")?,
-                    latest_signal_id: r.try_get("latest_signal_id").context("latest_signal_id")?,
-                    severity: r.try_get("severity").context("severity")?,
-                    status: r.try_get("status").context("status")?,
-                    status_updated_ms: r
-                        .try_get("status_updated_ms")
-                        .context("status_updated_ms")?,
-                }, r.try_get("occurrence_kind")?))
+                Ok((
+                    r.try_get("tenant_id")?,
+                    IssueRow {
+                        fingerprint: r.try_get("fp").context("fp")?,
+                        title: r.try_get("title").context("title")?,
+                        count: r.try_get("n").context("n")?,
+                        first_seen_ms: r.try_get("first_ms").context("first_ms")?,
+                        last_seen_ms: r.try_get("last_ms").context("last_ms")?,
+                        affected_users: r.try_get("affected").context("affected")?,
+                        latest_signal_id: r
+                            .try_get("latest_signal_id")
+                            .context("latest_signal_id")?,
+                        severity: r.try_get("severity").context("severity")?,
+                        status: r.try_get("status").context("status")?,
+                        status_updated_ms: r
+                            .try_get("status_updated_ms")
+                            .context("status_updated_ms")?,
+                    },
+                    r.try_get("occurrence_kind")?,
+                ))
             })
             .collect()
     }
-
 }
 
 #[async_trait]
@@ -876,7 +889,9 @@ impl RawStore for PostgresRawStore {
         let trunc_unit = granularity_trunc(q.granularity)?;
 
         let mut tx = self.pool.begin().await.context("stickiness tx begin")?;
-        sqlx::query("SET LOCAL statement_timeout = '30s'").execute(&mut *tx).await?;
+        sqlx::query("SET LOCAL statement_timeout = '30s'")
+            .execute(&mut *tx)
+            .await?;
         let mut qb = QueryBuilder::<Postgres>::new("");
         push_stickiness_activity(&mut qb, trunc_unit, q);
         qb.push(
@@ -886,7 +901,11 @@ impl RawStore for PostgresRawStore {
              SELECT true, EXTRACT(EPOCH FROM period)::bigint * 1000, count(*)
              FROM activity GROUP BY period ORDER BY series, bucket",
         );
-        let rows = qb.build().fetch_all(&mut *tx).await.context("stickiness query")?;
+        let rows = qb
+            .build()
+            .fetch_all(&mut *tx)
+            .await
+            .context("stickiness query")?;
         tx.commit().await?;
         let mut histogram = Vec::new();
         let mut period_active = Vec::new();
@@ -981,15 +1000,23 @@ impl RawStore for PostgresRawStore {
         to_ms: i64,
         limit: i64,
     ) -> anyhow::Result<Vec<IssueRow>> {
-        Ok(self.issue_rows(&[tenant.to_owned()], from_ms, to_ms, limit, false).await?
-            .into_iter().map(|(_, issue, _)| issue).collect())
+        Ok(self
+            .issue_rows(&[tenant.to_owned()], from_ms, to_ms, limit, false)
+            .await?
+            .into_iter()
+            .map(|(_, issue, _)| issue)
+            .collect())
     }
 
-    async fn tenant_daily_volume(&self, from_ms: i64, to_ms: i64)
-        -> anyhow::Result<Vec<(String, i64, i64)>>
-    {
+    async fn tenant_daily_volume(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<Vec<(String, i64, i64)>> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout = '15s'").execute(&mut *tx).await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
         let rows = sqlx::query_as(
             "SELECT tenant_id, floor(EXTRACT(EPOCH FROM ingested_at) / 86400)::bigint AS day, count(*)
              FROM raw_envelopes WHERE ingested_at >= $1 AND ingested_at < $2 GROUP BY tenant_id, day",
@@ -999,7 +1026,11 @@ impl RawStore for PostgresRawStore {
     }
 
     async fn production_issues(
-        &self, tenants: &[String], from_ms: i64, to_ms: i64, limit: i64,
+        &self,
+        tenants: &[String],
+        from_ms: i64,
+        to_ms: i64,
+        limit: i64,
     ) -> anyhow::Result<Vec<(String, IssueRow, String)>> {
         self.issue_rows(tenants, from_ms, to_ms, limit, true).await
     }

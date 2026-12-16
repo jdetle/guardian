@@ -62,9 +62,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/bugs", get(handlers::bugs))
         .route("/v1/alerts", get(handlers::alerts))
         .route("/v1/issues", get(handlers::issues))
-        .route("/v1/issues/production", axum::routing::post(handlers::production_issues))
-        .route("/v1/bug-occurrences/:signal_id", get(handlers::bug_occurrence))
-        .route("/v1/tenant-daily-volume", get(handlers::tenant_daily_volume))
+        .route(
+            "/v1/issues/production",
+            axum::routing::post(handlers::production_issues),
+        )
+        .route(
+            "/v1/bug-occurrences/:signal_id",
+            get(handlers::bug_occurrence),
+        )
+        .route(
+            "/v1/tenant-daily-volume",
+            get(handlers::tenant_daily_volume),
+        )
         .route("/v1/issues/state", post(handlers::set_issue_state))
         .route("/v1/log-signals", get(handlers::log_signals))
         .route("/v1/logs", get(handlers::tenant_logs))

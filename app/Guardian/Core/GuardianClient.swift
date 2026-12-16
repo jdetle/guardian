@@ -47,6 +47,10 @@ final class GuardianClient: ObservableObject {
     @Published private(set) var promptControlError: String?
 
     private let guardianDir: URL
+    /// The CLI this app runs: always the installed one. `guardianDir` can be a snapshot
+    /// fixture, which is data only, and nothing it brought with it is ever executed.
+    private let cliURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".guardian/guardian")
     private let stateFileURL: URL
     private let queueFileURL: URL
     private let dbPath: String
@@ -186,7 +190,7 @@ final class GuardianClient: ObservableObject {
     /// newer report is already shown, or with a guardian too old to keep one.
     func loadSavedDiskScan() {
         guard diskReport == nil, !diskScanning else { return }
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         savedScanQueue.async {
             let process = Process()
             process.executableURL = executable
@@ -219,7 +223,7 @@ final class GuardianClient: ObservableObject {
         guard !diskScanning else { return }
         diskScanning = true
         diskScanError = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         scanQueue.async {
             let process = Process()
             process.executableURL = executable
@@ -252,7 +256,7 @@ final class GuardianClient: ObservableObject {
 
     func runPromptControl(_ arguments: [String]) {
         promptControlError = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         promptControlQueue.async {
             let process = Process()
             process.executableURL = executable
@@ -287,7 +291,7 @@ final class GuardianClient: ObservableObject {
         guard deletingPaths.isEmpty, !chosen.isEmpty else { return }
         deletingPaths = Set(chosen.map(\.path))
         deleteMessage = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         // Not the scan queue: a delete must not wait behind a scan that is running.
         deleteQueue.async {
             let process = Process()
@@ -335,7 +339,7 @@ final class GuardianClient: ObservableObject {
     /// which files would be committed, to which branch, pushed where. Changes nothing.
     /// `completion` runs on the main queue; nil when the command could not be run.
     func planSave(_ target: DiskTarget, completion: @escaping (SavePlanResult?) -> Void) {
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         deleteQueue.async {
             let data = Self.run(executable, ["disk", "save", "--plan", "--json", target.path])
             let result = data.flatMap { try? JSONDecoder().decode([SavePlanResult].self, from: $0) }?.first
@@ -351,7 +355,7 @@ final class GuardianClient: ObservableObject {
         guard deletingPaths.isEmpty else { return }
         deletingPaths = [target.path]
         deleteMessage = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         deleteQueue.async {
             let data = Self.run(
                 executable,
@@ -525,7 +529,7 @@ final class GuardianClient: ObservableObject {
 
     /// Ask the CLI how each agent's hooks stand.
     func loadHookStatus() {
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         sessionsQueue.async {
             let data = Self.run(executable, ["hooks", "status", "--json"])
             let status = data.flatMap { try? JSONDecoder().decode([HookClientStatus].self, from: $0) } ?? []
@@ -543,7 +547,7 @@ final class GuardianClient: ObservableObject {
         guard !installingHooks else { return }
         installingHooks = true
         hookMessage = nil
-        let executable = guardianDir.appendingPathComponent("guardian")
+        let executable = cliURL
         let arguments = ["hooks", "install"] + (clients.isEmpty ? ["--upgrade"] : clients.map { "--" + $0 })
         sessionsQueue.async {
             let ran = Self.run(executable, arguments) != nil

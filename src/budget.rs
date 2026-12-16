@@ -117,7 +117,8 @@ impl Band {
             if !sustained || self.severe >= 3 {
                 self.level = raw
             } else if self.warning >= 3 {
-                self.level = Constrained
+                // Never a step down: recovery has its own ten-second wait.
+                self.level = self.level.max(Constrained)
             }
         }
         self.level
@@ -492,7 +493,6 @@ fn classify(tool: &str, cmd: &str) -> Work {
     if cmd
         .split_whitespace()
         .any(|a| matches!(a, "--help" | "-h" | "--version" | "--dry-run"))
-        || cmd.starts_with("xcodebuild clean")
     {
         return Light;
     }
@@ -517,6 +517,20 @@ fn classify(tool: &str, cmd: &str) -> Work {
         || (matches!(bin, "python" | "python3") && args.next_if_eq(&"-m").is_some())
     {
         bin = args.next().unwrap_or("")
+    }
+    // A clean that builds nothing frees disk, wherever the action sits.
+    if bin == "xcodebuild" {
+        let mut rest = args.clone().peekable();
+        let (mut clean, mut builds) = (false, false);
+        while let Some(a) = rest.next() {
+            clean |= a == "clean";
+            builds |= matches!(a, "build" | "test" | "archive" | "analyze" | "install")
+                || a.starts_with("build-")
+                || a.starts_with("test-");
+        }
+        if clean && !builds {
+            return Light;
+        }
     }
     let mut action = args.next().unwrap_or("");
     if matches!(
@@ -702,7 +716,9 @@ fn evaluate(dir: &Path, client: &str, event: &str, v: &Value) -> Option<String> 
             };
             let restricted = !lightweight && (disk || full || capped || serial.is_some());
             let pause = snoozed(dir, now);
-            let deny = restricted && !pause && blocking(dir) && b.profile != Profile::Advisory;
+            // The older `deny_subagents_on` setting holds whatever the profile says.
+            let enforced = b.profile != Profile::Advisory || (agent && b.legacy_deny);
+            let deny = restricted && !pause && blocking(dir) && enforced;
             let why = if disk {
                 "Storage budget reached"
             } else if capped {
