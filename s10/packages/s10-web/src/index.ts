@@ -462,7 +462,8 @@ export function serializeDom(
 // ── SDK client ────────────────────────────────────────────────────────────────
 
 export interface S10Client {
-  event(name: string, attrs?: Record<string, unknown>): void;
+  /** `withoutPageAddress`: send no URL, path or referrer, and do not mirror it. */
+  event(name: string, attrs?: Record<string, unknown>, opts?: { withoutPageAddress?: boolean }): void;
   identify(userId: string, traits?: Record<string, unknown>): void;
   page(name?: string, attrs?: Record<string, unknown>): void;
   bug(err: Error, ctx?: Record<string, unknown>): void;
@@ -667,6 +668,15 @@ class S10ClientImpl implements S10Client {
     this._breadcrumbs.push(b);
   }
 
+  /** The device only: campaign values come from the address too. */
+  private addresslessContext(): SignalEnvelope["context"] {
+    return Object.fromEntries(
+      Object.entries(this.buildContext() ?? {}).filter(
+        ([k]) => !["current_url", "pathname", "referrer"].includes(k) && !k.startsWith("utm_"),
+      ),
+    );
+  }
+
   private enqueue(kind: SignalKind, partial: Partial<SignalEnvelope>): SignalEnvelope {
     if (this.destroyed) return null as unknown as SignalEnvelope;
 
@@ -709,16 +719,18 @@ class S10ClientImpl implements S10Client {
     if (Date.now() >= this.backoffUntil) void this.flush();
   }
 
-  event(name: string, attrs?: Record<string, unknown>): void {
+  event(name: string, attrs?: Record<string, unknown>, opts: { withoutPageAddress?: boolean } = {}): void {
     const env = this.enqueue("event", {
       name,
+      // Ad platforms read the address themselves, so such an event is not mirrored below.
+      ...(opts.withoutPageAddress ? { context: this.addresslessContext() } : {}),
       attributes: attrs
         ? Object.fromEntries(
             Object.entries(attrs).map(([k, v]) => [k, v as string | number | boolean | null])
           )
         : undefined,
     });
-    if (this.config.mirror && env) {
+    if (this.config.mirror && env && !opts.withoutPageAddress) {
       mirrorEvent(
         name,
         attrs ?? {},
@@ -845,7 +857,7 @@ class S10ClientImpl implements S10Client {
     const resource = this.resource();
     // No page address: it would undo the caller's own URL scrubbing, and by
     // send time the visitor may be on a page the payload was never about.
-    const { current_url, pathname, referrer, ...context } = this.buildContext() ?? {};
+    const context = this.addresslessContext();
     const env = buildEnvelope({
       kind: "raw",
       name,
@@ -870,12 +882,12 @@ class S10ClientImpl implements S10Client {
       if (opts.unloading) {
         // The page is going away: no time to compress. Browsers refuse
         // keepalive bodies over 64 KB, so only small payloads can outlive it.
-        void fetch(url, { method: "POST", headers, body: line, keepalive: line.length < 60_000 }).catch(() => {});
+        void fetch(url, { method: "POST", referrerPolicy: "no-referrer", headers, body: line, keepalive: line.length < 60_000 }).catch(() => {});
         return true;
       }
       const compressed = await gzipString(line);
       if (compressed) headers["Content-Encoding"] = "gzip";
-      const res = await fetch(url, { method: "POST", headers, body: (compressed ?? line) as BodyInit });
+      const res = await fetch(url, { method: "POST", referrerPolicy: "no-referrer", headers, body: (compressed ?? line) as BodyInit });
       return res.ok;
     } catch (e) {
       if (this.config.debug) console.warn("[s10] raw send failed", e);
@@ -1088,6 +1100,7 @@ class S10ClientImpl implements S10Client {
 
       const res = await fetch(url, {
         method: "POST",
+        referrerPolicy: "no-referrer",
         headers,
         body: body as BodyInit,
         keepalive: true,
@@ -1144,6 +1157,7 @@ class S10ClientImpl implements S10Client {
       // network failure never surfaces as an unhandled rejection.
       void fetch(url, {
         method: "POST",
+        referrerPolicy: "no-referrer",
         headers: {
           Authorization: `Bearer ${this.config.key}`,
           "Content-Type": "application/x-ndjson",

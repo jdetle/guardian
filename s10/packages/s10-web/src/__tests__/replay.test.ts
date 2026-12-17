@@ -139,6 +139,27 @@ test("script-set CSS, value mutations and a marker removed with a new child are 
   expect((batch.data as any).adds[0].node.attributes.title).toBe("***");
 });
 
+test("file names, role descriptions and cited addresses are cleaned", () => {
+  const s = new ReplaySanitizer({ maskAllText: true });
+  const snap = s.event(snapshot(el(1, "body", {}, [
+    el(2, "a", { download: "ada.pdf" }),
+    el(3, "div", { "aria-roledescription": "Ada" }),
+    el(4, "blockquote", { cite: "/notes/1?token=abc" }),
+    el(5, "a", { href: "data:text/csv;base64,QWRh" }),
+    el(6, "link", { rel: "canonical", href: "/i?token=abc" }),
+    el(7, "input", { type: "hidden", value: "abc" }),
+    el(8, "div", { style: "background:url(/p.png?sig=abc)" }),
+  ])));
+  const [a, div, quote, csv, canonical, hidden, signed] = (snap.data as any).node.childNodes;
+  expect(csv.attributes.href).toBe("data:");
+  expect(canonical.attributes.href).toBe("/i");
+  expect(hidden.attributes.value).toBe("***");
+  expect(signed.attributes.style).toBe("background:url(/p.png)");
+  expect(a.attributes.download).toBe("*******");
+  expect(div.attributes["aria-roledescription"]).toBe("***");
+  expect(quote.attributes.cite).toBe("/notes/1");
+});
+
 test("outside a browser, replay does not start and does not throw", async () => {
   const g = globalThis as Record<string, any>;
   const saved = { window: g.window, document: g.document };

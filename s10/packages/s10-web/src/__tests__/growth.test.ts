@@ -362,3 +362,10 @@ describe("delivery", () => {
     expect(sent).toHaveLength(1);
   });
 });
+
+test("an event sent without the page address carries no URL, path or referrer", () => {
+  const s10 = make();
+  s10.event("replay.started", { replay_id: "r" }, { withoutPageAddress: true });
+  const context = s10.peekQueue().find((e: SignalEnvelope) => e.name === "replay.started")!.context!;
+  expect([context.current_url, context.pathname, context.referrer]).toEqual([undefined, undefined, undefined]);
+});
