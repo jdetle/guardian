@@ -1,3 +1,4 @@
+import { Investigation } from "@/app/components/Investigation";
 import { BarChart, DataTable, EmptyState, ErrorState, type BarDatum } from "@/app/components/charts";
 import { AiOperationPanel } from "@/app/components/AiOperationPanel";
 import { LlmOperationsPanel } from "@/app/components/LlmOperationsPanel";
@@ -220,7 +221,11 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
           </form>
           {lookupMessage && <p role="status">{lookupMessage}</p>}
           {match && typeof match === "object" && (
-            <AiOperationPanel operation={match.operation_trace} selectedId={match.matched_signal_id} selectedHref={matchHref} />
+            <>
+              <AiOperationPanel operation={match.operation_trace} selectedId={match.matched_signal_id} selectedHref={matchHref} />
+              <Investigation step={match.operation_trace?.steps.find(s => s.signal_id === match.matched_signal_id)}
+                scope={scope} range={cohortRange} requestId={requestId} />
+            </>
           )}
           {generationId && (detail
             ? <AiOperationPanel operation={detail.operation_trace ?? null} selectedId={generationId} />

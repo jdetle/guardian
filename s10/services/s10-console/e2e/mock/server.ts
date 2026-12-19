@@ -166,12 +166,21 @@ async function handle(req: Request): Promise<Response> {
   if (unauth) return unauth;
   const p = principalOf(req);
 
+  if (path === "/v1/correlate" && url.searchParams.get("trace_id") === "trace-a" &&
+      url.searchParams.get("tenant_id") === "rust-blog" && p.role !== "viewer") {
+    return json({ meta: { anchor: { type: "trace_id", value: "trace-a" } },
+      data: { by_kind: { log: [{ kind: "log", tenant_id: "rust-blog", ingested_at_ms: Date.now(),
+        envelope: { name: "Provider throttled. Retrying once.", body: "private mock payload" } }] },
+        summary: { total: 1, kind_breakdown: { log: 1 } } } });
+  }
+
   if (path === "/v1/llm/operations" && req.method === "GET") {
     const tenant = p.role === "operator" ? url.searchParams.get("tenant") : p.tenant;
     if (tenant !== "rust-blog" || url.searchParams.get("provider_request_id") !== "req-first/429") {
       return json({ error: "not_found" }, 404);
     }
     const attempt = {
+      service: "generator", operation: "summarize", release: "v2",
       name: "ai.generation",
       provider_latency_ms: 40,
       queue_wait_ms: null,
@@ -209,6 +218,13 @@ async function handle(req: Request): Promise<Response> {
       service: "generator", operation: "summarize", release: "v2", model: "claude-haiku-4-5",
     };
     const groupBy = url.searchParams.get("group_by") ?? "service";
+    if (groupBy === "release" && url.searchParams.get("service") === "generator" &&
+        url.searchParams.get("operation") === "summarize") {
+      return json({ totals: metrics, groups: [
+        { key: "v1", metrics: { ...metrics, retry_operations: 0, recovered: 0 }, sample_traces: [] },
+        { key: "v2", metrics, sample_traces: [] },
+      ] });
+    }
     return json({
       totals: metrics,
       groups: [{

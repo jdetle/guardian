@@ -495,7 +495,7 @@ export type LlmOperationReport = {
 };
 
 export async function fetchLlmOperations(
-  opts: { fromMs: number; toMs: number; groupBy: LlmOperationDim },
+  opts: { fromMs: number; toMs: number; groupBy: LlmOperationDim; service?: string; operation?: string },
   scope?: Scope,
 ): Promise<LlmOperationReport> {
   const params = new URLSearchParams({
@@ -503,6 +503,8 @@ export async function fetchLlmOperations(
     to_ms: String(opts.toMs),
     group_by: opts.groupBy,
   });
+  if (opts.service) params.set("service", opts.service);
+  if (opts.operation) params.set("operation", opts.operation);
   const tenant = effectiveTenantId(scope);
   if (tenant) params.set("tenant", tenant);
   return call<LlmOperationReport>(`/v1/llm/operation-metrics?${params}`, {
@@ -587,6 +589,9 @@ export async function fetchGenerations(
 }
 
 export type AiOperationStep = {
+  service?: string | null;
+  operation?: string | null;
+  release?: string | null;
   signal_id: string;
   name: "ai.operation" | "ai.queue" | "ai.generation" | "ai.tool";
   trace_id: string | null;

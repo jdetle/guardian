@@ -307,6 +307,16 @@ pub struct OperationReport {
 }
 
 pub fn report(rows: Vec<OperationSignal>, group_by: OperationDimension) -> OperationReport {
+    scoped_report(rows, group_by, None, None)
+}
+
+/// Select complete operations by their final attempt, keeping retry costs together.
+pub fn scoped_report(
+    rows: Vec<OperationSignal>,
+    group_by: OperationDimension,
+    service: Option<&str>,
+    operation: Option<&str>,
+) -> OperationReport {
     let mut operations: BTreeMap<(String, String), Vec<OperationSignal>> = BTreeMap::new();
     let mut signals = HashSet::new();
     for row in rows {
@@ -324,12 +334,20 @@ pub fn report(rows: Vec<OperationSignal>, group_by: OperationDimension) -> Opera
         let (roots, attempts) =
             signals.split_at(signals.partition_point(|span| span.attempt.is_none()));
         let root = roots.last();
+        if attempts.is_empty() && (service.is_some() || operation.is_some()) {
+            continue;
+        }
         // Model fallbacks are charged to the last attempt's model so each
         // operation and all its spending belong to exactly one group.
-        let dimension = attempts
-            .last()
-            .or(root)
-            .map_or("", |span| span.dimension(group_by));
+        let Some(representative) = attempts.last().or(root) else {
+            continue;
+        };
+        if service.is_some_and(|s| s != representative.service)
+            || operation.is_some_and(|o| o != representative.operation)
+        {
+            continue;
+        }
+        let dimension = representative.dimension(group_by);
         totals.add(root, attempts);
         groups
             .entry(dimension.to_owned())
@@ -357,4 +375,36 @@ pub fn report(rows: Vec<OperationSignal>, group_by: OperationDimension) -> Opera
         totals: totals.finish(),
         groups,
     }
+}
+
+#[test]
+fn final_attempt_filters_exclude_root_only_operations() {
+    let root = || {
+        OperationSignal::from_envelope(
+            "demo".into(),
+            "root".into(),
+            &serde_json::json!({
+                "name":"ai.operation", "attributes":{"ai.operation_id":"op"},
+                "resource":{"service_name":"generator"}
+            }),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        report(vec![root()], OperationDimension::Release)
+            .totals
+            .operations,
+        1
+    );
+    assert_eq!(
+        scoped_report(
+            vec![root()],
+            OperationDimension::Release,
+            Some("generator"),
+            None
+        )
+        .totals
+        .operations,
+        0
+    );
 }

@@ -429,6 +429,8 @@ pub async fn llm_cost(
 
 #[derive(Debug, Deserialize)]
 pub struct LlmOperationsParams {
+    service: Option<String>,
+    operation: Option<String>,
     tenant: Option<String>,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
@@ -479,7 +481,7 @@ pub async fn llm_operations(
     headers: HeaderMap,
     Query(params): Query<LlmOperationsParams>,
 ) -> Result<Json<s10_core::llm_operations::OperationReport>, (StatusCode, Json<Value>)> {
-    use s10_core::llm_operations::{report, OperationDimension};
+    use s10_core::llm_operations::{scoped_report, OperationDimension};
 
     let principal = resolve(&headers, &state.config)?;
     let tenant_id = generations_tenant(&principal, params.tenant.as_deref())?;
@@ -515,9 +517,11 @@ pub async fn llm_operations(
         .operation_signals(&query)
         .await
         .map_err(db_error)?;
-    Ok(Json(report(
+    Ok(Json(scoped_report(
         attempts,
         params.group_by.unwrap_or(OperationDimension::Service),
+        params.service.as_deref(),
+        params.operation.as_deref(),
     )))
 }
 
@@ -979,6 +983,9 @@ fn ai_operation_step(row: &EnvelopeRow) -> Option<Value> {
     let attempt = env.pointer("/attributes/ai.attempt");
     let attempt = attempt.and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
     Some(json!({
+        "service": env.pointer("/resource/service_name").and_then(Value::as_str),
+        "release": env.pointer("/resource/service_version").and_then(Value::as_str),
+        "operation": ai_attribute(&env, "ai.operation"),
         "name": name,
         "signal_id": row.signal_id,
         "trace_id": env.pointer("/trace_context/trace_id").and_then(Value::as_str),

@@ -138,3 +138,23 @@ trace and parent IDs, scrubbed span name, kind, status and millisecond timing.
 Do not put sensitive text in names. Arbitrary attributes, links, status text and
 events are omitted. Invalid spans are counted in OTLP partial success. Old
 encoded trace blobs are not backfilled. See the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/).
+
+## Pilot task — investigate a recovered retry
+
+In the console mock walkthrough, open LLM → generations for rust-blog and find
+provider request `req-first/429`. Identify the failed attempt and final outcome.
+Compare retries across v1 and v2 for the same service and operation, check the
+trace log and open the permalink. The permalink includes the request ID, tenant,
+role and fixed time range. Share it only with authorized teammates.
+
+Review the synthetic retry case and download the JSON. Feed its two mocked
+responses into your retry test and compare the resulting attempt count, outcome
+and duplicate tool calls with the expected values. The example is a template
+for 429 handling, not a replay of a production request.
+
+On live data, comparison requires service name, service version and ai.operation
+on generation spans. Operations are assigned to their last attempt. The table
+shows associations within one window, not proof that a release caused an error.
+Trace correlation reads up to 200 signals and displays up to ten log titles.
+Run the mocked workflow with `bunx playwright test e2e/ai-operation.spec.ts --project=console`
+in `services/s10-console` after installing its dependencies and Chromium.
