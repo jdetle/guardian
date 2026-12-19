@@ -16,6 +16,7 @@ import {
   aggregateEnvelopes,
   fetchCorrelation,
   fetchLlmCost,
+  evalTile,
   fetchTrace,
   health,
   listTenants,
@@ -250,4 +251,15 @@ describe("redacted-row handling", () => {
     expect(rows[0].envelope).toBeUndefined();
     expect(rows[0].route).toBe("/u/:id");
   });
+});
+
+test("eval summary distinguishes missing data, outage and the full window", async () => {
+  const load = () => evalTile({ fromMs: 1, toMs: 2 }, { role: "tenant_admin", tenant: "rust-blog" });
+  responder = () => jsonResponse({ passed: 250, failed: 50, unscored: 20, errors: 0 });
+  expect(await load()).toMatchObject({ value: "83.3%", detail: expect.stringContaining("93.8% coverage") });
+  expect(calls[0].url).toContain("tenant=rust-blog");
+  responder = () => jsonResponse({ passed: 0, failed: 0, unscored: 0, errors: 0 });
+  expect((await load()).value).toBe("—");
+  responder = () => jsonResponse({}, 503);
+  expect((await load()).value).toBe("Unavailable");
 });

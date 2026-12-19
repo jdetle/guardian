@@ -350,3 +350,47 @@ async fn llm_operation_metrics_reject_invalid_windows() {
         assert_eq!(body["error"], "invalid_window");
     }
 }
+
+#[tokio::test]
+async fn eval_totals_cover_the_full_window_and_enforce_scope() {
+    let app = App::spawn().await;
+    for i in 0..320 {
+        let attrs = if i < 250 {
+            serde_json::json!({"pass":true})
+        } else if i < 300 {
+            serde_json::json!({"outcome":"fail"})
+        } else {
+            serde_json::json!({"score":0.6})
+        };
+        app.store
+            .seed(
+                "acme",
+                "eval",
+                serde_json::json!({"name":"qa","attributes":attrs}),
+            )
+            .await;
+    }
+    app.store
+        .seed(
+            "other",
+            "eval",
+            serde_json::json!({"attributes":{"outcome":"error"}}),
+        )
+        .await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let path = format!("/v1/llm/evals?from_ms={}&to_ms={}", now - 60000, now + 1000);
+    for key in [QUERY, VIEWER_U1] {
+        let (code, data) = app.get(key, &path).await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            data,
+            serde_json::json!({"passed":250,"failed":50,"unscored":20,"errors":0})
+        );
+        assert_eq!(app.get(key, &format!("{path}&tenant=other")).await.0, 403);
+    }
+    assert_eq!(app.get(ADMIN, &path).await.1["errors"], 1);
+    assert_eq!(
+        app.get(ADMIN, &format!("{path}&suite=missing")).await.1["passed"],
+        0
+    );
+}

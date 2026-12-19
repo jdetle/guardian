@@ -11,6 +11,7 @@ import {
   fetchGenerations,
   lookupProviderRequest,
   fetchLlmCost,
+  evalTile,
   fetchLlmOperations,
   LLM_OPERATION_DIMS,
   queryEnvelopes,
@@ -128,9 +129,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
     overview ? queryEnvelopes({ ...range, kind: "event", name: "ai.usage", limit: 50, order: "newest" }, scope).catch(
       () => [] as EnvelopeRow[],
     ) : [],
-    showSummary ? queryEnvelopes({ ...range, kind: "eval", limit: 200, order: "newest" }, scope).catch(
-      () => [] as EnvelopeRow[],
-    ) : [],
+    showSummary ? evalTile(range, scope) : null,
     overview ? aggregateEnvelopes({ ...range, kind: "eval", limit: 50 }, "name", scope).catch(() => []) : [],
     !showSummary ? null : fetchLlmOperations({ ...range, groupBy: operationGroup }, scope).catch(() => null),
   ]);
@@ -160,18 +159,6 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
     ];
   });
 
-  // Eval pass/fail summary — read a structured `pass` attribute or `score`.
-  let pass = 0;
-  let fail = 0;
-  for (const e of evals) {
-    const env = obj(e.envelope);
-    const attrs = obj(env.attributes);
-    const passed = attrs.pass === true || attrs.pass === "true" || attrs.outcome === "pass";
-    if (passed) pass += 1;
-    else fail += 1;
-  }
-  const evalTotal = pass + fail;
-  const passRate = evalTotal > 0 ? ((pass / evalTotal) * 100).toFixed(1) : "0.0";
   const evalBars: BarDatum[] = (evalByName ?? []).map((g, i) => ({
     key: g.key || "(unnamed)",
     count: g.count,
@@ -215,7 +202,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
         <StatTile label="Total spend" icon="ask" value={usd(totals.cost_usd)} accent="var(--c-olive)" sub={<span className="muted">{winLabel} window</span>} />
         <StatTile label="Total tokens" icon="signals" value={nfShort(totals.total_tokens)} sub={<span className="muted">input + output</span>} />
         <StatTile label="LLM calls" icon="database" value={nf(totals.calls)} sub={<span className="muted">ai.usage events</span>} />
-        <StatTile label="Eval pass rate" icon="bug" value={passRate} unit="%" accent={fail > 0 ? "var(--c-clay)" : "var(--ok)"} sub={<span className="muted">{nf(pass)}/{nf(evalTotal)} passed</span>} />
+        <StatTile label="Eval pass rate" icon="bug" value={evals?.value ?? "—"} sub={<span className="muted">{evals?.detail}</span>} />
       </div>
       ) : null}
 

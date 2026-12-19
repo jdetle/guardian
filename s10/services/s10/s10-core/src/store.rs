@@ -5,11 +5,32 @@ use async_trait::async_trait;
 
 use crate::raw_row::{RawEnvelopeRejectionRow, RawEnvelopeRow, ScrubEventRow};
 
+#[derive(Default, Debug, PartialEq, serde::Serialize)]
+pub struct EvalSummary {
+    pub passed: i64,
+    pub failed: i64,
+    pub unscored: i64,
+    pub errors: i64,
+}
+
+pub struct EvalWindow {
+    pub tenant: Option<String>,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub suite: Option<String>,
+    pub operation: Option<String>,
+    pub release: Option<String>,
+}
+
 // async_trait marks its generated futures #[must_use]; newer clippy flags
 // that as doubled up. Nothing to fix on our side.
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait RawStore: Send + Sync {
+    async fn eval_summary(
+        &self,
+        window: &crate::store::EvalWindow,
+    ) -> anyhow::Result<crate::store::EvalSummary>;
     async fn ping(&self) -> anyhow::Result<()>;
     async fn insert_raw(&self, row: &RawEnvelopeRow) -> anyhow::Result<()>;
     async fn insert_rejection(&self, row: &RawEnvelopeRejectionRow) -> anyhow::Result<()>;

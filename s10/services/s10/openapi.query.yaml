@@ -639,6 +639,34 @@ paths:
 
   # ── LLM ────────────────────────────────────────────────────────────────────
 
+  /v1/llm/evals:
+    get:
+      summary: Full-window eval counts by ingestion time, scoped to the caller
+      parameters:
+        - { name: from_ms, in: query, required: true, schema: { type: integer, format: int64 } }
+        - { name: to_ms, in: query, required: true, schema: { type: integer, format: int64 } }
+        - { name: tenant, in: query, schema: { type: string } }
+        - { name: suite, in: query, schema: { type: string } }
+        - { name: operation, in: query, schema: { type: string } }
+        - { name: release, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Counts in [from_ms, to_ms) up to 366 days. Scores alone have no implied pass threshold.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passed, failed, unscored, errors]
+                properties:
+                  passed: { type: integer }
+                  failed: { type: integer }
+                  unscored: { type: integer }
+                  errors: { type: integer }
+        '401': { description: Missing or invalid credential }
+        '502': { description: Summary unavailable or timed out }
+        '403': { description: Outside tenant scope }
+        '400': { description: Invalid window }
+
   /v1/llm/cost:
     get:
       tags: [llm]

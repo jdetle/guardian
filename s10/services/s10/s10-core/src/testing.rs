@@ -179,6 +179,51 @@ impl RawStore for MemoryStore {
         Ok(out.into_iter().skip(offset).take(limit).collect())
     }
 
+    async fn eval_summary(
+        &self,
+        window: &crate::store::EvalWindow,
+    ) -> anyhow::Result<crate::store::EvalSummary> {
+        let mut summary = crate::store::EvalSummary::default();
+        for row in self.rows.lock().await.iter() {
+            if row.kind != "eval"
+                || !(window.from_ms..window.to_ms).contains(&row.ingested_at_ms)
+                || window.tenant.as_ref().is_some_and(|t| t != &row.tenant_id)
+            {
+                continue;
+            }
+            let env: serde_json::Value = serde_json::from_str(&row.envelope)?;
+            let attrs = &env["attributes"];
+            if window.suite.as_ref().is_some_and(|s| env["name"] != *s)
+                || window
+                    .operation
+                    .as_ref()
+                    .is_some_and(|s| attrs["ai.operation"] != *s)
+                || window
+                    .release
+                    .as_ref()
+                    .is_some_and(|s| env["resource"]["service_version"] != *s)
+            {
+                continue;
+            }
+            let pass = &attrs["pass"];
+            let outcome = attrs["outcome"].as_str();
+            if outcome == Some("error") {
+                summary.errors += 1;
+            } else if pass == true || pass == "true" {
+                summary.passed += 1;
+            } else if pass == false || pass == "false" {
+                summary.failed += 1;
+            } else {
+                match outcome {
+                    Some("pass") => summary.passed += 1,
+                    Some("fail") => summary.failed += 1,
+                    _ => summary.unscored += 1,
+                }
+            }
+        }
+        Ok(summary)
+    }
+
     async fn operation_signals(
         &self,
         q: &EnvelopeQuery,
