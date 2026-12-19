@@ -14,12 +14,7 @@ import type { TraceNode } from "@/lib/s10";
 
 import { buildForest, type TreeNode } from "@/lib/trace-tree";
 
-function durationMs(n: TraceNode): number | null {
-  if (n.start_time == null || n.end_time == null) return null;
-  // Span times may be ns or ms; normalize ns→ms when the value is implausibly large.
-  const span = n.end_time - n.start_time;
-  return span > 1e12 ? Math.round(span / 1e6) : span;
-}
+import { waterfall } from "@/lib/waterfall";
 
 function statusColor(status?: string | null): string {
   if (status === "Error" || status === "error") return "var(--c-clay)";
@@ -27,31 +22,40 @@ function statusColor(status?: string | null): string {
   return "var(--muted-ink)";
 }
 
-function SpanNode({ node, depth }: { node: TreeNode; depth: number }) {
+function SpanNode({ node, depth, timings }: { node: TreeNode; depth: number; timings: ReturnType<typeof waterfall> }) {
   const [open, setOpen] = useState(depth < 4);
-  const dur = durationMs(node);
+  const timing = timings[node.index];
   const hasChildren = node.children.length > 0;
   return (
-    <div style={{ paddingLeft: depth > 0 ? 14 : 0, borderLeft: depth > 0 ? "1px solid var(--hairline)" : undefined }}>
-      <div className="row" style={{ gap: 8, alignItems: "center", padding: "3px 0" }}>
-        {hasChildren ? (
-          <button className="tl-chevron" onClick={() => setOpen((o) => !o)} aria-label={open ? "collapse" : "expand"}>
-            {open ? "▾" : "▸"}
-          </button>
-        ) : (
-          <span className="chip-dot" style={{ background: statusColor(node.status), width: 6, height: 6 }} />
-        )}
-        <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{node.name || node.kind}</span>
-        {node.warning && <span className="muted">{node.warning}</span>}
-        {node.service ? <span className="muted">{node.service}</span> : null}
-        {node.span_kind ? <span className="muted" style={{ fontSize: 11 }}>{node.span_kind}</span> : null}
-        <div className="spacer" />
-        {dur != null ? <span className="muted mono" style={{ fontSize: 11 }}>{dur}ms</span> : null}
+    <div style={{ paddingLeft: depth > 0 && depth <= 8 ? 14 : 0, borderLeft: depth > 0 && depth <= 8 ? "1px solid var(--hairline)" : undefined }}>
+      <div className="row" style={{ gap: 8, flexWrap: "nowrap", alignItems: "center", padding: "3px 0" }}>
+        <div className="row" style={{ flex: 1, minWidth: 0, gap: 8, flexWrap: "wrap", overflowWrap: "anywhere" }}>
+          {hasChildren ? (
+            <button className="tl-chevron" onClick={() => setOpen((o) => !o)} aria-label={open ? "collapse" : "expand"}>
+              {open ? "▾" : "▸"}
+            </button>
+          ) : (
+            <span className="chip-dot" style={{ background: statusColor(node.status), width: 6, height: 6 }} />
+          )}
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, overflowWrap: "anywhere" }}>{node.name || node.kind}</span>
+          {node.warning && <span className="muted">{node.warning}</span>}
+          {node.service ? <span className="muted">{node.service}</span> : null}
+          {node.span_kind ? <span className="muted" style={{ fontSize: 11 }}>{node.span_kind}</span> : null}
+        </div>
+        <div className="mono" style={{ width: 200, flexShrink: 0, fontSize: 11 }}>
+          {timing.label}
+          {timing.left != null && (
+            <div aria-hidden="true" style={{ position: "relative", background: "var(--hairline)", height: 5, marginTop: 3 }}>
+              <div style={{ position: "absolute", height: "100%", background: statusColor(node.status),
+                left: `min(${timing.left}%, 100% - 2px)`, width: `${timing.width}%`, minWidth: 2 }} />
+            </div>
+          )}
+        </div>
       </div>
       {open && hasChildren ? (
         <div>
           {node.children.map(c => (
-            <SpanNode key={c.index} node={c} depth={depth + 1} />
+            <SpanNode timings={timings} key={c.index} node={c} depth={depth + 1} />
           ))}
         </div>
       ) : null}
@@ -61,6 +65,7 @@ function SpanNode({ node, depth }: { node: TreeNode; depth: number }) {
 
 export function TraceTree({ traceId, nodes }: { traceId: string; nodes: TraceNode[] }) {
   const forest = buildForest(nodes);
+  const timings = waterfall(nodes);
   return (
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head">
@@ -69,9 +74,12 @@ export function TraceTree({ traceId, nodes }: { traceId: string; nodes: TraceNod
         <div className="spacer" />
         <span className="muted" style={{ fontSize: 11 }}>{nodes.length} spans</span>
       </div>
-      <div className="panel-pad">
+      <div className="panel-pad" style={{ overflowX: "auto" }}>
+        {forest.length > 0 && <p className="muted">Start relative to earliest timed span · duration</p>}
         {forest.length ? (
-          forest.map(n => <SpanNode key={n.index} node={n} depth={0} />)
+          <div style={{ minWidth: 520 }}>
+            {forest.map(n => <SpanNode timings={timings} key={n.index} node={n} depth={0} />)}
+          </div>
         ) : (
           <span className="muted">No spans for this trace in the current window.</span>
         )}
