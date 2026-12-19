@@ -81,6 +81,16 @@ def read_pressure(home: Path, keys: list[str]) -> list[dict]:
     return out
 
 
+def short_folder(cwd: str) -> str:
+    """Last part of a path. An agent worktree (<repo>/.claude/worktrees/<name>) is named after
+    its repository, since the worktree's own name says nothing to a reader."""
+    parts = [p for p in cwd.split("/") if p]
+    for i in range(len(parts) - 2):
+        if parts[i + 1] == ".claude" and parts[i + 2] == "worktrees":
+            return parts[i]
+    return parts[-1] if parts else cwd
+
+
 def read_sessions(home: Path, since_utc: str, full_paths: bool) -> dict:
     """Per-agent and per-folder activity since `since_utc` ('YYYY-MM-DD HH:MM:SS', UTC)."""
     empty = {"available": False, "clients": [], "folders": []}
@@ -119,13 +129,20 @@ def read_sessions(home: Path, since_utc: str, full_paths: bool) -> dict:
         for cwd, count, tools in conn.execute(
             "SELECT COALESCE(NULLIF(cwd, ''), ''), COUNT(*), COALESCE(SUM(tool_call_count), 0)"
             " FROM sessions WHERE COALESCE(last_activity_at, started_at) >= ? GROUP BY 1"
-            " ORDER BY 3 DESC, 2 DESC LIMIT 5",
+            " ORDER BY 3 DESC, 2 DESC LIMIT 50",
             (since_utc,),
         ):
             if not cwd:
                 continue
-            name = cwd if full_paths else (os.path.basename(cwd.rstrip("/")) or cwd)
-            folders.append({"folder": name, "sessions": count, "tool_calls": tools})
+            name = cwd if full_paths else short_folder(cwd)
+            merged = next((f for f in folders if f["folder"] == name), None)
+            if merged:
+                merged["sessions"] += count
+                merged["tool_calls"] += tools
+            else:
+                folders.append({"folder": name, "sessions": count, "tool_calls": tools})
+        folders.sort(key=lambda f: (-f["tool_calls"], -f["sessions"], f["folder"]))
+        del folders[5:]
         ordered = sorted(clients.values(), key=lambda c: (-c["tool_calls"], -c["sessions"], c["client"]))
         return {"available": True, "clients": ordered, "folders": folders}
     except sqlite3.Error:

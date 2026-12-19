@@ -49,6 +49,7 @@ def make_home(root: Path) -> None:
         ("c1", "claude", "/Users/someone/secret-client/shop-api", 1.0, 3, 40, 2),
         ("c2", "claude", "/Users/someone/secret-client/shop-api", 2.0, 1, 10, 0),
         ("x1", "codex", "/Users/someone/work/console", 1.5, 2, 30, 1),
+        ("w1", "claude", "/Users/someone/work/console/.claude/worktrees/brave-otter-1a2b3c", 1.0, 1, 5, 0),
         ("old", "cursor", "/Users/someone/work/ancient", 40.0, 9, 900, 9),
     ]
     for cid, client, cwd, ago, prompts, tools, subagents in rows:
@@ -143,7 +144,7 @@ class ReportTest(unittest.TestCase):
         clients = {c["client"]: c for c in self.numbers()["agents"]["clients"]}
         self.assertEqual(set(clients), {"claude", "codex"})
         claude = clients["claude"]
-        self.assertEqual((claude["sessions"], claude["prompts"], claude["tool_calls"], claude["subagents"]), (2, 4, 50, 2))
+        self.assertEqual((claude["sessions"], claude["prompts"], claude["tool_calls"], claude["subagents"]), (3, 5, 55, 2))
         self.assertEqual((claude["critical_samples"], claude["samples"]), (10, 40))
         self.assertEqual(clients["codex"]["critical_samples"], 0)
 
@@ -151,7 +152,8 @@ class ReportTest(unittest.TestCase):
         code, text, _ = run(self.base)
         self.assertEqual(code, 0)
         self.assertIn("shop-api: 50 tool calls in 2 sessions", text)
-        self.assertIn("console: 30 tool calls in 1 session\n", text)
+        self.assertIn("console: 35 tool calls in 2 sessions", text)  # a worktree counts under its repository
+        self.assertNotIn("brave-otter", text)
         self.assertNotIn("secret-client", text)
         self.assertNotIn("/Users/", text)
         _, full, _ = run([*self.base, "--full-paths"])
