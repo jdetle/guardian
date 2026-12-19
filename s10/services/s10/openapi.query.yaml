@@ -1125,24 +1125,24 @@ paths:
       tags: [releases]
       operationId: createRelease
       summary: "Stub: create a release"
-      description: Reserved for Sentry-compatible release flows. **Not implemented** — always returns 201 with an empty body and stores nothing.
+      description: Reserved for Sentry-compatible release flows. **Not implemented** — returns 501 with an empty body and stores nothing.
       deprecated: true
       security: []
       responses:
-        "201": { description: accepted (no-op) }
+        "501": { description: Unsupported. No artifact is stored. }
 
   /v2/releases/{release_id}/files:
     post:
       tags: [releases]
       operationId: uploadReleaseFile
       summary: "Stub: upload a source map"
-      description: '**Not implemented** — always returns 201 with an empty body and stores nothing.'
+      description: '**Not implemented** — returns 501 with an empty body and stores nothing.'
       deprecated: true
       security: []
       parameters:
         - { in: path, name: release_id, required: true, schema: { type: string } }
       responses:
-        "201": { description: accepted (no-op) }
+        "501": { description: Unsupported. No artifact is stored. }
 
 components:
   securitySchemes:

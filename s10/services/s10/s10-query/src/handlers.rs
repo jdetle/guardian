@@ -2873,11 +2873,11 @@ pub(crate) async fn get_msi_token(
 // ── Release endpoints (stub) ──────────────────────────────────────────────────
 
 pub async fn create_release() -> StatusCode {
-    StatusCode::CREATED
+    StatusCode::NOT_IMPLEMENTED
 }
 
 pub async fn upload_release_file() -> StatusCode {
-    StatusCode::CREATED
+    StatusCode::NOT_IMPLEMENTED
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
