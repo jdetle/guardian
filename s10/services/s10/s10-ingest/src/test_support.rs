@@ -65,6 +65,11 @@ impl TestApp {
         }
     }
 
+    /// Loopback endpoint for tests that need control over HTTP framing.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
     /// Send any request. `headers` are `(name, value)` pairs.
     pub async fn request(
         &self,

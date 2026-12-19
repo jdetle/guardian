@@ -47,10 +47,29 @@ async fn a_3_mib_batch_is_accepted() {
 #[tokio::test]
 async fn more_than_8_mib_is_413() {
     let app = TestApp::spawn().await;
-    let resp = app
-        .post_envelopes_v2(KEY, ndjson_of_size(9 * 1024 * 1024))
-        .await;
-    assert_eq!(resp.status, 413);
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpStream;
+    use tokio::time::{timeout, Duration};
+
+    // Uploading a full oversized body races the early rejection. The server
+    // must reject the declared length before inviting us to send any bytes.
+    let request = format!(
+        "POST /v2/envelopes HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {KEY}\r\n\
+         Content-Type: application/x-ndjson\r\nContent-Length: {}\r\n\
+         Expect: 100-continue\r\nConnection: close\r\n\r\n",
+        app.addr(),
+        8 * 1024 * 1024 + 1
+    );
+    let status = timeout(Duration::from_secs(5), async {
+        let mut socket = TcpStream::connect(app.addr()).await.unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut status = String::new();
+        BufReader::new(socket).read_line(&mut status).await.unwrap();
+        status
+    })
+    .await
+    .expect("ingest waited for an oversized body");
+    assert_eq!(status.split_whitespace().nth(1), Some("413"), "{status}");
 }
 
 #[tokio::test]
@@ -72,4 +91,43 @@ async fn a_gzip_bomb_is_413_even_though_it_is_small_on_the_wire() {
         )
         .await;
     assert_eq!(resp.status, 413);
+}
+
+#[tokio::test]
+async fn chunked_body_more_than_8_mib_is_413() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpStream;
+    use tokio::time::{timeout, Duration};
+
+    // Without a declared length the server has to enforce the limit as it reads.
+    let app = TestApp::spawn().await;
+    let size = 8 * 1024 * 1024 + 1;
+    let request = format!(
+        "POST /v2/envelopes HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {KEY}\r\n\
+         Content-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\
+         Connection: close\r\n\r\n{size:x}\r\n",
+        app.addr()
+    );
+    let status = timeout(Duration::from_secs(10), async {
+        let mut socket = TcpStream::connect(app.addr()).await.unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut chunk = vec![b'\n'; size];
+        chunk.extend_from_slice(b"\r\n0\r\n\r\n");
+        // An early 413 may close the write side before the final chunk marker.
+        // Only a complete status line can establish that rejection succeeded.
+        let (reader, mut writer) = socket.split();
+        let mut reader = BufReader::new(reader);
+        let mut status = String::new();
+        let (sent, received) =
+            tokio::join!(writer.write_all(&chunk), reader.read_line(&mut status));
+        received.unwrap();
+        assert!(
+            status.ends_with("\r\n"),
+            "incomplete response after {sent:?}"
+        );
+        status
+    })
+    .await
+    .expect("ingest did not finish reading chunked upload");
+    assert_eq!(status.split_whitespace().nth(1), Some("413"), "{status}");
 }

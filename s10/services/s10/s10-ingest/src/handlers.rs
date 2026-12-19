@@ -62,6 +62,29 @@ pub struct IngestResponse {
     pub(crate) rejected: Vec<RejectedItem>,
 }
 
+pub async fn upload_envelopes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<(StatusCode, Json<IngestResponse>), (StatusCode, String)> {
+    // Chunked uploads can exceed the wire limit inside the decompression
+    // layer. Axum classifies deeply wrapped limit errors as generic 400s.
+    let body = body.map_err(|rejection| {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&rejection);
+        while let Some(err) = cause {
+            if err.is::<http_body_util::LengthLimitError>() {
+                return (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload too large".to_owned(),
+                );
+            }
+            cause = err.source();
+        }
+        (rejection.status(), rejection.body_text())
+    })?;
+    envelopes_v2(State(state), headers, body).await
+}
+
 pub async fn envelopes_v2(
     State(state): State<AppState>,
     headers: HeaderMap,
