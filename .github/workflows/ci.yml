@@ -42,6 +42,8 @@ jobs:
           # Makes a scratch HOME of its own; covers session tracking for all three agents.
           /bin/bash tests/stress/session-hooks-test.sh
           /bin/bash tests/stress/blocking-opt-in-test.sh
+          /bin/bash tests/stress/gate-events-test.sh
+          python3 tests/guardian-report-test.py
           /bin/bash demos/guardian-barriers-mock/run-demo.sh
 
   hooks:

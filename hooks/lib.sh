@@ -430,6 +430,36 @@ guardian_consume_proceed_once() {
     [ "$fresh" = 1 ]
 }
 
+# Record what a gate did, one JSON line per decision, so `guardian-report` can show it.
+# Kinds: prompt_held, prompt_warned, subagent_denied, subagent_warned. Only the decision is
+# kept (time, agent, kind, pressure, reason): never the prompt, a path or a tool input.
+# Best effort: a full disk, a symlink in the way or a missing jq must never fail a hook.
+GUARDIAN_GATE_LOG_MAX_BYTES=524288
+guardian_log_gate_event() {
+    local kind="$1" pressure="${2:-}" reason="${3:-}" f="$GUARDIAN_DIR/gate_events.jsonl" size line
+    case "$kind" in
+        prompt_held|prompt_warned|subagent_denied|subagent_warned) ;;
+        *) return 0 ;;
+    esac
+    [ -d "$GUARDIAN_DIR" ] && [ ! -L "$f" ] || return 0
+    line=$(jq -cn --arg kind "$kind" --arg client "$(guardian_hook_client)" --arg pressure "$pressure" \
+        --arg reason "$reason" --argjson t "$(date -u +%s)" \
+        '{t: $t, client: $client, kind: $kind, pressure: $pressure, reason: $reason}' 2>/dev/null) || return 0
+    [ -n "$line" ] || return 0
+    size=0
+    if [ -f "$f" ]; then
+        size=$(wc -c < "$f" 2>/dev/null | tr -d ' ') || size=0
+    fi
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    if [ "$size" -gt "$GUARDIAN_GATE_LOG_MAX_BYTES" ]; then
+        # Keep the newer half; the report only reads recent days.
+        tail -c $(( GUARDIAN_GATE_LOG_MAX_BYTES / 2 )) "$f" 2>/dev/null | sed '1d' > "$f.tmp" 2>/dev/null \
+            && mv "$f.tmp" "$f" 2>/dev/null || rm -f "$f.tmp" 2>/dev/null
+    fi
+    printf '%s\n' "$line" >> "$f" 2>/dev/null || true
+    return 0
+}
+
 # Guardian warns; it stops nothing until the person has said it may. `guardian blocking on`
 # makes this file, and until it exists no hook pauses a prompt or denies a tool call, whatever
 # config.toml says about when it would. The gates still work out when they would have, and
