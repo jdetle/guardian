@@ -1,5 +1,6 @@
 [package]
 name = "s10-ingest"
+default-run = "s10-ingest"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true

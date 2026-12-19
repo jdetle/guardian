@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/target/release/s10-ingest /usr/local/bin/s10-ingest
+COPY --from=builder /src/target/release/s10-replay /usr/local/bin/s10-replay
 
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --retries=5 \
