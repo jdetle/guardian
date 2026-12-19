@@ -97,8 +97,15 @@ with open(path + ".lock", "a") as lock:
             elif cmd == "pop":
                 pop_first(queue)
             else:
+                # A slow terminal must not hold up a blocked prompt. Pop
+                # replaces the file, and later appends start past this offset.
+                end = os.fstat(queue.fileno()).st_size
+                fcntl.flock(lock, fcntl.LOCK_UN)
                 count = 0
-                for line in queue:
+                while queue.tell() < end:
+                    line = queue.readline()
+                    if not line:
+                        break
                     if not line.strip():
                         continue
                     count += 1

@@ -447,7 +447,7 @@ class S10NodeClientImpl implements S10NodeClient {
     this.failures++;
     this.backoffUntil = Date.now() + Math.min(30_000, 1000 * 2 ** (this.failures - 1));
     if (retry.length === 0) return;
-    this.queue.unshift(...retry);
+    this.queue = retry.concat(this.queue);
     if (this.queue.length > this.queueLimit) this.queue.length = this.queueLimit;
   }
 
