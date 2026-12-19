@@ -8,11 +8,10 @@ import { deriveFingerprint, issueGroupKey } from "@/lib/issue-grouping";
 import {
   fetchIssues,
   fetchBugOccurrence,
-  fetchTrace,
+  fetchTraceResult,
   queryEnvelopes,
   type EnvelopeRow,
   type Scope,
-  type TraceNode,
 } from "@/lib/s10";
 
 export const dynamic = "force-dynamic";
@@ -163,11 +162,18 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
 
   // Optional ?trace=<id> renders the span tree for that trace above the bug.
   const traceParam = typeof raw.trace === "string" ? raw.trace : undefined;
-  let traceNodes: TraceNode[] = [];
-  if (traceParam) {
-    traceNodes = await fetchTrace(traceParam, scope).catch(() => []);
-  }
-  const traceTree = traceParam ? <TraceTree traceId={traceParam} nodes={traceNodes} /> : null;
+  const trace = traceParam && sp.role !== "viewer"
+    ? await fetchTraceResult(traceParam, scope).catch(() => null)
+    : null;
+  const traceTree = !traceParam ? null : sp.role === "viewer" ?
+    <p role="status">Trace details require additional access.</p> : !trace ?
+    <p role="status">Trace unavailable. Check access or retry.</p> : (
+      <>
+        <p className="muted">The time window filters related bugs. The trace may include spans outside that window.</p>
+        {trace.truncated && <p role="status">Partial trace. The query reached its result limit.</p>}
+        <TraceTree traceId={traceParam} nodes={trace.nodes} />
+      </>
+    );
 
   // Detail view: a specific crash was selected from the list.
   if (signalParam) {

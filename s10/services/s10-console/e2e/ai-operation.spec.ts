@@ -32,3 +32,28 @@ test("triage a retry and take a synthetic case back to CI", async ({ page }) => 
   expect(fixture).not.toContain("req-first");
   expect(JSON.parse(fixture).expected).toMatchObject({ attempts: 2, outcome: "success" });
 });
+
+test("a provider investigation keeps its window and tenant in the partial waterfall", async ({ page }) => {
+  await page.goto("/llm?tab=generations&tenant=rust-blog&provider_request_id=req-first%2F429");
+  const panel = page.getByRole("region", { name: "Release investigation" });
+  await panel.getByText("Permalink to this investigation").click();
+  await expect(page).toHaveURL(/from=\d+&to=\d+/);
+  const original = new URL(page.url()).searchParams;
+  await panel.getByText("Open trace").click();
+  await expect(page).toHaveURL(/\/bug\?.*trace=trace-a/);
+  const current = new URL(page.url()).searchParams;
+  for (const key of ["from", "to", "tenant", "role"]) {
+    expect(current.get(key)).toBe(original.get(key));
+  }
+  await expect(page.getByText("The time window filters related bugs.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Partial trace.", { exact: false })).toBeVisible();
+  await expect(page.getByText("+25 ms · 50 ms")).toBeVisible();
+  await expect(page.getByText("Foreign span")).toHaveCount(0);
+});
+
+test("a failed trace lookup is distinct from an empty trace", async ({ page }) => {
+  await page.goto("/bug?tenant=rust-blog&trace=offline");
+  await expect(page.getByText("Trace unavailable.", { exact: false })).toBeVisible();
+  await page.goto("/bug?tenant=rust-blog&trace=empty");
+  await expect(page.getByText("No spans returned for this trace.")).toBeVisible();
+});

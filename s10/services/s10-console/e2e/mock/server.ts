@@ -174,6 +174,17 @@ async function handle(req: Request): Promise<Response> {
         summary: { total: 1, kind_breakdown: { log: 1 } } } });
   }
 
+  if (path.startsWith("/v1/trace/")) {
+    if (path.endsWith("/offline")) return json({ error: "unavailable" }, 503);
+    const partial = path.endsWith("/trace-a");
+    const span = { kind: "span", tenant_id: "rust-blog", ingested_at_ms: 1000 };
+    return json({ meta: { truncated: partial }, data: { nodes: partial ? [
+      { ...span, name: "Provider retry", span_id: "child", parent_span_id: "parent", start_time: 1025, end_time: 1075 },
+      { ...span, name: "API request", span_id: "parent", start_time: 1000, end_time: 1100 },
+      { ...span, name: "Foreign span", tenant_id: "other", span_id: "parent" },
+    ] : [] } });
+  }
+
   if (path === "/v1/llm/operations" && req.method === "GET") {
     const tenant = p.role === "operator" ? url.searchParams.get("tenant") : p.tenant;
     if (tenant !== "rust-blog" || url.searchParams.get("provider_request_id") !== "req-first/429") {

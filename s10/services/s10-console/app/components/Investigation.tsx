@@ -58,7 +58,8 @@ export async function Investigation({ step, scope, range, requestId }: {
           : logs.length ? <ul>{logs.slice(0, 10).map((row, i) =>
             <li key={row.signal_id ?? i}>{new Date(row.ingested_at_ms).toISOString()} · {typeof row.envelope?.name === "string" ? row.envelope.name : "Log event"}</li>
           )}</ul> : <p>No matching logs in the returned trace window.</p>}
-        {trace && scope.role !== "viewer" && <a href={`/bug?${new URLSearchParams({ tenant: scope.tenant, role: scope.role, trace })}`}>Open trace</a>}
+        {trace && scope.role !== "viewer" && <a href={`/bug?${new URLSearchParams({ tenant: scope.tenant, role: scope.role, trace,
+          from: String(range.fromMs), to: String(range.toMs) })}`}>Open trace</a>}
         {step.http_status === 429 && <details style={{ marginTop: 16 }}>
           <summary>Review synthetic retry case</summary>
           <p>Only mocked responses. No production text, IDs or credentials are included.</p>
