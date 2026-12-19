@@ -1,3 +1,4 @@
+import { releaseImpact } from "@/lib/release-impact";
 import { fetchCorrelation, fetchLlmOperations, type AiOperationStep, type Scope } from "@/lib/s10";
 
 const retryCase = {
@@ -38,18 +39,30 @@ export async function Investigation({ step, scope, range, requestId }: {
           : !report ? <p role="status">Release metrics unavailable.</p>
           : report.groups.length === 0 ? <p>No operations in this window.</p>
           : <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", textAlign: "left" }}>
-              <thead><tr><th>Release</th><th>Operations</th><th>Retried</th><th>Completed</th><th>Mean first output</th></tr></thead>
-              <tbody>{report.groups.map(({ key, metrics: m }) => (
-                <tr key={key}>
-                  <th scope="row">{key || "Unknown"}{key && key === release ? " · selected" : ""}</th>
-                  <td>{m.operations}</td>
-                  <td>{m.operations ? `${(100 * m.retry_operations / m.operations).toFixed(1)}% (${m.retry_operations}/${m.operations})` : "—"}</td>
-                  <td>{m.completed}/{m.operations}</td>
-                  <td>{m.first_output_avg_ms == null ? "—" : `${Math.round(m.first_output_avg_ms)} ms (n=${m.first_output_samples})`}</td>
-                </tr>
-              ))}</tbody>
+            <table style={{ width: "100%", textAlign: "left", minWidth: 920 }}>
+              <thead><tr>
+                <th>Release</th><th>Operations</th><th>Retried</th><th>Succeeded</th>
+                <th>Final failures</th><th>Unresolved</th><th>Mean first output</th>
+                <th>Spend (USD)</th><th>Known cost / success</th>
+              </tr></thead>
+              <tbody>{report.groups.map(({ key, metrics: m }) => {
+                const impact = releaseImpact(m);
+                return (
+                  <tr key={key}>
+                    <th scope="row">{key || "Unknown"}{key && key === release ? " · selected" : ""}</th>
+                    <td>{m.operations}</td>
+                    <td>{m.operations ? `${(100 * m.retry_operations / m.operations).toFixed(1)}% (${m.retry_operations}/${m.operations})` : "—"}</td>
+                    <td>{m.completed}</td>
+                    <td>{impact.failure}</td>
+                    <td>{impact.unresolved}</td>
+                    <td>{m.first_output_avg_ms == null ? "—" : `${Math.round(m.first_output_avg_ms)} ms (n=${m.first_output_samples})`}</td>
+                    <td>{impact.measured} measured<br />{impact.estimated} estimated</td>
+                    <td>{impact.perSuccess}<br />{impact.coverage}</td>
+                  </tr>
+                );
+              })}</tbody>
             </table>
+            <p className="muted">Final failure rates exclude unresolved operations. Cost per success includes known spend on retries and failed operations. Unpriced attempts are excluded.</p>
             {report.groups.length < 2 && <p>Only one release in this window.</p>}
           </div>}
         <h3>Correlated logs</h3>
