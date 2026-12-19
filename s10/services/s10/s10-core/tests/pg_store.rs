@@ -685,3 +685,68 @@ async fn stickiness_uses_utc_and_two_projections_of_the_same_activity() {
     assert_eq!(result.period_active, vec![(at(0), 1), (at(1440), 2)]);
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn eval_summary_includes_all_matching_rows() {
+    use s10_core::store::{EvalSummary, EvalWindow};
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    for i in 0..321 {
+        let pass = if i < 250 {
+            json!(true)
+        } else if i < 300 {
+            json!("false")
+        } else {
+            json!(null)
+        };
+        let env = json!({"name":"qa","resource":{"service_version":"42"},"attributes":{"ai.operation":"chat","pass":pass}});
+        db.store
+            .insert_raw(&row("acme", &i.to_string(), "eval", at(i), env))
+            .await
+            .unwrap();
+    }
+    let mut q = EvalWindow {
+        tenant: Some("acme".into()),
+        suite: Some("qa".into()),
+        operation: Some("chat".into()),
+        release: Some("42".into()),
+        from_ms: at(0),
+        to_ms: at(320),
+    };
+    assert_eq!(
+        db.store.eval_summary(&q).await.unwrap(),
+        EvalSummary {
+            passed: 250,
+            failed: 50,
+            unscored: 20,
+            errors: 0
+        }
+    );
+    let extra = json!({"name":"qa","resource":{"service_version":"42"},
+        "attributes":{"ai.operation":"chat","pass":true,"outcome":"error"}});
+    db.store
+        .insert_raw(&row("acme", "error", "eval", at(0), extra))
+        .await
+        .unwrap();
+    let summary = db.store.eval_summary(&q).await.unwrap();
+    assert_eq!((summary.passed, summary.errors), (250, 1));
+    q.suite = Some("other".into());
+    assert_eq!(
+        db.store.eval_summary(&q).await.unwrap(),
+        EvalSummary::default()
+    );
+    q.suite = Some("qa".into());
+    q.operation = Some("other".into());
+    assert_eq!(
+        db.store.eval_summary(&q).await.unwrap(),
+        EvalSummary::default()
+    );
+    q.operation = Some("chat".into());
+    q.release = Some("41".into());
+    assert_eq!(
+        db.store.eval_summary(&q).await.unwrap(),
+        EvalSummary::default()
+    );
+    db.cleanup().await;
+}

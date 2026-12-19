@@ -413,6 +413,51 @@ impl RawStore for PostgresRawStore {
             .collect()
     }
 
+    async fn eval_summary(
+        &self,
+        window: &crate::store::EvalWindow,
+    ) -> anyhow::Result<crate::store::EvalSummary> {
+        // Aggregate in Postgres. No prompt, result text or individual case leaves the store.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '5s'")
+            .execute(&mut *tx)
+            .await?;
+        let (passed, failed, unscored, errors) = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "WITH outcomes AS (
+              SELECT CASE
+                WHEN envelope#>>'{attributes,outcome}' = 'error' THEN 'error'
+                WHEN envelope#>>'{attributes,pass}' = 'true' THEN 'pass'
+                WHEN envelope#>>'{attributes,pass}' = 'false' THEN 'fail'
+                ELSE envelope#>>'{attributes,outcome}' END AS verdict
+              FROM raw_envelopes
+              WHERE kind = 'eval' AND ingested_at >= $1 AND ingested_at < $2
+                AND ($3::text IS NULL OR tenant_id = $3)
+                AND ($4::text IS NULL OR envelope->>'name' = $4)
+                AND ($5::text IS NULL OR envelope#>>'{attributes,ai.operation}' = $5)
+                AND ($6::text IS NULL OR envelope#>>'{resource,service_version}' = $6)
+            )
+            SELECT count(*) FILTER (WHERE verdict = 'pass'),
+                   count(*) FILTER (WHERE verdict = 'fail'),
+                   count(*) FILTER (WHERE coalesce(verdict,'') NOT IN ('pass','fail','error')),
+                   count(*) FILTER (WHERE verdict = 'error') FROM outcomes",
+        )
+        .bind(ms_to_dt(window.from_ms))
+        .bind(ms_to_dt(window.to_ms))
+        .bind(&window.tenant)
+        .bind(&window.suite)
+        .bind(&window.operation)
+        .bind(&window.release)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(crate::store::EvalSummary {
+            passed,
+            failed,
+            unscored,
+            errors,
+        })
+    }
+
     async fn operation_signals(
         &self,
         q: &EnvelopeQuery,

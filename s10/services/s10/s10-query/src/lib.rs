@@ -47,6 +47,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/retention", get(handlers::retention))
         .route("/v1/breakdown", get(handlers::breakdown))
         .route("/v1/stickiness", get(handlers::stickiness))
+        .route("/v1/llm/evals", get(handlers::eval_summary))
         .route("/v1/llm/cost", get(handlers::llm_cost))
         .route("/v1/llm/operation-metrics", get(handlers::llm_operations))
         .route("/v1/llm/generations", get(handlers::llm_generations))

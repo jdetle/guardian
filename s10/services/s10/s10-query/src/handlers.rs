@@ -435,6 +435,45 @@ pub struct LlmOperationsParams {
     group_by: Option<s10_core::llm_operations::OperationDimension>,
 }
 
+#[derive(Deserialize)]
+pub struct EvalParams {
+    tenant: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    suite: Option<String>,
+    release: Option<String>,
+    operation: Option<String>,
+}
+
+pub async fn eval_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<EvalParams>,
+) -> Result<Json<s10_core::store::EvalSummary>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    let tenant = generations_tenant(&principal, q.tenant.as_deref())?;
+    if q.from_ms < 0 || q.to_ms <= q.from_ms || q.to_ms - q.from_ms > 366 * 86_400_000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid_window"})),
+        ));
+    }
+    let window = s10_core::store::EvalWindow {
+        tenant,
+        from_ms: q.from_ms,
+        to_ms: q.to_ms,
+        suite: q.suite,
+        release: q.release,
+        operation: q.operation,
+    };
+    state
+        .store
+        .eval_summary(&window)
+        .await
+        .map(Json)
+        .map_err(db_error)
+}
+
 pub async fn llm_operations(
     State(state): State<AppState>,
     headers: HeaderMap,

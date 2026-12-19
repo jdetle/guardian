@@ -1021,3 +1021,25 @@ export async function fetchTenantSparks(tenants: { tenant_id: string }[]): Promi
     return tenants.map(() => []);
   }
 }
+
+type EvalCounts = { passed: number; failed: number; unscored: number; errors: number };
+
+export async function evalTile(range: { fromMs: number; toMs: number }, scope: Scope) {
+  const params = new URLSearchParams({ from_ms: String(range.fromMs), to_ms: String(range.toMs) });
+  const tenant = effectiveTenantId(scope);
+  if (tenant) params.set("tenant", tenant);
+  const unavailable = { value: "Unavailable", detail: "Evaluation query failed" };
+  const counts = await call<EvalCounts>(`/v1/llm/evals?${params}`, {
+    method: "GET", headers: authHeaders(scope),
+  }).catch(() => null);
+  if (!counts) return unavailable;
+  const { passed, failed, unscored, errors } = counts;
+  if (![passed, failed, unscored, errors].every(n => Number.isSafeInteger(n) && n >= 0)) return unavailable;
+  const scored = passed + failed;
+  const total = scored + unscored + errors;
+  if (!total) return { value: "—", detail: "No evaluations in this window" };
+  return {
+    value: scored ? `${(100 * passed / scored).toFixed(1)}%` : "Unscored",
+    detail: `${passed}/${scored} passed · ${(100 * scored / total).toFixed(1)}% coverage · ${unscored} unscored · ${errors} errors`,
+  };
+}
