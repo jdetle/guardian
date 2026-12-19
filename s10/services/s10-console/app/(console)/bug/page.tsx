@@ -1,3 +1,5 @@
+import { headers } from "next/headers";
+
 import { BugContext, type BugView } from "@/app/components/BugContext";
 import { BugList, type BugIssue } from "@/app/components/BugList";
 import { ErrorState } from "@/app/components/charts";
@@ -57,6 +59,8 @@ function toBugView(row: EnvelopeRow): BugView {
     // attributes.fingerprint — read both before the exception-type fallback.
     fingerprint:
       str(obj(env.bug).fingerprint) ?? str(attrs.fingerprint) ?? str(exception.type),
+    tenant: str(row.tenant_id),
+    environment: str(obj(env.resource).environment) ?? str(ctx.environment),
     release: str(attrs.release) ?? str(ctx.release),
     route: str(attrs.route) ?? str(ctx.route) ?? str(row.route),
     browser: str(ctx.browser) ?? str(attrs.browser),
@@ -179,6 +183,16 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
   if (signalParam) {
     const match = await fetchBugOccurrence(signalParam, scope).catch(() => null);
     if (match) {
+      // Absolute links for the agent brief. The viewer's own request names the
+      // host; a viewer-role row carries no signal_id, so it gets no link.
+      const h = await headers();
+      const host = (h.get("x-forwarded-host") ?? h.get("host"))?.split(",")[0].trim();
+      const proto = h.get("x-forwarded-proto")?.split(",")[0].trim() ||
+        (/^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(host ?? "") ? "http" : "https");
+      const traceId = str(obj(obj(match.envelope).trace_context).trace_id);
+      const link = (extra: Record<string, string>) => host && match.signal_id
+        ? `${proto}://${host}/bug?${new URLSearchParams({ tenant: match.tenant_id, signal: match.signal_id, ...extra })}`
+        : undefined;
       return (
         <>
           {traceTree}
@@ -186,6 +200,8 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
             bug={toBugView(match)}
             redacted={redacted}
             backHref={baseQs ? `?${baseQs}` : "?"}
+            issueUrl={link({})}
+            traceUrl={traceId ? link({ trace: traceId }) : undefined}
           />
         </>
       );

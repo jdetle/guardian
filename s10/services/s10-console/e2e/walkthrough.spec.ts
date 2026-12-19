@@ -174,7 +174,8 @@ test("Bug context reconstructs the newest crash envelope", async ({ page }) => {
   // Drill into the crash for the full stack reconstruction — stack frames
   // (computeOrderTotal) render only in the detail view, not the list.
   await page.locator("tr", { hasText: "checkout-total-undefined" }).first().click();
-  await expect(page.getByText("computeOrderTotal", { exact: false }).first()).toBeVisible();
+  // Scoped to the stack trace: the agent brief's closed preview also names the frame.
+  await expect(page.locator(".panel", { hasText: "Stack trace" }).getByText("computeOrderTotal").first()).toBeVisible();
   await expect(page.getByText("checkout-total-undefined", { exact: false }).first()).toBeVisible();
   await shot(page, "bug");
 });

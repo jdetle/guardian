@@ -43,7 +43,8 @@ export default defineConfig({
     {
       name: "console",
       testMatch: /.*\.spec\.ts/,
-      testIgnore: /login\.spec\.ts/,
+      // Narrated tours record only under playwright.tour.config.ts.
+      testIgnore: [/login\.spec\.ts/, /\.tour\.spec\.ts/],
       dependencies: ["setup"],
       use: { ...devices["Desktop Chrome"], storageState: STORAGE_STATE },
     },

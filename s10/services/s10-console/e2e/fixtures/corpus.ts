@@ -299,6 +299,24 @@ function oneUptimeCheck(i: number, now: number): Envelope {
   };
 }
 
+export const FLAGSHIP_TRACE_ID = copycat.uuid("flagship-trace");
+
+/** The request that raised the flagship bug, as /v1/trace nodes: the checkout
+   page loads the cart, gets no row, and fails computing the total. */
+export function flagshipTrace(now: number) {
+  const t0 = now - 90_000 - 61;
+  const span = (name: string, id: string, parent: string | null, start: number, ms: number, status = "Ok") => ({
+    kind: "span", tenant_id: "rust-blog", service: "rust-blog-web", name, span_id: id,
+    parent_span_id: parent, start_time: t0 + start, end_time: t0 + start + ms, status, ingested_at_ms: now - 88_000,
+  });
+  return [
+    span("GET /checkout", "checkout-root", null, 0, 61, "Error"),
+    span("loadCart", "checkout-cart", "checkout-root", 4, 38),
+    span("SELECT carts WHERE session_id = $1", "checkout-sql", "checkout-cart", 9, 21),
+    span("computeOrderTotal", "checkout-total", "checkout-root", 44, 2, "Error"),
+  ];
+}
+
 /** A rich bug envelope guaranteed to be the newest bug (so /bug renders it). */
 function flagshipBug(now: number): Envelope {
   const occurredAt = now - 90_000; // 90s ago → newest bug
@@ -314,7 +332,7 @@ function flagshipBug(now: number): Envelope {
     occurred_at: occurredAt,
     identity: { distinct_id: copycat.uuid("flagship-distinct") },
     context: { release: "rust-blog@2026.05.3", route, browser: "Chrome 142 / macOS" },
-    trace_context: { trace_id: copycat.uuid("flagship-trace"), span_id: copycat.uuid("flagship-span") },
+    trace_context: { trace_id: FLAGSHIP_TRACE_ID, span_id: copycat.uuid("flagship-span") },
     attributes: {
       message: "cannot read properties of undefined (reading 'total')",
       handled: false,

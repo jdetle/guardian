@@ -1,0 +1,13 @@
+{
+  "title": "A release broke checkout: from alert to agent brief",
+  "beats": [
+    { "id": "problem", "text": "A release went out, and the bug spike alert on rust-blog is firing: nine errors against a threshold of five, for twenty-two minutes." },
+    { "id": "issues", "text": "The issue list groups errors by fingerprint. The newest issue is fatal: a TypeError reading total, with the fingerprint checkout-total-undefined." },
+    { "id": "release", "text": "Open it. The chips name the release, rust-blog 2026.05.3, in production, on the checkout route. Thirty-seven occurrences in the last day, twelve users affected." },
+    { "id": "stack", "text": "The stack trace stops in computeOrderTotal, line 42 of total.ts. That line reads cart.total, and the comment above it says the cart can be null on a cold session." },
+    { "id": "request", "text": "This is the request that failed. GET /checkout took 61 milliseconds. loadCart and its query ran first, then computeOrderTotal, for two milliseconds." },
+    { "id": "handoff", "text": "Now hand it to a coding agent. One click copies a brief built from this page: the error, tenant, release, counts, top stack frames and links back here." },
+    { "id": "instructions", "text": "The brief ends with instructions: call get_bug_context on the s10 MCP server with this signal ID, write a failing test before the fix, and say what is missing instead of guessing." },
+    { "id": "close", "text": "What I did not have to do: paste a stack trace, look up the release, or explain where the data lives. The agent starts from what is on this page." }
+  ]
+}
