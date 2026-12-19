@@ -121,3 +121,33 @@ describe("delivery", () => {
     expect(posts).toBe(2);
   });
 });
+
+test("an outage stops a burst after one batch and a manual flush drains the backlog", async () => {
+  status = 503;
+  for (let i = 0; i < 101; i++) s10.event("event-" + i);
+  await s10.flush();
+  expect(posts).toBe(1);
+  expect(s10.peekQueue().map(row => row.name)).toEqual(
+    Array.from({ length: 101 }, (_, i) => "event-" + i),
+  );
+  status = 202;
+  await s10.flush();
+  expect(posts).toBe(5);
+  expect(s10.queueSize()).toBe(0);
+});
+
+test("retry preserves a configured batch larger than the default queue limit", async () => {
+  const client = createS10Node({
+    ingestUrl: "http://mock", key: "k", flushIntervalMs: 0, batchSize: 5001,
+  });
+  status = 429;
+  for (let i = 0; i < 5001; i++) client.event("job-" + i);
+  await client.flush();
+  expect(posts).toBe(1);
+  expect(client.queueSize()).toBe(5001);
+  status = 202;
+  await client.flush();
+  expect(posts).toBe(2);
+  expect(client.queueSize()).toBe(0);
+  client.destroy();
+});

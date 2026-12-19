@@ -78,4 +78,12 @@ s10.adSpend({ source: "facebook", campaign: "launch", content: "reel_a", day: "2
 
 `attribution` is what `s10.attribution()` returned in the browser at signup. Vitals, their fixed attribute set and the experiment rules are described in the `@jdetle/s10-web` README. Report a day of ad spend once, after the platform has finished restating it: ingest keeps the first report for a (source, campaign, content, day) row.
 
-Failed batches (network error, 408, 429, 5xx) are retried up to `maxRetries` (default 3).
+Each client sends one batch at a time. Before a short-lived script exits, call
+`await s10.flush()` to wait for an active request and send the queued events,
+including a final partial batch. Concurrent flush calls share the same work.
+
+A network error, 408, 429 or 5xx stops the flush. Failed events can be retried
+up to `maxRetries` times (default 3). Automatic sends back off for up to 30 seconds.
+An explicit flush bypasses that delay. If you disable the timer, call flush again
+after recovery. The in-memory queue holds 5,000 events or one configured batch,
+whichever is larger. Prolonged outages or sustained bursts can drop events.

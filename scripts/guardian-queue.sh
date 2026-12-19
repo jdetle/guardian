@@ -1,155 +1,119 @@
 #!/bin/bash
 # Guardian agent work queue — JSONL at ~/.guardian/agent_queue.jsonl
-# Usage: guardian-queue add <title> <body> | list | peek | pop | count
 set -euo pipefail
 
 GUARDIAN_DIR="${GUARDIAN_DIR:-$HOME/.guardian}"
 QUEUE_FILE="${GUARDIAN_QUEUE_FILE:-$GUARDIAN_DIR/agent_queue.jsonl}"
 MAX_BODY_CHARS="${GUARDIAN_QUEUE_MAX_BODY:-200000}"
 
-ensure_queue_file() {
-    mkdir -p "$GUARDIAN_DIR"
-    if [ ! -f "$QUEUE_FILE" ]; then
-        : >"$QUEUE_FILE"
-    fi
-    chmod 600 "$QUEUE_FILE" 2>/dev/null || true
-}
-
-append_record() {
-    local title="$1"
-    local body="$2"
-    local source="${3:-cli}"
-    local conv="${4:-}"
-    ensure_queue_file
-    python3 - "$QUEUE_FILE" "$title" "$body" "$source" "$conv" "$MAX_BODY_CHARS" <<'PY'
-import json, os, sys, uuid
+# Keep the hook payload on fd 3. The heredoc occupies Python's stdin.
+exec python3 - "$QUEUE_FILE" "$MAX_BODY_CHARS" "$@" 3<&0 <<'PY'
+import fcntl
+import json
+import os
+import shutil
+import sys
+import tempfile
+import uuid
 from datetime import datetime, timezone
 
-path, title, body, source, conv, max_c = sys.argv[1:8]
-max_c = int(max_c)
-body = (body or "")[:max_c]
-rec = {
-    "id": str(uuid.uuid4()),
-    "enqueued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "title": title,
-    "body": body,
-    "source": source,
-}
-if conv:
-    rec["conversation_id"] = conv
-line = json.dumps(rec, ensure_ascii=False) + "\n"
-fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-try:
-    os.write(fd, line.encode("utf-8"))
-finally:
-    os.close(fd)
-PY
-}
+path, limit, *args = sys.argv[1:]
+cmd = args[0] if args else ""
+if cmd not in ("add", "list", "peek", "pop", "count", "enqueue-blocked-json"):
+    sys.exit("usage: guardian-queue add <title> <body> | list | peek | pop | count | enqueue-blocked-json <stdin-json>")
 
-cmd="${1:-}"
-case "$cmd" in
-    add)
-        if [ $# -lt 3 ]; then
-            echo "usage: guardian-queue add <title> <body>" >&2
-            exit 1
-        fi
-        title="$2"
-        shift 2
-        body="$*"
-        append_record "$title" "$body" "cli" ""
-        echo "Queued."
-        ;;
-    list)
-        ensure_queue_file
-        [ ! -s "$QUEUE_FILE" ] && echo "(empty)" && exit 0
-        nl=1
-        while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            echo "--- #$nl ---"
-            echo "$line" | jq .
-            nl=$((nl + 1))
-        done <"$QUEUE_FILE"
-        ;;
-    peek)
-        ensure_queue_file
-        head -1 "$QUEUE_FILE" | jq . 2>/dev/null || echo "(empty)"
-        ;;
-    pop)
-        ensure_queue_file
-        [ ! -s "$QUEUE_FILE" ] && echo "(empty)" && exit 0
-        tmp=$(mktemp)
-        tail -n +2 "$QUEUE_FILE" >"$tmp"
-        mv "$tmp" "$QUEUE_FILE"
-        chmod 600 "$QUEUE_FILE"
-        echo "Removed first entry."
-        ;;
-    count)
-        ensure_queue_file
-        n=$(grep -c '^{' "$QUEUE_FILE" 2>/dev/null || echo 0)
-        echo "$n"
-        ;;
-    enqueue-blocked-json)
-        # Read Cursor beforeSubmitPrompt JSON from stdin; append one queue row if body extractable.
-        ensure_queue_file
-        python3 - "$QUEUE_FILE" "${MAX_BODY_CHARS}" <<'PY'
-import json, os, sys, uuid
-from datetime import datetime, timezone
+def new_record():
+    extra = {}
+    if cmd == "add":
+        if len(args) < 3:
+            sys.exit("usage: guardian-queue add <title> <body>")
+        title, body = args[1], " ".join(args[2:])[:int(limit)]
+        source = "cli"
+    else:
+        with os.fdopen(3, encoding="utf-8") as payload:
+            try:
+                data = json.load(payload)
+            except ValueError:
+                sys.exit(1)
+        if not isinstance(data, dict):
+            sys.exit(1)
+        fields = ("prompt", "promptText", "text", "message", "submission", "contents")
+        body = next((data[k] for k in fields if data.get(k)), "")
+        body = (json.dumps(body) if isinstance(body, dict) else str(body)).strip()[:int(limit)]
+        if not body:
+            sys.exit(2)
+        title = body.split("\n", 1)[0].strip()
+        if len(title) > 120:
+            title = title[:117] + "..."
+        source = "blocked_submit"
+        if data.get("conversation_id"):
+            extra["conversation_id"] = data["conversation_id"]
+        roots = data.get("workspace_roots")
+        if isinstance(roots, list) and roots and isinstance(roots[0], str) and roots[0].strip():
+            extra["workspace_path"] = roots[0].strip()
+    return {
+        "id": str(uuid.uuid4()),
+        "enqueued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "title": title,
+        "body": body,
+        "source": source,
+        **extra,
+    }
 
-path, max_c = sys.argv[1], int(sys.argv[2])
-raw = sys.stdin.read()
-try:
-    data = json.loads(raw)
-except json.JSONDecodeError:
-    sys.exit(1)
-body = (
-    data.get("prompt")
-    or data.get("promptText")
-    or data.get("text")
-    or data.get("message")
-    or data.get("submission")
-    or data.get("contents")
-    or ""
-)
-if isinstance(body, dict):
-    body = json.dumps(body)
-if not isinstance(body, str):
-    body = str(body)
-body = body.strip()
-if not body:
-    sys.exit(2)
-body = body[:max_c]
-title = body.split("\n", 1)[0].strip()
-if len(title) > 120:
-    title = title[:117] + "..."
-conv = data.get("conversation_id") or ""
-roots = data.get("workspace_roots") or []
-workspace_path = None
-if isinstance(roots, list) and len(roots) > 0:
-    w0 = roots[0]
-    if isinstance(w0, str) and w0.strip():
-        workspace_path = w0.strip()
-rec = {
-    "id": str(uuid.uuid4()),
-    "enqueued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "title": title,
-    "body": body,
-    "source": "blocked_submit",
-}
-if conv:
-    rec["conversation_id"] = conv
-if workspace_path:
-    rec["workspace_path"] = workspace_path
-line = json.dumps(rec, ensure_ascii=False) + "\n"
-fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-try:
-    os.write(fd, line.encode("utf-8"))
-finally:
-    os.close(fd)
-print(rec["id"])
+
+def pop_first(queue):
+    if not queue.readline():
+        print("(empty)")
+        return
+    tmp = tempfile.NamedTemporaryFile(dir=directory, delete=False)
+    try:
+        with tmp:
+            shutil.copyfileobj(queue, tmp)
+        os.replace(tmp.name, path)
+    except BaseException:
+        os.unlink(tmp.name)
+        raise
+    print("Removed first entry.")
+
+
+# Read input before locking so a stalled pipe cannot block other clients.
+record = new_record() if cmd in ("add", "enqueue-blocked-json") else None
+directory = os.path.dirname(os.path.abspath(path))
+os.umask(0o077)
+os.makedirs(directory, exist_ok=True)
+# Pop replaces the queue inode. All clients must lock a stable sibling.
+with open(path + ".lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(path, "ab") as queue:
+        os.fchmod(queue.fileno(), 0o600)
+        if record:
+            queue.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+    if record:
+        print("Queued." if cmd == "add" else record["id"])
+    else:
+        with open(path, "rb") as queue:
+            if cmd == "count":
+                print(sum(line.startswith(b"{") for line in queue))
+            elif cmd == "pop":
+                pop_first(queue)
+            else:
+                # A slow terminal must not hold up a blocked prompt. Pop
+                # replaces the file, and later appends start past this offset.
+                end = os.fstat(queue.fileno()).st_size
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                count = 0
+                while queue.tell() < end:
+                    line = queue.readline()
+                    if not line:
+                        break
+                    if not line.strip():
+                        continue
+                    count += 1
+                    if cmd == "list":
+                        print(f"--- #{count} ---")
+                    print(json.dumps(json.loads(line), ensure_ascii=False, indent=2))
+                    if cmd == "peek":
+                        break
+                if not count:
+                    print("(empty)")
 PY
-        ;;
-    *)
-        echo "usage: guardian-queue add <title> <body> | list | peek | pop | count | enqueue-blocked-json <stdin-json>" >&2
-        exit 1
-        ;;
-esac

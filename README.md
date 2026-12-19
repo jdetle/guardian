@@ -259,7 +259,7 @@ What git said about a worktree is saved the same way, because asking takes a sec
 
 Guardian cannot auto-submit prompts into Cursor (no API for that). It **can** persist a **local queue** so you remember what to run when the machine cools off:
 
-- **Storage:** `~/.guardian/agent_queue.jsonl` (append-only JSON lines; treat as **sensitive** — may contain API keys — keep file mode **0600**).
+- **Storage** uses `~/.guardian/agent_queue.jsonl` (mode **0600**). Treat it as sensitive because prompts may contain API keys. The CLI uses a sibling `.lock` file to coordinate simultaneous saves and pops. Leave the lock file in place.
 - **CLI:** after `bash hooks/install-hooks.sh`, use **`~/.guardian/guardian-queue.sh`** (`add`, `list`, `peek`, `pop`, `count`). Example:  
   `~/.guardian/guardian-queue.sh add "Refactor foo" "Please refactor src/foo.rs …"`
 - **Optional enqueue on block:** set **`[queue].enqueue_on_blocked_submit = true`** in **`config.toml`** and restart **`guardiand`**. When **`beforeSubmitPrompt`** blocks, the hook tries to extract prompt text from Cursor’s JSON (`prompt`, `promptText`, `text`, …) and append it to the queue. If Cursor does not send the text, nothing is stored (blocking still works).

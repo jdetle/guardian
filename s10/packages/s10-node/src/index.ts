@@ -153,6 +153,9 @@ class S10NodeClientImpl implements S10NodeClient {
   private distinctId: string | undefined;
   private queue: SignalEnvelope[] = [];
   private attempts = new WeakMap<SignalEnvelope, number>();
+  private inFlight?: Promise<void>;
+  private pendingCount = 0;
+  private readonly queueLimit: number;
   private failures = 0;
   private backoffUntil = 0;
   private flushTimer: ReturnType<typeof setInterval> | undefined;
@@ -168,6 +171,10 @@ class S10NodeClientImpl implements S10NodeClient {
       debug: false,
       ...config,
     };
+    if (!Number.isSafeInteger(this.config.batchSize) || this.config.batchSize < 1) {
+      this.config.batchSize = 32;
+    }
+    this.queueLimit = Math.max(5000, this.config.batchSize);
     this._breadcrumbLimit = Math.min(this.config.breadcrumbLimit ?? 20, 50);
     this.envelopesUrl = resolveEnvelopesUrl(this.config.ingestUrl);
     this.anonymousId = this.config.anonymousId ?? generateUlid();
@@ -236,8 +243,7 @@ class S10NodeClientImpl implements S10NodeClient {
     // of the breadcrumbs that another's bug report would carry.
     if (!partial.identity) this._recordBreadcrumb(env);
     this.queue.push(env);
-    const cap = Math.max(5000, this.config.batchSize);
-    if (this.queue.length > cap) this.queue.splice(0, this.queue.length - cap);
+    if (this.queue.length > this.queueLimit) this.queue.splice(0, this.queue.length - this.queueLimit);
 
     if (this.config.debug) {
       console.log("[s10-node]", kind, partial.name ?? "", env.signal_id);
@@ -254,7 +260,7 @@ class S10NodeClientImpl implements S10NodeClient {
    * within a few events. An explicit `flush()` always sends.
    */
   private autoFlush(): void {
-    if (Date.now() >= this.backoffUntil) void this.flush();
+    if (!this.inFlight && Date.now() >= this.backoffUntil) void this.flush();
   }
 
   event(name: string, attrs?: Record<string, unknown>, subject?: Subject): void {
@@ -361,10 +367,30 @@ class S10NodeClientImpl implements S10NodeClient {
     });
   }
 
-  async flush(): Promise<void> {
-    if (this.queue.length === 0) return;
-    const batch = this.queue.splice(0, this.config.batchSize);
-    await this.send(batch);
+  flush(): Promise<void> {
+    // Concurrent callers share the send, extending its target to include
+    // everything queued at call time. Later producers cannot keep it alive.
+    this.pendingCount = this.queue.length;
+    if (this.inFlight) return this.inFlight;
+    if (!this.pendingCount) return Promise.resolve();
+    this.inFlight = this.drain();
+    return this.inFlight;
+  }
+
+  private async drain(): Promise<void> {
+    try {
+      while (this.pendingCount > 0) {
+        const batch = this.queue.splice(0, Math.min(this.pendingCount, this.config.batchSize));
+        if (!batch.length) return;
+        this.pendingCount -= batch.length;
+        await this.send(batch);
+        if (this.backoffUntil) return;
+      }
+    } finally {
+      this.inFlight = undefined;
+      // A burst may have filled another batch while the timer was disabled.
+      if (!this.destroyed && this.queue.length >= this.config.batchSize) this.autoFlush();
+    }
   }
 
   private async send(envelopes: SignalEnvelope[]): Promise<void> {
@@ -418,11 +444,11 @@ class S10NodeClientImpl implements S10NodeClient {
       this.attempts.set(e, n);
       return n <= max;
     });
-    if (retry.length === 0) return;
     this.failures++;
     this.backoffUntil = Date.now() + Math.min(30_000, 1000 * 2 ** (this.failures - 1));
-    this.queue.unshift(...retry);
-    if (this.queue.length > 5000) this.queue.length = 5000;
+    if (retry.length === 0) return;
+    this.queue = retry.concat(this.queue);
+    if (this.queue.length > this.queueLimit) this.queue.length = this.queueLimit;
   }
 
   destroy(): void {
