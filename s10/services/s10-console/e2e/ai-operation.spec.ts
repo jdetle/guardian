@@ -22,6 +22,10 @@ test("triage a retry and take a synthetic case back to CI", async ({ page }) => 
   await expect(panel).toContainText("v2 · selected");
   await expect(panel).toContainText("33.3% (1/3)");
   await expect(panel).toContainText("0.0% (0/3)");
+  const selected = panel.getByRole("row", { name: /v2 · selected/ });
+  await expect(selected.getByRole("cell").nth(3)).toHaveText("33.3% (1/3)");
+  await expect(selected).toContainText("$0.016 (partial)");
+  await expect(selected).toContainText("3/4 priced");
   await expect(panel).toContainText("Provider throttled. Retrying once.");
   await expect(panel).not.toContainText("private mock payload");
   await panel.getByText("Permalink to this investigation").click();
