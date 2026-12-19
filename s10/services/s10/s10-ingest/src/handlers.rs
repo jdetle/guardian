@@ -59,7 +59,7 @@ pub struct RejectedItem {
 #[derive(serde::Serialize)]
 pub struct IngestResponse {
     accepted: usize,
-    rejected: Vec<RejectedItem>,
+    pub(crate) rejected: Vec<RejectedItem>,
 }
 
 pub async fn envelopes_v2(

@@ -947,6 +947,7 @@ export async function funnel(
 // ── /v1/trace/:trace_id — span tree for one trace ────────────────────────────
 
 export type TraceNode = {
+  service?: string | null;
   signal_id?: string;
   tenant_id?: string;
   kind: string;

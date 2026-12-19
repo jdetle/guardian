@@ -1078,6 +1078,7 @@ fn trace_node(row: &EnvelopeRow) -> Value {
         "end_time": p("/span/end_time"),
         "status": p("/span/status"),
         "span_kind": p("/span/kind"),
+        "service": p("/resource/service_name"),
         "ingested_at_ms": row.ingested_at_ms,
         "attributes": Value::Object(attrs),
     })
