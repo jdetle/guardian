@@ -9,3 +9,4 @@ pub mod test_support;
 
 pub use server::build_router;
 pub use server::AppState;
+mod otlp;

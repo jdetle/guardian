@@ -40,8 +40,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/:project_id/envelope/",
             post(handlers::sentry_envelope),
         )
-        // OTLP: we check auth and store the payload, but don't parse it yet.
-        .route("/v1/traces", post(handlers::otlp_ingest))
+        // OTLP traces are decoded. Metrics and logs remain raw.
+        .route("/v1/traces", post(crate::otlp::traces))
         .route("/v1/metrics", post(handlers::otlp_ingest))
         .route("/v1/logs", post(handlers::otlp_ingest))
         // Webhook source receiver

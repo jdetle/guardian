@@ -8,7 +8,7 @@ S10 is a self-hosted telemetry platform. One service takes in product analytics,
 
 - Browser and Node.js SDKs ([`@s10/web`](packages/s10-web/), [`@s10/node`](packages/s10-node/)) send events, page views, identities, errors with breadcrumbs and a DOM snapshot, Core Web Vitals, logs, spans and metrics.
 - A Sentry-compatible DSN endpoint, so existing Sentry SDKs work by changing one URL.
-- OTLP/HTTP endpoints for traces, metrics and logs. Payloads are stored but not yet parsed.
+- OTLP/HTTP endpoints for traces, metrics and logs. Traces become queryable spans. Metrics and logs remain encoded.
 - Vendor adapters for PostHog, GA4, Segment, Mixpanel, Plausible, Meta, Stripe, GitHub, Sentry, Lighthouse and axe. Data arrives through signed webhooks or scheduled pulls with resumable cursors.
 - `@s10/web` can mirror each call to PostHog, GA4 or the Meta pixel, so you call one API and every destination gets the event.
 
@@ -43,7 +43,7 @@ S10 is a self-hosted telemetry platform. One service takes in product analytics,
 | Integration | Available | Limit |
 |---|---|---|
 | Native envelopes | Ingest and read-back by signal ID | HTTP 202 may include individual rejections |
-| OTLP/HTTP | Durable encoded payloads | No decoded spans, metrics or logs |
+| OTLP/HTTP | JSON and protobuf traces | Metrics and logs are stored raw |
 | Sentry | Error envelopes and issue grouping | No release storage or source-map resolution |
 | Browser replay | [Opt-in masked capture](packages/s10-web/README.md#session-replay) | No console player |
 
@@ -122,3 +122,19 @@ are outside this job. Each segment reports verified, rejected and unsupported
 counts. Preserve failed segments and review their line numbers. On interruption
 rerun the same snapshot. Matching IDs are verified against stored content,
 excluding only the server receipt time. Retries retain the first receipt.
+
+## Trace walkthrough
+
+On local test servers with PostgreSQL, set INGEST_URL, QUERY_URL, INGEST_KEY
+and QUERY_KEY as for the setup probe. Set INGEST_KEY_OTHER and QUERY_KEY_OTHER
+for a second disposable tenant. Run `python3 scripts/trace-smoke.py` and open the
+printed paths in the console as an operator. Each tenant gets its own checkout
+and inventory spans, with a 50 ms child, even though their trace IDs match.
+Repeated exports reuse the same signal IDs. The first stored span wins.
+
+`POST /v1/traces` accepts OTLP/HTTP JSON and protobuf. Use a maximum of 4,096
+spans per request. The initial projection keeps service, version, environment,
+trace and parent IDs, scrubbed span name, kind, status and millisecond timing.
+Do not put sensitive text in names. Arbitrary attributes, links, status text and
+events are omitted. Invalid spans are counted in OTLP partial success. Old
+encoded trace blobs are not backfilled. See the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/).

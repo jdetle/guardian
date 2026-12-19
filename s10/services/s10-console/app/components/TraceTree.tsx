@@ -17,12 +17,12 @@ type TreeNode = TraceNode & { children: TreeNode[] };
 function buildForest(nodes: TraceNode[]): TreeNode[] {
   const byId = new Map<string, TreeNode>();
   for (const n of nodes) {
-    if (n.span_id) byId.set(n.span_id, { ...n, children: [] });
+    if (n.span_id) byId.set(JSON.stringify([n.tenant_id, n.span_id]), { ...n, children: [] });
   }
   const roots: TreeNode[] = [];
   for (const n of nodes) {
-    const self: TreeNode = n.span_id ? byId.get(n.span_id)! : { ...n, children: [] };
-    const parent = n.parent_span_id ? byId.get(n.parent_span_id) : undefined;
+    const self: TreeNode = n.span_id ? byId.get(JSON.stringify([n.tenant_id, n.span_id]))! : { ...n, children: [] };
+    const parent = n.parent_span_id ? byId.get(JSON.stringify([n.tenant_id, n.parent_span_id])) : undefined;
     if (parent && parent !== self) parent.children.push(self);
     else roots.push(self);
   }
@@ -57,6 +57,7 @@ function SpanNode({ node, depth }: { node: TreeNode; depth: number }) {
           <span className="chip-dot" style={{ background: statusColor(node.status), width: 6, height: 6 }} />
         )}
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{node.name || node.kind}</span>
+        {node.service ? <span className="muted">{node.service}</span> : null}
         {node.span_kind ? <span className="muted" style={{ fontSize: 11 }}>{node.span_kind}</span> : null}
         <div className="spacer" />
         {dur != null ? <span className="muted mono" style={{ fontSize: 11 }}>{dur}ms</span> : null}

@@ -100,6 +100,11 @@ impl Ulid {
             *b = (lcg >> 33) as u8;
         }
 
+        Self::from_bytes(bytes)
+    }
+
+    /// Encode a stable 128-bit identifier using the same wire alphabet.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
         // Encode as Crockford base32 (128 bits → 26 chars, using 130 bits → pad first 2 bits to 0)
         let mut chars = [b'0'; ULID_LEN];
         // Pack 128 bits into 130 bits (pad with leading zeros to align to 5-bit groups)

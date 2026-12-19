@@ -5,7 +5,7 @@ info:
   description: |
     The s10 **write path**. Accepts `SignalEnvelope` JSON (one per line for
     batch routes), legacy v1 typed routes, the Sentry DSN-compatible envelope
-    endpoint, OTLP/HTTP (stored raw, not yet parsed), and signed source
+    endpoint, OTLP/HTTP (traces decoded, metrics and logs raw), and signed source
     webhook relays.
 
     Every accepted envelope is appended to the write-ahead log (WAL) before it
@@ -211,7 +211,10 @@ paths:
           application/json:
             schema: { type: object }
       responses:
-        "200": { description: accepted }
+        "200": { description: Accepted. Inspect partialSuccess for rejected spans. }
+        "400": { description: Malformed export }
+        "413": { description: Body or span count exceeds the limit }
+        "415": { description: Expected application/json or application/x-protobuf }
         "401": { $ref: '#/components/responses/Unauthorized' }
 
   /v1/metrics:
