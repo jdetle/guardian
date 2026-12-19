@@ -1,0 +1,12 @@
+{
+  "release-to-agent": {
+    "close": 8664,
+    "handoff": 9600,
+    "instructions": 11016,
+    "issues": 9648,
+    "problem": 8256,
+    "release": 11712,
+    "request": 10320,
+    "stack": 10920
+  }
+}

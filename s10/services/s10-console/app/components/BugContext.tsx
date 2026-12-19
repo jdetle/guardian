@@ -9,12 +9,14 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import { AgentHandoff } from "@/app/components/AgentHandoff";
 import { CorrelationSetLink } from "@/app/components/CorrelationSetLink";
 import { Chip, IdPill, useCopy } from "@/app/components/chips";
 import { TruncatedBanner } from "@/app/components/charts";
 import { JsonBlock } from "@/app/components/json";
 import { Icon } from "@/app/components/Icon";
 import { StatTile } from "@/app/components/screen-bits";
+import { buildAgentBrief } from "@/lib/agent-brief";
 import { absTime, nf, relTime } from "@/lib/enums";
 
 type Frame = {
@@ -50,6 +52,8 @@ export type BugView = {
   severity: string;
   handled?: boolean;
   fingerprint?: string;
+  tenant?: string;
+  environment?: string;
   release?: string;
   route?: string;
   browser?: string;
@@ -331,14 +335,37 @@ export function BugContext({
   bug,
   redacted,
   backHref,
+  issueUrl,
+  traceUrl,
 }: {
   bug: BugView;
   redacted: boolean;
   backHref?: string;
+  /** Absolute console links for the agent brief, built by the server page. */
+  issueUrl?: string;
+  traceUrl?: string;
 }) {
   const [hl, setHl] = useState<string | null>(null);
   const hasStructured =
     bug.stack.length > 0 || bug.breadcrumbs.length > 0 || bug.logs.length > 0 || !!bug.dom;
+  // Only what this view renders for this role: a redacted viewer gets no
+  // signal id, user count or links in the brief.
+  const brief = buildAgentBrief({
+    message: bug.message,
+    severity: bug.severity,
+    fingerprint: bug.fingerprint,
+    signalId: redacted ? undefined : bug.signalId,
+    tenant: bug.tenant,
+    environment: bug.environment,
+    releases: bug.release ? [bug.release] : [],
+    route: bug.route,
+    occurredAt: bug.occurredAt,
+    count24h: bug.count24h,
+    usersAffected: redacted ? undefined : bug.usersAffected,
+    stack: bug.stack,
+    issueUrl: redacted ? undefined : issueUrl,
+    traceUrl: redacted ? undefined : traceUrl,
+  });
 
   return (
     <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
@@ -366,6 +393,16 @@ export function BugContext({
         {bug.fingerprint ? (
           <span className="chip" style={{ ["--chip-c" as string]: "var(--c-bark)" }}>
             <Icon name="fingerprint" size={12} />{bug.fingerprint}
+          </span>
+        ) : null}
+        {bug.tenant ? (
+          <span className="chip" style={{ ["--chip-c" as string]: "var(--c-olive)" }}>
+            <Icon name="database" size={11} />tenant {bug.tenant}
+          </span>
+        ) : null}
+        {bug.environment ? (
+          <span className="chip" style={{ ["--chip-c" as string]: "var(--c-slate)" }}>
+            {bug.environment}
           </span>
         ) : null}
         {bug.release ? (
@@ -431,6 +468,8 @@ export function BugContext({
           }
         />
       </div>
+
+      <AgentHandoff brief={brief} />
 
       {!hasStructured ? (
         <div className="panel" style={{ overflow: "hidden" }}>

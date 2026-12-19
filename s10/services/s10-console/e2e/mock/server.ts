@@ -16,10 +16,11 @@
 
    Run: PORT=4555 bun e2e/mock/server.ts
    ============================================================================ */
-import { buildCorpus, type Envelope } from "../fixtures/corpus";
+import { buildCorpus, FLAGSHIP_TRACE_ID, flagshipTrace, type Envelope } from "../fixtures/corpus";
 
 const PORT = Number(process.env.MOCK_S10_PORT ?? process.env.PORT ?? 4555);
-const corpus = buildCorpus(Date.now());
+const bootMs = Date.now();
+const corpus = buildCorpus(bootMs);
 
 // In-memory issue verdicts for the /v1/issues mock (tenant|fingerprint key).
 const issueStates = new Map<string, { status: string; updated_ms: number }>();
@@ -176,6 +177,9 @@ async function handle(req: Request): Promise<Response> {
 
   if (path.startsWith("/v1/trace/")) {
     if (path.endsWith("/offline")) return json({ error: "unavailable" }, 503);
+    if (path.endsWith("/" + FLAGSHIP_TRACE_ID)) {
+      return json({ meta: { truncated: false }, data: { nodes: flagshipTrace(bootMs) } });
+    }
     const partial = path.endsWith("/trace-a");
     const span = { kind: "span", tenant_id: "rust-blog", ingested_at_ms: 1000 };
     return json({ meta: { truncated: partial }, data: { nodes: partial ? [
