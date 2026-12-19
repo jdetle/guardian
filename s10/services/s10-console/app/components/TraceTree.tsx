@@ -12,22 +12,7 @@ import { useState } from "react";
 
 import type { TraceNode } from "@/lib/s10";
 
-type TreeNode = TraceNode & { children: TreeNode[] };
-
-function buildForest(nodes: TraceNode[]): TreeNode[] {
-  const byId = new Map<string, TreeNode>();
-  for (const n of nodes) {
-    if (n.span_id) byId.set(JSON.stringify([n.tenant_id, n.span_id]), { ...n, children: [] });
-  }
-  const roots: TreeNode[] = [];
-  for (const n of nodes) {
-    const self: TreeNode = n.span_id ? byId.get(JSON.stringify([n.tenant_id, n.span_id]))! : { ...n, children: [] };
-    const parent = n.parent_span_id ? byId.get(JSON.stringify([n.tenant_id, n.parent_span_id])) : undefined;
-    if (parent && parent !== self) parent.children.push(self);
-    else roots.push(self);
-  }
-  return roots;
-}
+import { buildForest, type TreeNode } from "@/lib/trace-tree";
 
 function durationMs(n: TraceNode): number | null {
   if (n.start_time == null || n.end_time == null) return null;
@@ -57,6 +42,7 @@ function SpanNode({ node, depth }: { node: TreeNode; depth: number }) {
           <span className="chip-dot" style={{ background: statusColor(node.status), width: 6, height: 6 }} />
         )}
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{node.name || node.kind}</span>
+        {node.warning && <span className="muted">{node.warning}</span>}
         {node.service ? <span className="muted">{node.service}</span> : null}
         {node.span_kind ? <span className="muted" style={{ fontSize: 11 }}>{node.span_kind}</span> : null}
         <div className="spacer" />
@@ -64,8 +50,8 @@ function SpanNode({ node, depth }: { node: TreeNode; depth: number }) {
       </div>
       {open && hasChildren ? (
         <div>
-          {node.children.map((c, i) => (
-            <SpanNode key={c.span_id ?? `${depth}-${i}`} node={c} depth={depth + 1} />
+          {node.children.map(c => (
+            <SpanNode key={c.index} node={c} depth={depth + 1} />
           ))}
         </div>
       ) : null}
@@ -85,7 +71,7 @@ export function TraceTree({ traceId, nodes }: { traceId: string; nodes: TraceNod
       </div>
       <div className="panel-pad">
         {forest.length ? (
-          forest.map((n, i) => <SpanNode key={n.span_id ?? i} node={n} depth={0} />)
+          forest.map(n => <SpanNode key={n.index} node={n} depth={0} />)
         ) : (
           <span className="muted">No spans for this trace in the current window.</span>
         )}
