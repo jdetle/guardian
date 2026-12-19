@@ -49,6 +49,7 @@ guardian_tool_gate_eval() {
             critical:critical|strained:critical|strained:strained)
                 if guardian_blocking_enabled; then
                     TG_OUTCOME="deny"
+                    guardian_log_gate_event subagent_denied "$TG_PRESSURE" "pressure"
                     TG_MESSAGE="Guardian: Subagent blocked — ${TG_PRESSURE} load (CPU ${cpu}%, ${mem} GB RAM free, swap ${swap}%).${why} Do this work yourself, serially, in the current session; do not retry the spawn. The user can lift this with: ${GUARDIAN_DIR}/guardian snooze 15"
                     return 0
                 fi
@@ -67,6 +68,7 @@ guardian_tool_gate_eval() {
             ;;
     esac
     if [ -n "$would_deny" ]; then
+        guardian_log_gate_event subagent_warned "$TG_PRESSURE" "pressure"
         TG_MESSAGE="$TG_MESSAGE Starting a subagent now adds to it: do this work yourself, serially, in the current session if you can. (Guardian is only warning; it has not been set to stop subagents.)"
     fi
     return 0

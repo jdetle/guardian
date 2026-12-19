@@ -62,6 +62,14 @@ else
     echo "  PATH:    could not create symlink — run: sudo ln -sf $GUARDIAN_DIR/guardian /usr/local/bin/guardian"
 fi
 
+# Weekly report: `~/.guardian/guardian-report` (python3, standard library only)
+if [ -f "$REPO_ROOT/scripts/guardian-report.py" ]; then
+    cp "$REPO_ROOT/scripts/guardian-report.py" "$GUARDIAN_DIR/guardian-report.new"
+    chmod +x "$GUARDIAN_DIR/guardian-report.new"
+    mv -f "$GUARDIAN_DIR/guardian-report.new" "$GUARDIAN_DIR/guardian-report"
+    echo "  Report:  ~/.guardian/guardian-report --html ~/Desktop/guardian-report.html"
+fi
+
 # macOS double-click helpers (same as `guardian snooze 15` / `guardian once`)
 if [ -d "$REPO_ROOT/hooks/mac" ]; then
     shopt -s nullglob

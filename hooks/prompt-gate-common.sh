@@ -182,10 +182,12 @@ guardian_prompt_gate_eval() {
                 msg="$msg"$'\n'"Queued as #${qid}. Run ~/.guardian/guardian-queue.sh list to view it."
             fi
         fi
+        guardian_log_gate_event prompt_held "$pressure" "$block_reason"
         PG_OUTCOME="block"
         PG_MESSAGE="$msg"
     elif [ -n "$would_block" ]; then
         local warning
+        guardian_log_gate_event prompt_warned "$pressure" "$would_block"
         if [ "$would_block" = "session_budget" ]; then
             warning="Guardian warning: Cursor uses ${cursor_mb} MB of RAM (cap ${max_rss} MB) under ${pressure} system pressure."
         else

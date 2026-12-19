@@ -46,6 +46,7 @@ Guardian targets that gap: **it makes “how hard are we pushing this laptop?”
 | Claude Code | `hooks/claude/`, `scripts/install-claude-hooks.sh` | CLI, desktop app, IDE extensions — `SessionStart`, `UserPromptSubmit`, `PreToolUse`, and session tracking: `PostToolUse`, `Stop`, `SessionEnd` (merged into `~/.claude/settings.json` → `hooks`). See [docs/claude-code.md](docs/claude-code.md). |
 | Policy | `~/.guardian/config.toml` | Thresholds, `[prompt_gate]`, `[tool_gate]`, `[session_budget]`, `[disk]`, `[queue]`, `[cursorignore_policy]` |
 | Agent work queue | `scripts/guardian-queue.sh`, `~/.guardian/agent_queue.jsonl` | CLI to add/list/pop deferred prompts; optional enqueue-on-block + clear-pressure notifier |
+| Weekly report | `scripts/guardian-report.py`, `~/.guardian/gate_events.jsonl` | Text, JSON or one self-contained HTML page: time at each level, work per agent, and what the gates held, refused or warned about |
 | Guardian.app | `app/`, `scripts/install-app.sh` | SwiftUI **menu bar app** (optional, no Dock icon) — level and why, snooze / allow once, memory, swap, disk, per-agent RAM, today's time at each level, config problems, and **Find space to free**. See [Menu bar app](#menu-bar-app). |
 | Stress tests | `tests/stress/` | **Containerized** hook validation (no bare-metal stress) |
 | Resume + zeno | `~/.guardian/guardian`, `Guardian-*.command`, `/guardian-snooze` | CLI, macOS double-click helpers, Cursor slash commands (see `hooks/resources.md`) |
@@ -379,6 +380,30 @@ These are limited so that a typo cannot freeze the level: at most 30 samples to 
 `critical` is meant to be the exception. If it stays above about 5% of sampled time, or `changes` runs into the dozens per day, the thresholds do not fit the machine: read `pressure_reasons` to see which signal is responsible. Level changes in `guardiand.stderr.log` carry a local timestamp.
 
 `state.json` → **`pressure_reasons`** lists what is driving the current level in plain words (`"swap 93% used"`, `"thermal pressure heavy"`); hooks append it to advisories, subagent denials and block messages as **`Why: …`**. While hysteresis is holding a level, the reasons shown are the ones that established that level.
+
+### Weekly report (`guardian-report`)
+
+`guardian stats` answers "how loaded was the machine". The report answers the next question: what were the agents doing at the time, and what did Guardian do about it?
+
+```bash
+~/.guardian/guardian-report                                   # last 7 days, as text
+~/.guardian/guardian-report --days 30
+~/.guardian/guardian-report --html ~/Desktop/guardian-report.html   # one page you can open, print or send
+~/.guardian/guardian-report --json                            # the numbers, for a script
+```
+
+It shows, for the days asked for:
+
+- time at each pressure level per day, and whether `critical` stayed inside the 5% target;
+- sessions, prompts, tool calls and subagents per agent (Cursor, Claude Code, Codex), and how much of each agent's work happened while the machine was at critical pressure;
+- the folders with the most agent work;
+- how many prompts Guardian held, how many subagent starts it refused, and how many times it only warned because blocking is off.
+
+Each sentence under "What happened" is backed by a number in the tables; nothing is estimated.
+
+The report reads three files in `~/.guardian` and nothing else: `pressure_stats.json`, `sessions.db` (opened read-only) and `gate_events.jsonl`. The hooks append one line to `gate_events.jsonl` each time a gate holds, refuses or warns: the time, the agent, the kind of decision, the pressure and the reason. It never holds prompt text, a path or a tool input, and it is trimmed at about 500 KB. Decisions made before this version were not recorded, so the first report after an upgrade shows none.
+
+The HTML page has no scripts and loads nothing from the network. Folders are shown by their last component only (`shop-api`, not `/Users/you/clients/acme/shop-api`), so the page can be shared; `--full-paths` shows the whole path. It needs `python3` (standard library only).
 
 ### Querying pressure (`state.json`)
 
