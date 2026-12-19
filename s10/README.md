@@ -38,7 +38,27 @@ S10 is a self-hosted telemetry platform. One service takes in product analytics,
 - Feature flags use OpenFeature ([`@s10/openfeature`](packages/s10-openfeature/)). Flags are evaluated by flagd from versioned JSON, and a baked-in snapshot is used when flagd is unavailable.
 - Reverse ETL can send conversions back to Meta's Conversions API. It is off by default.
 
-**Not there yet:** OTLP payloads are stored but not parsed into spans. The Sentry release and source-map upload endpoints are stubs. Session replay is not supported.
+## Integration status and setup check
+
+| Integration | Available | Limit |
+|---|---|---|
+| Native envelopes | Ingest and read-back by signal ID | HTTP 202 may include individual rejections |
+| OTLP/HTTP | Durable encoded payloads | No decoded spans, metrics or logs |
+| Sentry | Error envelopes and issue grouping | No release storage or source-map resolution |
+| Browser replay | [Opt-in masked capture](packages/s10-web/README.md#session-replay) | No console player |
+
+**Migration for release jobs.** POST requests to `/v2/releases` and
+`/v2/releases/{release_id}/files` now return HTTP 501. Earlier versions returned
+201 without saving the data. Disable these uploads or retain your existing
+artifact store until S10 can verify read-back. This does not affect error ingestion.
+
+From `s10/`, run `python3 scripts/setup-probe.py` with trusted `INGEST_URL`,
+`QUERY_URL`, `TENANT`, `INGEST_KEY` and a tenant admin `QUERY_KEY` in the
+environment. Use a test tenant. Each run stores one synthetic `s10.setup.probe`
+event. A successful run prints its ID after reading it back from the expected
+tenant. The default is ten polls spaced half a second apart. Set PROBE_POLLS
+to a value between 1 and 120 to tune the wait. A nonzero exit identifies the failed stage. A read-back failure after
+acceptance warrants checking query scope and database health before retrying.
 
 ## Layout
 - [Rust services](services/s10/) include ingest, query, alert evaluation, source ingestion, and MCP.

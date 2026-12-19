@@ -394,3 +394,12 @@ async fn eval_totals_cover_the_full_window_and_enforce_scope() {
         0
     );
 }
+
+#[tokio::test]
+async fn release_stubs_never_confirm_storage() {
+    let app = App::spawn().await;
+    for path in ["/v2/releases", "/v2/releases/v1/files"] {
+        let (code, _) = app.post(ADMIN, path, serde_json::json!({})).await;
+        assert_eq!(code, 501);
+    }
+}
