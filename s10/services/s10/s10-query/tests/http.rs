@@ -295,6 +295,16 @@ async fn llm_operations_report_counts_retries_costs_and_trace_links() {
         )
         .await;
     assert_eq!(status, 200);
+    for (service, operation, expected) in [
+        ("api", "summarize", 4),
+        ("wrong", "summarize", 0),
+        ("api", "other", 0),
+    ] {
+        let url = format!("/v1/llm/operation-metrics?group_by=release&to_ms={to_ms}&service={service}&operation={operation}");
+        let (code, scoped) = app.get(QUERY, &url).await;
+        assert_eq!(code, 200);
+        assert_eq!(scoped["totals"]["attempts"], expected);
+    }
     let m = &report["totals"];
     assert_eq!(m["operations"], 3);
     assert_eq!(m["completed"], 2);

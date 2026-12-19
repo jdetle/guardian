@@ -1,3 +1,7 @@
+- [2026-12-18 S10 pilot](./2026-12-18-s10-pilot.md)
+  - decision: proceed after tightening credential handling and scoped comparisons
+  - risk: long evaluation windows can time out
+  - followup: none
 - [2026-12-18 queue-delivery](./2026-12-18-queue-delivery.md)
   - decision: proceed after fixing slow-reader contention and large retries
   - risk: sustained outages can overflow the in-memory queue

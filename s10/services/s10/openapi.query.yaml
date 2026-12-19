@@ -727,6 +727,8 @@ paths:
         Never returns prompts or completions.
       parameters:
         - $ref: '#/components/parameters/Tenant'
+        - { in: query, name: service, schema: { type: string }, description: Exact final attempt service }
+        - { in: query, name: operation, schema: { type: string }, description: Exact final attempt operation }
         - { in: query, name: group_by, schema: { type: string, enum: [service, operation, release, model], default: service } }
         - $ref: '#/components/parameters/FromMs'
         - $ref: '#/components/parameters/ToMs'
