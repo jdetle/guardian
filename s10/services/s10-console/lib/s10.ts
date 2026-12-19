@@ -975,14 +975,21 @@ export type TraceNode = {
  * trace_id across tenants.
  */
 export async function fetchTrace(traceId: string, scope?: Scope): Promise<TraceNode[]> {
-  const data = await call<{ data: { nodes: TraceNode[] } }>(
+  return (await fetchTraceResult(traceId, scope)).nodes;
+}
+
+export async function fetchTraceResult(traceId: string, scope?: Scope) {
+  const data = await call<{ meta?: { truncated?: boolean }; data: { nodes: TraceNode[] } }>(
     `/v1/trace/${encodeURIComponent(traceId)}`,
     { method: "GET", headers: authHeaders(scope) },
   );
-  const nodes = data.data.nodes ?? [];
+  const nodes = data.data.nodes;
+  if (!Array.isArray(nodes)) throw new Error("Missing trace nodes");
   const ownTenant = effectiveTenantId(scope);
-  if (ownTenant) return nodes.filter((n) => !n.tenant_id || n.tenant_id === ownTenant);
-  return nodes;
+  return {
+    nodes: ownTenant ? nodes.filter(n => n.tenant_id === ownTenant) : nodes,
+    truncated: data.meta?.truncated === true,
+  };
 }
 
 // ── /v1/correlate — cross-signal pivot for a trace_id / distinct_id ──────────

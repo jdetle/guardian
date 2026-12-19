@@ -81,7 +81,7 @@ export function TraceTree({ traceId, nodes }: { traceId: string; nodes: TraceNod
             {forest.map(n => <SpanNode timings={timings} key={n.index} node={n} depth={0} />)}
           </div>
         ) : (
-          <span className="muted">No spans for this trace in the current window.</span>
+          <span className="muted">No spans returned for this trace.</span>
         )}
       </div>
     </div>

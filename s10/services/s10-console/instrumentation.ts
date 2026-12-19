@@ -38,6 +38,7 @@ export async function register() {
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
   // Dynamic import so the module is only resolved on the Node runtime.
   const { logError } = await import("@/lib/ingest");
   await logError("request_error", err, {

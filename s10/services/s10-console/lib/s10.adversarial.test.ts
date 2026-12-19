@@ -204,6 +204,7 @@ describe("fetchTrace", () => {
           nodes: [
             { kind: "span", tenant_id: "rust-blog", ingested_at_ms: 1 },
             { kind: "span", tenant_id: "other-tenant", ingested_at_ms: 2 },
+            { kind: "span", ingested_at_ms: 3 },
           ],
         },
       });
@@ -211,7 +212,7 @@ describe("fetchTrace", () => {
     expect(asViewer).toHaveLength(1);
     expect(asViewer[0].tenant_id).toBe("rust-blog");
     const asOperator = await fetchTrace("t1", { role: "operator", tenant: "all" });
-    expect(asOperator).toHaveLength(2);
+    expect(asOperator).toHaveLength(3);
   });
 });
 
