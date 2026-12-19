@@ -32,8 +32,8 @@ if [ ! -f "$GUARDIAN_DIR/hook_policy.json" ] && [ -f "$HOOKS_DIR/hook_policy.def
     cp "$HOOKS_DIR/hook_policy.default.json" "$GUARDIAN_DIR/hook_policy.json"
 fi
 if [ ! -f "$GUARDIAN_DIR/guardian-queue.sh" ] && [ -f "/opt/guardian/scripts/guardian-queue.sh" ]; then
-    cp "/opt/guardian/scripts/guardian-queue.sh" "$GUARDIAN_DIR/guardian-queue.sh"
-    chmod +x "$GUARDIAN_DIR/guardian-queue.sh"
+    # The scratch tmpfs is noexec. Resolve the installed command into the image.
+    ln -s /opt/guardian/scripts/guardian-queue.sh "$GUARDIAN_DIR/guardian-queue.sh"
 fi
 
 # Guardian only warns until the opt-in exists (`guardian blocking on`). The groups below test
@@ -675,6 +675,24 @@ assert_prompt() {
 
 reset_policy
 heavy_prompt="Please run the full test suite"
+if python3 "$TESTS_DIR/queue-test.py"; then
+    pass "Concurrent queue adds and pops preserve every new job"
+else
+    fail "Queue CLI regression"
+fi
+
+fresh_state critical | jq '.memory_pressure_level = "critical"' >"$STATE_FILE"
+jq '.queue.enqueue_on_blocked_submit = true' "$HOOKS_DIR/hook_policy.default.json" >"$GUARDIAN_DIR/hook_policy.json"
+queued=$(jq -nc --arg prompt "$heavy_prompt" '{prompt:$prompt,conversation_id:"test",workspace_roots:["/project"]}' |
+    bash "$HOOKS_DIR/before-submit-prompt.sh")
+job=$("$GUARDIAN_DIR/guardian-queue.sh" peek)
+if jq -e --arg body "$heavy_prompt" '.body == $body and .conversation_id == "test" and .workspace_path == "/project" and .source == "blocked_submit"' <<<"$job" >/dev/null &&
+    jq -e --arg id "$(jq -r .id <<<"$job")" '.continue == false and (.user_message | contains("Queued as #" + $id))' <<<"$queued" >/dev/null; then
+    pass "Blocked prompt returns the saved queue ID and preserves metadata"
+else
+    fail "Blocked prompt queue integration"
+fi
+reset_policy
 fresh_state critical | jq '.memory_pressure_level = "critical"' >"$STATE_FILE"
 for hook in before-submit-prompt.sh claude/user-prompt-submit.sh codex/user-prompt-submit.sh; do
     assert_prompt "$HOOKS_DIR/$hook" "Explain this error" allow "$hook allows light work under severe pressure"

@@ -433,3 +433,35 @@ describe("createRequestScope", () => {
     parent.destroy();
   });
 });
+
+test("a burst shares one in-flight request and flush waits for the final partial batch", async () => {
+  const client = makeClient({ batchSize: 16 });
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => { release = resolve; });
+  let active = 0;
+  let peak = 0;
+  globalThis.fetch = (async (url, init) => {
+    peak = Math.max(peak, ++active);
+    await stalled;
+    active--;
+    return mockFetch(url, init);
+  }) as typeof fetch;
+  try {
+    for (let i = 0; i < 1025; i++) client.event("job-" + i);
+    const pending = Promise.all([client.flush(), client.flush()]);
+    release();
+    await pending;
+    expect(peak).toBe(1);
+    expect(client.queueSize()).toBe(0);
+    expect(captures).toHaveLength(65);
+    const names = captures.flatMap(({ headers, body }) => {
+      const bytes = headers["content-encoding"] === "gzip" ? gunzipSync(Buffer.from(body)) : body;
+      return new TextDecoder().decode(bytes).trim().split("\n").map(line => JSON.parse(line).name);
+    });
+    expect(names).toEqual(Array.from({ length: 1025 }, (_, i) => "job-" + i));
+  } finally {
+    release();
+    globalThis.fetch = mockFetch as typeof fetch;
+    client.destroy();
+  }
+});
