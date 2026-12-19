@@ -30,7 +30,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(handlers::health))
         .route("/ready", get(handlers::ready))
         // v2 unified envelope endpoint
-        .route("/v2/envelopes", post(handlers::envelopes_v2))
+        .route("/v2/envelopes", post(handlers::upload_envelopes))
         // v1 legacy adapters
         .route("/v1/track", post(handlers::track))
         .route("/v1/identify", post(handlers::identify))
