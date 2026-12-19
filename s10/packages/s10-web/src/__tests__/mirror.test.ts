@@ -11,7 +11,8 @@
  *   7. without parity arg, vendor calls fire without idempotency keys (back-compat)
  */
 
-import { mirrorEvent, type MirrorConfig } from "../mirror";
+import { describe, expect, it } from "bun:test";
+import { mirrorEvent, type MirrorConfig } from "../mirror.js";
 
 // Helper to capture vendor calls
 function makeMirrors() {

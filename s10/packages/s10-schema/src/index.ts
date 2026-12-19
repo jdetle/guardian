@@ -295,6 +295,25 @@ export function parseEnvelope(input: unknown): SignalEnvelope {
   };
 }
 
+// Snapshot complex attributes before they reach either the queue or the
+// breadcrumb buffer. A cyclic value must not break this batch and later bugs.
+function snapshotAttributes(attrs: Record<string, AttrValue>): Record<string, AttrValue> {
+  const safe: Record<string, AttrValue> = Object.create(null);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === null || typeof value === "string" || typeof value === "boolean" ||
+        (typeof value === "number" && Number.isFinite(value))) {
+      safe[key] = value;
+    } else if (typeof value === "object") {
+      try {
+        safe[key] = JSON.parse(JSON.stringify(value));
+      } catch {
+        // Omit only this attribute, including nested BigInts or throwing toJSON.
+      }
+    }
+  }
+  return safe;
+}
+
 /**
  * Build a SignalEnvelope from a partial, auto-filling schema_version,
  * signal_id, and occurred_at.
@@ -307,6 +326,7 @@ export function buildEnvelope(
     signal_id: generateUlid(),
     occurred_at: new Date().toISOString(),
     ...partial,
+    ...(partial.attributes ? { attributes: snapshotAttributes(partial.attributes) } : {}),
   };
 }
 

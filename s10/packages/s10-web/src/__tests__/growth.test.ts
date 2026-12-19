@@ -369,3 +369,30 @@ test("an event sent without the page address carries no URL, path or referrer", 
   const context = s10.peekQueue().find((e: SignalEnvelope) => e.name === "replay.started")!.context!;
   expect([context.current_url, context.pathname, context.referrer]).toEqual([undefined, undefined, undefined]);
 });
+
+test("a burst shares a single send and preserves valid crash details", async () => {
+  const client = make({ batchSize: 1, capturedomSnapshot: false });
+  const cyclic: unknown[] = [];
+  cyclic.push(cyclic);
+  client.event("first", { cyclic, ok: true });
+  client.bug(new Error("crashed"), { bad: BigInt(2), stage: "save" });
+  client.event("last");
+  expect(client.queueSize()).toBe(2);
+  await Promise.all([client.flush(), client.flush()]);
+  expect(sent.map(post => post.lines[0].name)).toEqual(["first", "crashed", "last"]);
+  expect(sent[1]!.lines[0].attributes).toEqual({ stage: "save" });
+  expect(sent[1]!.lines[0].bug.breadcrumbs[0].attributes).toEqual({ ok: true });
+});
+
+test("a failed automatic send holds the rest of the burst for retry", async () => {
+  respond = () => 503;
+  const client = make({ batchSize: 1 });
+  client.event("first");
+  client.event("second");
+  await client.flush();
+  expect(sent.length).toBe(1);
+  expect(client.queueSize()).toBe(2);
+  respond = () => 202;
+  await client.flush();
+  expect(sent.map(post => post.lines[0].name)).toEqual(["first", "first", "second"]);
+});

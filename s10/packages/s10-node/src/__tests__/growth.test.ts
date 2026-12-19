@@ -151,3 +151,17 @@ test("retry preserves a configured batch larger than the default queue limit", a
   expect(client.queueSize()).toBe(0);
   client.destroy();
 });
+
+test("bad attributes cannot poison a batch or the next bug's breadcrumbs", async () => {
+  const cyclic: unknown[] = [];
+  cyclic.push(cyclic);
+  const tags: unknown[] = ["before"];
+  s10.event("started", { cyclic, tags, bad: BigInt(1), ok: true });
+  tags.push(tags);
+  s10.bug(new Error("crashed"), { cyclic, stage: "save" });
+  expect(last().bug?.breadcrumbs?.[0]?.attributes).toEqual({ tags: ["before"], ok: true });
+  expect(last().attributes).toEqual({ stage: "save" });
+  await s10.flush();
+  expect(posts).toBe(1);
+  expect(s10.queueSize()).toBe(0);
+});

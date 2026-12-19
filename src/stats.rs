@@ -6,8 +6,10 @@
 
 use crate::classifier::PressureLevel;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 
 const STATS_JSON: &str = "pressure_stats.json";
 /// Days of history kept on disk.
@@ -51,6 +53,30 @@ pub struct PressureStats {
     /// Keyed by local date, `YYYY-MM-DD` (sorts chronologically).
     #[serde(default)]
     pub days: BTreeMap<String, DayStats>,
+    #[serde(default)]
+    incidents: BTreeSet<(String, chrono::NaiveDateTime)>,
+}
+
+fn incident(name: &str) -> Option<(&'static str, chrono::NaiveDateTime)> {
+    let (kind, rest) = if let Some(rest) = name.strip_prefix("JetsamEvent-") {
+        ("jetsam_events", rest.strip_suffix(".ips")?)
+    } else {
+        let rest = name
+            .strip_prefix("panic-full-")
+            .or_else(|| name.strip_prefix("Kernel-"))?;
+        (
+            "kernel_panics",
+            rest.strip_suffix(".panic")
+                .or_else(|| rest.strip_suffix(".ips"))?,
+        )
+    };
+    let stamp = match rest.split_once('.') {
+        Some((stamp, seq)) if !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()) => stamp,
+        None => rest,
+        _ => return None,
+    };
+    let when = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d-%H%M%S").ok()?;
+    (stamp.len() == 17).then_some((kind, when))
 }
 
 pub fn stats_path() -> std::path::PathBuf {
@@ -77,7 +103,18 @@ impl PressureStats {
         let json = serde_json::to_string(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         let tmp = dir.join(format!("{STATS_JSON}.tmp"));
-        let result = fs::write(&tmp, json).and_then(|()| fs::rename(&tmp, stats_path()));
+        // Keep the last checkpoint intact until the replacement has reached disk.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        let result = file
+            .write_all(json.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&tmp, stats_path()));
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -101,6 +138,34 @@ impl PressureStats {
         d.transitions = d.transitions.saturating_add(1);
         if to == PressureLevel::Critical {
             d.critical_entries = d.critical_entries.saturating_add(1);
+        }
+    }
+
+    /// Keep only category and local timestamp, even after macOS rotates a report.
+    /// Two 30-day windows are needed for guardian-report's longest comparison.
+    pub(crate) fn collect_incidents(&mut self, root: &std::path::Path, now: chrono::NaiveDateTime) {
+        let cutoff = now.date() - chrono::Duration::days(59);
+        self.incidents
+            .retain(|(_, t)| t.date() >= cutoff && *t <= now);
+        for dir in [root.to_owned(), root.join("Retired")] {
+            if dir.is_symlink() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some((kind, when)) = name.to_str().and_then(incident) else {
+                    continue;
+                };
+                if when.date() >= cutoff
+                    && when <= now
+                    && entry.file_type().is_ok_and(|t| t.is_file())
+                {
+                    self.incidents.insert((kind.into(), when));
+                }
+            }
         }
     }
 
@@ -178,6 +243,35 @@ fn row(label: &str, d: &DayStats) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotated_incidents_survive_restart_but_expire_after_two_windows() {
+        let dir = std::env::temp_dir().join(format!("guardian-incidents-{}", std::process::id()));
+        fs::create_dir_all(dir.join("Retired")).unwrap();
+        for name in [
+            "panic-full-2026-12-19-085549.0002.panic",
+            "Retired/Kernel-2026-12-19-085549.ips",
+            "JetsamEvent-2026-12-18-110708.ips",
+            "JetsamEvent-2026-12-20-110708.ips",
+            "JetsamEvent-2026-12-18-110708.bad.ips",
+            "App-2026-12-19-110708.ips",
+        ] {
+            fs::write(dir.join(name), "private").unwrap();
+        }
+        let mut stats: PressureStats = serde_json::from_str(r#"{"days":{}}"#).unwrap();
+        let now = "2026-12-19T12:00:00".parse().unwrap();
+        stats.collect_incidents(&dir, now);
+        fs::remove_dir_all(&dir).unwrap();
+        let saved = serde_json::to_string(&stats).unwrap();
+        assert!(!saved.contains("private"));
+        assert!(saved.contains("kernel_panics"));
+        assert!(saved.contains("jetsam_events"));
+        let mut restored: PressureStats = serde_json::from_str(&saved).unwrap();
+        restored.collect_incidents(&dir, now);
+        assert_eq!(restored.incidents.len(), 2);
+        restored.collect_incidents(&dir, now + chrono::Duration::days(60));
+        assert!(restored.incidents.is_empty());
+    }
 
     #[test]
     fn records_time_against_the_right_level() {

@@ -9,7 +9,8 @@
  * test-doubles approach. navigator.sendBeacon is shimmed to noop.
  */
 
-import { createS10, getElementSelector, serializeDom, type S10Client } from "../index";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { createS10, getElementSelector, serializeDom, type S10Client } from "../index.js";
 
 // ── Shims for browser globals ─────────────────────────────────────────────────
 

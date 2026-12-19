@@ -28,7 +28,7 @@ guardian_tool_gate_eval() {
     TG_MESSAGE=""
     TG_PRESSURE=$(read_state_pressure)
 
-    if [ "$TG_PRESSURE" = "clear" ]; then
+    if [ "$TG_PRESSURE" = "clear" ] || guardian_snooze_active; then
         return 0
     fi
 
@@ -39,7 +39,7 @@ guardian_tool_gate_eval() {
     why=$(read_state_reasons_suffix)
     tool=$(printf '%s' "$input" | jq -r 'try (.tool_name // "" | tostring) catch ""' 2>/dev/null || echo "")
 
-    if guardian_tool_is_subagent_spawn "$tool" && ! guardian_snooze_active; then
+    if guardian_tool_is_subagent_spawn "$tool"; then
         local policy_file deny_on="never"
         policy_file=$(guardian_hook_policy_file)
         if [ -n "${policy_file:-}" ] && jq empty "$policy_file" 2>/dev/null; then
@@ -61,15 +61,15 @@ guardian_tool_gate_eval() {
     TG_OUTCOME="advise"
     case "$TG_PRESSURE" in
         strained)
-            TG_MESSAGE="Guardian: Moderate load — CPU ${cpu}%, ${mem} GB RAM, swap ${swap}%. Go easy on parallelism.${why}"
+            TG_MESSAGE="Guardian: Moderate load — CPU ${cpu}%, ${mem} GB RAM, swap ${swap}%. Consider using one worker for builds and tests.${why}"
             ;;
         critical)
-            TG_MESSAGE="Guardian: High load — CPU ${cpu}%, ${mem} GB RAM, swap ${swap}%. Serial work; skip heavy containers.${why}"
+            TG_MESSAGE="Guardian: High load — CPU ${cpu}%, ${mem} GB RAM, swap ${swap}%. Try a small check first and wait before starting another heavy job.${why}"
             ;;
     esac
     if [ -n "$would_deny" ]; then
         guardian_log_gate_event subagent_warned "$TG_PRESSURE" "pressure"
-        TG_MESSAGE="$TG_MESSAGE Starting a subagent now adds to it: do this work yourself, serially, in the current session if you can. (Guardian is only warning; it has not been set to stop subagents.)"
+        TG_MESSAGE="$TG_MESSAGE Subagent allowed. Please continue serially if possible."
     fi
     return 0
 }

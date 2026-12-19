@@ -118,7 +118,7 @@ function vitalsSent(): Envelope[] {
 }
 
 // Import AFTER mock.module so the SDK binds the mocked web-vitals.
-const { createS10 } = await import("../index");
+const { createS10 } = await import("../index.js");
 
 function makeClient() {
   return createS10({

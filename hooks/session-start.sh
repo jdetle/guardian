@@ -102,15 +102,15 @@ context=""
 case "$pressure" in
     critical)
         if guardian_blocking_enabled; then
-            context="${banner} Load critical: CPU ${cpu}%, ${mem} GB free, swap ${swap}%.${why} Ease up; sends may block. Work serially — no subagents, no heavy containers. Snooze: ${snooze_hint}."
+            context="${banner} Load critical: CPU ${cpu}%, ${mem} GB free, swap ${swap}%.${why} Some requests may pause. Try one task at a time until load drops. Snooze: ${snooze_hint}."
         else
-            context="${banner} Load critical: CPU ${cpu}%, ${mem} GB free, swap ${swap}%.${why} Ease up. Work serially — no subagents, no heavy containers. Guardian only warns; it will not pause anything."
+            context="${banner} Load critical: CPU ${cpu}%, ${mem} GB free, swap ${swap}%.${why} Try one task at a time until load drops. Guardian only warns; it will not pause anything."
         fi
         ;;
     strained)
         context="${banner} Load strained: CPU ${cpu}%, ${mem} GB free, swap ${swap}%.${why} Prefer serial work; at most one subagent at a time."
         if [ "$block_on_hint" = "critical" ] && guardian_blocking_enabled; then
-            context="${context} Gates block at critical — snooze early: ${snooze_hint}."
+            context="${context} At critical load some requests may pause. Snooze: ${snooze_hint}."
         fi
         ;;
     *)

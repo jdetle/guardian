@@ -45,6 +45,17 @@ with tempfile.TemporaryDirectory() as tmp:
             assert decision != "allow"
         return decision == "deny"
 
+    def guidance(prompt):
+        script = ROOT / "hooks/codex/user-prompt-submit.sh"
+        return subprocess.check_output(["bash", script], env=env, text=True, timeout=10,
+                                       input=json.dumps(dict(session_id="p", prompt=prompt)))
+
+    state()
+    assert "one worker" not in guidance("Run all tests")
+    state(memory="constrained", reasons=["Memory low"], heavy_limit=1, subagent_limit=0)
+    assert "one worker" in guidance("Run all tests")
+    for prompt in ("Run all tests in CI", "How do I build?", "Explain the latest commit"):
+        assert "one worker" not in guidance(prompt)
     clients = ["cursor", "claude", "codex"]
     state(disk="critical")
     for c in clients:
@@ -73,6 +84,16 @@ with tempfile.TemporaryDirectory() as tmp:
     book["leases"][0]["until"] = 0
     ledger.write_text(json.dumps(book))
     assert not hook("codex", "pytest")
+    # A missing post-tool callback holds its slot only for the current boot.
+    state(heavy_limit=1, subagent_limit=1)
+    assert not hook("codex", "pytest")
+    assert hook("claude", "pytest")
+    book = json.loads(ledger.read_text())
+    assert book["boot"] is not None
+    book["boot"] ^= 1
+    ledger.write_text(json.dumps(book))
+    assert not hook("claude", "pytest")
+    assert len(json.loads(ledger.read_text())["leases"]) == 1
     state(cpu="critical", heavy_limit=0, subagent_limit=0)
     assert hook("codex")
     assert not hook("cursor", "custom_script.sh")
@@ -81,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     marker.touch()
     subprocess.run([CLI, "snooze", "1"], env=env, check=True, stdout=subprocess.DEVNULL)
     assert not hook("cursor")
+    assert "one worker" not in guidance("Run all tests")
     (home / "snooze_until").unlink()
     for age in (-60, 60):
         state(age, disk="critical")
