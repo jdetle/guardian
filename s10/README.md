@@ -102,3 +102,23 @@ The S10 SDKs retain the license declarations in their package manifests.
 ## Guardian alerts
 
 Deploy the updated console with its existing Microsoft Entra and S10 Query settings. Guardian uses the console’s device-code sign-in and stores its own eight-hour alert session in the macOS login Keychain. The console keeps the S10 Query admin key on the server. Alerts appear after Sentinel writes its first rule states.
+
+## Restore native WAL segments
+
+Use a trusted read-only snapshot of closed segments, after applying retention
+and deletion policies. The recovery job now writes directly to migrated
+PostgreSQL, preserving ingest time to millisecond precision. It never calls ingest or appends a second WAL.
+Replace the previous HTTP job configuration before deploying this version.
+Provide `WAL_PATH`, one `TENANT`, its `INGEST_KEY`, the server's independent
+`SINGULARITY_INGEST_KEYS` mapping and a scoped `DATABASE_URL` through your secret
+manager. Install `s10-replay` from the ingest image or run
+`cargo build --manifest-path services/s10/Cargo.toml --bin s10-replay` and set
+`S10_REPLAY_BIN=services/s10/target/debug/s10-replay`.
+
+Run `DRY_RUN=1 bash scripts/wal-replay.sh` to list native files. Set optional
+`FROM_DATE` and `TO_DATE` (inclusive UTC dates). Remove DRY_RUN to restore.
+Only native per-tenant s10/2 records are supported. Vendor and raw OTLP trees
+are outside this job. Each segment reports verified, rejected and unsupported
+counts. Preserve failed segments and review their line numbers. On interruption
+rerun the same snapshot. Matching IDs are verified against stored content,
+excluding only the server receipt time. Retries retain the first receipt.

@@ -750,3 +750,55 @@ async fn eval_summary_includes_all_matching_rows() {
     );
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn replay_resumes_without_crossing_tenants_or_counting_conflicts() {
+    use s10_core::replay::{authorize, restore};
+    let keys = [("acme".to_string(), "key".to_string())].into();
+    assert!(authorize("acme", "key", &keys).is_ok());
+    assert!(authorize("other", "key", &keys).is_err());
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let record = |id: &str, tenant: &str, name: &str| {
+        format!(
+            "{}\n",
+            json!({
+                "schema_version":"s10/2","kind":"event","signal_id":id,"tenant_id":tenant,
+                "name":name,"occurred_at":"2026-10-01T00:00:00Z","ingested_at":"2026-10-01T00:00:01Z"
+            })
+        )
+    };
+    let a = "01HWZXBSC00000000000000000";
+    let b = "01HWZXBSC00000000000000001";
+    let first = record(a, "acme", "first");
+    let second = record(b, "acme", "second");
+    let retry = first.replace("00:00:01Z", "00:00:02Z");
+    let partial = format!("{first}{}", &second[..12]);
+    let report = restore(&db.store, "acme", partial.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!((report.verified, report.rejected), (1, 1));
+    let full = format!(
+        "{first}{retry}{second}{}{}{{}}\n",
+        record(a, "other", "wrong"),
+        record(a, "acme", "conflict")
+    );
+    let report = restore(&db.store, "acme", full.as_bytes()).await.unwrap();
+    assert_eq!(
+        (report.verified, report.rejected, report.unsupported),
+        (3, 2, 1)
+    );
+    assert!(db
+        .store
+        .get_envelope(Some("other"), a)
+        .await
+        .unwrap()
+        .is_none());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM raw_envelopes")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    db.cleanup().await;
+}

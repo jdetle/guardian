@@ -22,3 +22,4 @@ pub use pg_store::PostgresRawStore;
 pub use raw_row::RawEnvelopeRow;
 pub use store::RawStore;
 pub use wal::WalWriter;
+pub mod replay;
