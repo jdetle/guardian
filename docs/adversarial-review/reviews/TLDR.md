@@ -1,3 +1,7 @@
+- [2026-12-18 queue-delivery](./2026-12-18-queue-delivery.md)
+  - decision: proceed after fixing slow-reader contention and large retries
+  - risk: sustained outages can overflow the in-memory queue
+  - followup: none
 - [2026-12-12 disk-temp-swap-growth-pre-push](./2026-12-12-disk-temp-swap-growth-pre-push.md)
   - decision: proceed; 16 findings acted on across two passes, none a veto; the worst was a hand-run command that removed more than the group it was shown beside
   - risk: the second pass was by the authoring session (Guardian refused a subagent at critical load), so it was a second model but not an independent one
