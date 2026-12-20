@@ -42,6 +42,15 @@ guardian_prompt_heavy_work() {
     return 0
 }
 
+guardian_workload_tip() {
+    case "$1" in
+        "a full test run") printf '%s' 'Try the affected tests first, with one worker.' ;;
+        "multiple subagents") printf '%s' 'Try one agent at a time until load drops.' ;;
+        "container builds") printf '%s' 'Try building one service at a time.' ;;
+        *) printf '%s' 'Try one build job at a time, or wait for load to drop.' ;;
+    esac
+}
+
 guardian_prompt_gate_eval() {
     local input="$1"
     PG_OUTCOME="pass"
@@ -105,7 +114,7 @@ guardian_prompt_gate_eval() {
                 workload=$(guardian_prompt_heavy_work "$input")
                 if [ -n "$workload" ]; then
                     if [ "$mode" = "advisory" ]; then
-                        advisory="Guardian: Critical system pressure. Consider postponing $workload."
+                        advisory="Guardian: Critical system pressure. $(guardian_workload_tip "$workload")"
                     elif [ "$memory_pressure" = "critical" ] || [[ "$thermal" = serious || "$thermal" = critical ]]; then
                         block_reason="pressure"
                     fi
@@ -167,7 +176,7 @@ guardian_prompt_gate_eval() {
         else
             msg="Guardian paused this prompt under ${pressure} system pressure.$(read_state_reasons_suffix "$sample")"
             if [ -n "$workload" ]; then
-                msg="$msg This request appears to start $workload."
+                msg="$msg $(guardian_workload_tip "$workload")"
             fi
         fi
         msg="$msg"$'\n'"$(guardian_resume_hint_text)"
@@ -193,10 +202,10 @@ guardian_prompt_gate_eval() {
         else
             warning="Guardian warning: ${pressure} system pressure.$(read_state_reasons_suffix "$sample")"
             if [ -n "$workload" ]; then
-                warning="$warning This request appears to start $workload."
+                warning="$warning $(guardian_workload_tip "$workload")"
             fi
         fi
-        warning="$warning The prompt was sent anyway. $(guardian_blocking_hint_text)"
+        warning="$warning Your prompt went through. $(guardian_blocking_hint_text)"
         PG_OUTCOME="pass_msg"
         PG_MESSAGE="$warning"
         if [ -n "$attach_notes" ]; then
@@ -205,6 +214,9 @@ guardian_prompt_gate_eval() {
     elif [ -n "$attach_notes$advisory" ]; then
         PG_OUTCOME="pass_msg"
         PG_MESSAGE="$attach_notes$advisory"
+        if [ -n "$advisory" ]; then
+            guardian_log_gate_event prompt_warned "$pressure" pressure
+        fi
     fi
     return 0
 }

@@ -160,6 +160,8 @@ Applies to Cursor (`Task`), Claude Code (`Agent` / `Task`), and Codex (`spawn_ag
 
 The menu bar panel shows **Warnings only** with an **Allow pausing…** button until you do, and a way back afterwards. The opt-in is one file, `~/.guardian/blocking_on`; it takes effect on the next hook call and applies to Cursor, Claude Code and Codex alike. Everything below (`mode`, `block_on`, `deny_subagents_on`) says *when* Guardian would stop something; this switch says *whether* it may. An upgrade from a Guardian that blocked by default goes back to warning until you run the command.
 
+When a heavy request triggers a warning, Guardian suggests a smaller first step such as running affected tests with one worker. The optional resource budget skips prompt advice for questions, CI requests and available capacity. After a reboot, Guardian discards reservations from the previous boot. Restarting just the daemon preserves live reservations.
+
 The default `adaptive` mode pauses a prompt only when a fresh sample shows critical pressure with critical macOS memory pressure or serious thermal pressure, and the prompt explicitly requests heavy local work. Examples include “Run the full test suite” and “Rebuild all Docker containers.” Questions, ordinary edits, ambiguous requests, and low available RAM alone pass through. The estimate uses local text rules and can miss heavy work implied by prior context.
 
 Set a default or override individual clients in `~/.guardian/config.toml`.
@@ -397,11 +399,15 @@ It shows, for the days asked for:
 - time at each pressure level per day, and whether `critical` stayed inside the 5% target;
 - sessions, prompts, tool calls and subagents per agent (Cursor, Claude Code, Codex), and how much of each agent's work happened while the machine was at critical pressure;
 - the folders with the most agent work;
-- how many prompts Guardian held, how many subagent starts it refused, and how many times it only warned because blocking is off.
+- how many prompts Guardian held, how many subagent starts it refused, and how often it warned and let work proceed.
 
 Each sentence under "What happened" is backed by a number in the tables; nothing is estimated.
 
-The report reads three files in `~/.guardian` and nothing else: `pressure_stats.json`, `sessions.db` (opened read-only) and `gate_events.jsonl`. The hooks append one line to `gate_events.jsonl` each time a gate holds, refuses or warns: the time, the agent, the kind of decision, the pressure and the reason. It never holds prompt text, a path or a tool input, and it is trimmed at about 500 KB. Decisions made before this version were not recorded, so the first report after an upgrade shows none.
+**Laptop reliability** compares kernel panic and Jetsam memory event counts with the previous period through the same local time of day. Lower counts are encouraging under comparable workloads. A Jetsam report can mean one app exceeded its limit. It is an OOM proxy, and a kernel panic is only one kind of laptop crash. Missing or rotated reports can undercount either measure. The comparison cannot establish what Guardian prevented.
+
+At startup and hourly, the daemon checks filenames in `/Library/Logs/DiagnosticReports` and its `Retired` folder. It keeps only the category and local timestamp for 60 calendar days in `pressure_stats.json`. The report merges those records with current filenames, counting each category once per second. It never opens diagnostic contents or sends this information to S10. In JSON, `incidents.change` is current minus previous. Check `diagnostics_available` for partial results. With no records and an unreadable directory, `incidents` is null.
+
+The report reads three files in `~/.guardian`: `pressure_stats.json`, `sessions.db` (opened read-only) and `gate_events.jsonl`. The hooks append one line to `gate_events.jsonl` each time a gate holds, refuses or warns: the time, the agent, the kind of decision, the pressure and the reason. It never holds prompt text, a path or a tool input, and it is trimmed at about 500 KB. Decisions made before this version were not recorded, so the first report after an upgrade shows none.
 
 The HTML page has no scripts and loads nothing from the network. Folders are shown by their last component only (`shop-api`, not `/Users/you/clients/acme/shop-api`), so the page can be shared; `--full-paths` shows the whole path. It needs `python3` (standard library only).
 

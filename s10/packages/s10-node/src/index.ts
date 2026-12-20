@@ -412,6 +412,8 @@ class S10NodeClientImpl implements S10NodeClient {
 
     try {
       const res = await fetch(this.envelopesUrl, {
+        // A stalled connection must eventually release the shared flush.
+        signal: globalThis.AbortSignal?.timeout?.(15_000),
         method: "POST",
         headers,
         body,

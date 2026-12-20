@@ -542,6 +542,8 @@ class S10ClientImpl implements S10Client {
   private config: ResolvedS10Config;
   private queue: SignalEnvelope[] = [];
   private attempts = new WeakMap<SignalEnvelope, number>();
+  private inFlight?: Promise<void>;
+  private pendingCount = 0;
   private failures = 0;
   private backoffUntil = 0;
   private touches: Attribution = {};
@@ -579,6 +581,9 @@ class S10ClientImpl implements S10Client {
       autoCapture: false,
       ...config,
     };
+    if (!Number.isSafeInteger(this.config.batchSize) || this.config.batchSize < 1) {
+      this.config.batchSize = 10;
+    }
     this._breadcrumbLimit = Math.min(this.config.breadcrumbLimit, 50);
     this.anonId = this.config.anonymousId || getAnonymousId();
     this.loadGrowthState();
@@ -716,7 +721,7 @@ class S10ClientImpl implements S10Client {
    * within a few events. An explicit `flush()` always sends.
    */
   private autoFlush(): void {
-    if (Date.now() >= this.backoffUntil) void this.flush();
+    if (!this.inFlight && Date.now() >= this.backoffUntil) void this.flush();
   }
 
   event(name: string, attrs?: Record<string, unknown>, opts: { withoutPageAddress?: boolean } = {}): void {
@@ -1073,10 +1078,30 @@ class S10ClientImpl implements S10Client {
     });
   }
 
-  async flush(): Promise<void> {
-    if (this.queue.length === 0) return;
-    const batch = this.queue.splice(0, this.config.batchSize);
-    await this.send(batch);
+  flush(): Promise<void> {
+    // Concurrent callers share the send, extending its target to include
+    // everything queued at call time. Later producers cannot keep it alive.
+    this.pendingCount = this.queue.length;
+    if (this.inFlight) return this.inFlight;
+    if (!this.pendingCount) return Promise.resolve();
+    this.inFlight = this.drain();
+    return this.inFlight;
+  }
+
+  private async drain(): Promise<void> {
+    try {
+      while (this.pendingCount > 0) {
+        const batch = this.queue.splice(0, Math.min(this.pendingCount, this.config.batchSize));
+        if (!batch.length) return;
+        this.pendingCount -= batch.length;
+        await this.send(batch);
+        if (this.backoffUntil) return;
+      }
+    } finally {
+      this.inFlight = undefined;
+      // A burst may have filled another batch while the timer was disabled.
+      if (!this.destroyed && this.queue.length >= this.config.batchSize) this.autoFlush();
+    }
   }
 
   private async send(envelopes: SignalEnvelope[]): Promise<void> {
@@ -1099,6 +1124,8 @@ class S10ClientImpl implements S10Client {
       }
 
       const res = await fetch(url, {
+        // A stalled connection must eventually release the shared flush.
+        signal: globalThis.AbortSignal?.timeout?.(15_000),
         method: "POST",
         referrerPolicy: "no-referrer",
         headers,
@@ -1131,11 +1158,12 @@ class S10ClientImpl implements S10Client {
       this.attempts.set(e, n);
       return n <= this.config.maxRetries;
     });
-    if (retry.length === 0) return;
     this.failures++;
     this.backoffUntil = Date.now() + Math.min(30_000, 1000 * 2 ** (this.failures - 1));
-    this.queue.unshift(...retry);
-    if (this.queue.length > MAX_QUEUE) this.queue.length = MAX_QUEUE;
+    if (retry.length === 0) return;
+    this.queue = retry.concat(this.queue);
+    const cap = Math.max(MAX_QUEUE, this.config.batchSize);
+    if (this.queue.length > cap) this.queue.length = cap;
   }
 
   /**
@@ -1149,6 +1177,7 @@ class S10ClientImpl implements S10Client {
    */
   private flushSync(): void {
     if (this.queue.length === 0) return;
+    this.pendingCount = 0;
     const batch = this.queue.splice(0, this.queue.length);
     const ndjson = batch.map((e) => JSON.stringify(e)).join("\n") + "\n";
     const url = `${this.config.ingestUrl}/v2/envelopes`;

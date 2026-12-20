@@ -1,3 +1,7 @@
+- [2026-12-19 crash-resilience](./2026-12-19-crash-resilience.md)
+  - decision: proceed with local incident comparisons, reboot recovery, quieter hooks and bounded S10 delivery
+  - risk: incomplete diagnostics can hide crashes and unsent SDK events remain volatile
+  - followup: [ ] Guardian maintainer — compare two weeks with similar workload and coverage
 - [2026-12-18 S10 pilot](./2026-12-18-s10-pilot.md)
   - decision: proceed after tightening credential handling and scoped comparisons
   - risk: long evaluation windows can time out

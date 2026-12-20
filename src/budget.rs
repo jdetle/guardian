@@ -266,14 +266,47 @@ struct Lease {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Book {
+    #[serde(default)]
+    boot: Option<u64>,
     leases: Vec<Lease>,
     activity: Vec<String>,
     seen: BTreeMap<String, i64>,
     last_advice: BTreeMap<String, i64>,
 }
+// A daemon restart can leave real jobs running. Only a new OS boot invalidates them.
+fn boot_id() -> Option<u64> {
+    static BOOT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *BOOT.get_or_init(|| {
+        let mut bytes = [0u8; 64];
+        let mut len = bytes.len();
+        // SAFETY: sysctl writes at most len bytes to our stack buffer. No new value is supplied.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                b"kern.bootsessionuuid\0".as_ptr().cast(),
+                bytes.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || len == 0 {
+            return None;
+        }
+        Some(key(std::str::from_utf8(bytes.get(..len)?).ok()?))
+    })
+}
+
 impl Book {
     fn load(dir: &Path, now: i64) -> Self {
         let mut b: Self = read_json(&dir.join("reservations.json")).unwrap_or_default();
+        if let Some(boot) = boot_id() {
+            if b.boot.is_some_and(|old| old != boot) {
+                b.leases.clear();
+                b.seen.clear();
+                b.last_advice.clear();
+            }
+            b.boot = Some(boot);
+        }
         b.leases.retain(|l| l.until > now && l.until <= now + 1800);
         b.last_advice.retain(|_, t| *t > now - 120 && *t <= now);
         b
@@ -299,7 +332,7 @@ impl Book {
         let start = Instant::now();
         while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::WouldBlock || start.elapsed().as_millis() >= 8 {
+            if e.kind() != io::ErrorKind::WouldBlock || start.elapsed().as_millis() >= 40 {
                 return Err(e);
             }
             std::thread::sleep(std::time::Duration::from_micros(300));
@@ -659,20 +692,16 @@ fn evaluate(dir: &Path, client: &str, event: &str, v: &Value) -> Option<String> 
         return Some(summary(&b));
     }
     if event == "prompt" {
-        let p = get(&["prompt"]).unwrap_or("").to_lowercase();
-        return if [
-            "build", "test", "install", "docker", "parallel", "subagent", "browser",
-        ]
-        .iter()
-        .any(|w| p.contains(w))
+        // The shell applies the same local-work classifier as the prompt gate.
+        if (b.reasons.is_empty() && b.active < b.heavy_limit)
+            || snoozed(dir, Utc::now().timestamp())
         {
-            Some(format!(
-                "{} Prefer targeted runs when constrained. Avoid automatic retries.",
-                summary(&b)
-            ))
-        } else {
-            empty()
-        };
+            return empty();
+        }
+        return Some(format!(
+            "{} Try a targeted run with one worker, or wait for capacity.",
+            summary(&b)
+        ));
     }
     if event != "pre" {
         return empty();
@@ -692,14 +721,13 @@ fn evaluate(dir: &Path, client: &str, event: &str, v: &Value) -> Option<String> 
         && b.seen
             .get(client)
             .is_some_and(|t| (0..60).contains(&(now - t)))
-        && (work == Light || b.reasons.is_empty())
     {
         return Some(pass());
     }
     Some(
         Book::change(dir, |book, now| {
             book.seen.insert(client.into(), now);
-            if work == Light || (work == Unknown && b.reasons.is_empty()) {
+            if lightweight {
                 return pass();
             }
             let agent = work == Agent;
@@ -736,7 +764,7 @@ fn evaluate(dir: &Path, client: &str, event: &str, v: &Value) -> Option<String> 
             } else if full {
                 "Heavy work limit reached"
             } else if serial.is_some() {
-                "One worker required"
+                "Parallel work adds load"
             } else {
                 "Resource pressure"
             };
@@ -759,7 +787,7 @@ fn evaluate(dir: &Path, client: &str, event: &str, v: &Value) -> Option<String> 
                 if deny {
                     "Do not retry automatically. Wait for recovery or a free slot."
                 } else {
-                    "Prefer serial work."
+                    "If possible, run one job at a time."
                 }
             );
             if !lightweight {

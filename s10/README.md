@@ -12,6 +12,10 @@ S10 is a self-hosted telemetry platform. One service takes in product analytics,
 - Vendor adapters for PostHog, GA4, Segment, Mixpanel, Plausible, Meta, Stripe, GitHub, Sentry, Lighthouse and axe. Data arrives through signed webhooks or scheduled pulls with resumable cursors.
 - `@s10/web` can mirror each call to PostHog, GA4 or the Meta pixel, so you call one API and every destination gets the event.
 
+**SDK delivery under pressure**
+
+The browser and Node SDKs share one in-flight batch per client and back off after transient failures. In runtimes with `AbortSignal.timeout`, batch requests time out after 15 seconds. Cyclic attributes and BigInts are omitted before recording breadcrumbs so the remaining crash details can still be sent. Client queues live in memory and can be lost on process exit. Page-hide delivery is best effort.
+
 **Keep the data safe**
 
 - Every write goes to a write-ahead log before Postgres, so accepted data survives a database outage and is replayed afterwards.

@@ -116,7 +116,43 @@ class ReportTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
         make_home(self.home)
-        self.base = ["--home", str(self.home), "--now", str(NOW)]
+        self.base = ["--home", str(self.home), "--diagnostics", str(self.home), "--now", str(NOW)]
+
+    def test_reliability_compares_matching_partial_days_and_ignores_duplicates(self):
+        retired = self.home / "Retired"
+        retired.mkdir()
+        for name in ("panic-full-2026-12-19-085549.0002.panic", "JetsamEvent-2026-12-13-000000.ips",
+                     "JetsamEvent-2026-12-12-120001.ips", "Kernel-2026-12-06-000000.panic",
+                     "App-2026-12-19-100000.ips", "JetsamEvent-2026-12-19-130000.ips",
+                     "panic-full-2026-12-45-000000.panic"):
+            (self.home / name).write_text("private")
+        (retired / "panic-full-2026-12-19-085549.ips").touch()
+        (retired / "JetsamEvent-2026-12-12-120000.ips").touch()
+        (retired / "JetsamEvent-2026-12-11-100000.ips").touch()
+        data = self.numbers()["incidents"]
+        self.assertEqual(data["current"], {"kernel_panics": 1, "jetsam_events": 1})
+        self.assertEqual(data["previous"], {"kernel_panics": 1, "jetsam_events": 2})
+        self.assertEqual(data["change"], {"kernel_panics": 0, "jetsam_events": -1})
+        target = self.home / "report.html"
+        _, text, _ = run([*self.base, "--html", str(target)])
+        for output in (text, target.read_text()):
+            self.assertIn("Jetsam memory events: 1 (previously 2)", output)
+            self.assertNotIn("private", output)
+            self.assertNotIn("085549", output)
+
+    def test_rotated_reports_merge_with_live_files_without_double_counting(self):
+        saved = [["kernel_panics", "2026-12-19T08:55:49"], ["jetsam_events", "2026-12-16T08:55:49"],
+                 ["kernel_panics", "invalid"], None, [[], {}]]
+        (self.home / "pressure_stats.json").write_text(json.dumps({"incidents": saved}))
+        (self.home / "panic-full-2026-12-19-085549.0002.panic").touch()
+        data = self.numbers()["incidents"]
+        self.assertEqual(data["current"], {"kernel_panics": 1, "jetsam_events": 1})
+        partial = self.numbers("--diagnostics", str(self.home / "missing"))["incidents"]
+        self.assertFalse(partial["diagnostics_available"])
+        self.assertEqual(partial["current"], data["current"])
+
+    def test_missing_diagnostics_is_unknown(self):
+        self.assertIsNone(self.numbers("--diagnostics", str(self.home / "missing"))["incidents"])
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -173,11 +209,11 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Claude Code did 25% of its sampled tool calls while the machine was at critical pressure.", found)
         self.assertIn("Agents started 3 subagents.", found)
         self.assertIn("Guardian held 1 prompt and refused 2 subagent starts", found)
-        self.assertIn("1 time Guardian only warned, because blocking is off.", found)
+        self.assertIn("Guardian issued 1 warning and let the work proceed. Blocking is currently off.", found)
 
-    def test_blocking_on_drops_the_suggestion_to_turn_it_on(self):
+    def test_warning_history_survives_changes_to_blocking(self):
         (self.home / "blocking_on").write_text("")
-        self.assertNotIn("blocking is off", " ".join(self.numbers()["findings"]))
+        self.assertIn("Guardian issued 1 warning and let the work proceed. Blocking is currently on.", " ".join(self.numbers()["findings"]))
 
     def test_an_empty_home_reports_no_history_without_failing(self):
         with tempfile.TemporaryDirectory() as empty:

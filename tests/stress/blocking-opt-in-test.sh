@@ -116,7 +116,7 @@ done
 setup critical "$STRICT"
 hook claude/user-prompt-submit.sh "{\"session_id\":\"w\",\"prompt\":\"$HEAVY\"}"
 contains "the warning says what is wrong" "critical system pressure" "$(prompt_text "$HOOK_OUT")"
-contains "the warning says the prompt went through" "sent anyway" "$(prompt_text "$HOOK_OUT")"
+contains "the warning says the prompt went through" "prompt went through" "$(prompt_text "$HOOK_OUT")"
 for agent in claude codex; do
     hook "$agent/user-prompt-submit.sh" "{\"session_id\":\"w-$agent\",\"prompt\":\"$HEAVY\"}"
     case "$HOOK_OUT" in
@@ -144,6 +144,7 @@ contains "the subagent warning asks for serial work" "serially" "$(printf '%s' "
 setup critical '.'
 hook claude/user-prompt-submit.sh "{\"session_id\":\"d\",\"prompt\":\"$HEAVY\"}"
 check "default settings, critical load, a heavy request: sent with a warning" "warn" "$(prompt_verdict "$HOOK_OUT")"
+contains "heavy tests get a smaller first step" "affected tests first" "$(prompt_text "$HOOK_OUT")"
 hook claude/user-prompt-submit.sh '{"session_id":"d","prompt":"what does this function do?"}'
 check "default settings, an ordinary prompt: allowed without comment" "allow" "$(prompt_verdict "$HOOK_OUT")"
 

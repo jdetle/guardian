@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """guardian-report: what your machine and your agents did this week, and what Guardian did about it.
 
-Reads only what Guardian already keeps in ~/.guardian:
+Reads local macOS diagnostic filenames and these files in ~/.guardian:
   pressure_stats.json  seconds at each pressure level per local day (guardiand)
   sessions.db          agent sessions, tool calls and pressure samples (hooks); opened read-only
   gate_events.jsonl    prompts held or warned, subagents denied or warned (hooks)
@@ -22,6 +22,7 @@ import datetime as dt
 import html
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -63,8 +64,7 @@ def window_days(today: dt.date, days: int) -> list[str]:
     return [(today - dt.timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
 
 
-def read_pressure(home: Path, keys: list[str]) -> list[dict]:
-    raw = load_json(home / "pressure_stats.json", {})
+def read_pressure(raw: dict, keys: list[str]) -> list[dict]:
     stored = raw.get("days", {}) if isinstance(raw, dict) else {}
     out = []
     for key in keys:
@@ -173,17 +173,88 @@ def read_gate_events(home: Path, since_epoch: float) -> dict:
     return {"recorded": recorded, "counts": counts}
 
 
-def build(home: Path, days: int, now: float, full_paths: bool = False) -> dict:
+DIAGNOSTICS = Path("/Library/Logs/DiagnosticReports")
+INCIDENT = re.compile(
+    r"(panic-full|Kernel|JetsamEvent)-(\d{4}-\d{2}-\d{2}-\d{6})(?:\.\d+)?\.(panic|ips)"
+)
+
+
+def read_incidents(root: Path, start: dt.datetime, now: dt.datetime, saved: list) -> dict | None:
+    """Use local report timestamps only. Never open a diagnostic or infer a crash from downtime."""
+    period = dt.timedelta(days=(now.date() - start.date()).days + 1)
+    previous = start - period
+    result = {"previous_from": previous.date().isoformat(),
+              "previous_until": (now - period).isoformat(timespec="seconds"),
+              "current": {"kernel_panics": 0, "jetsam_events": 0},
+              "previous": {"kernel_panics": 0, "jetsam_events": 0}}
+    seen = set()
+    for item in saved if isinstance(saved, list) else []:
+        if not isinstance(item, list) or len(item) != 2 or not all(isinstance(x, str) for x in item):
+            continue
+        key, stamp = item
+        if key in result["current"]:
+            try:
+                seen.add((key, dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S")))
+            except ValueError:
+                continue
+    result["diagnostics_available"] = True
+    try:
+        for folder in (root, root / "Retired"):
+            if folder != root and (folder.is_symlink() or not folder.exists()):
+                continue
+            with os.scandir(folder) as files:
+                for entry in files:
+                    match = INCIDENT.fullmatch(entry.name)
+                    if not match or not entry.is_file(follow_symlinks=False):
+                        continue
+                    kind, stamp, ext = match.groups()
+                    if kind == "JetsamEvent" and ext != "ips":
+                        continue
+                    try:
+                        when = dt.datetime.strptime(stamp, "%Y-%m-%d-%H%M%S")
+                    except ValueError:
+                        continue
+                    key = "jetsam_events" if kind == "JetsamEvent" else "kernel_panics"
+                    seen.add((key, when))
+    except OSError:
+        if not seen:
+            return None
+        result["diagnostics_available"] = False
+    for key, when in seen:
+        if start <= when <= now:
+            result["current"][key] += 1
+        elif previous <= when <= now - period:
+            result["previous"][key] += 1
+    result["change"] = {k: count - result["previous"][k] for k, count in result["current"].items()}
+    return result
+
+
+def reliability(incidents: dict | None) -> str:
+    if incidents is None:
+        return "Laptop reliability unavailable. Could not read the diagnostic directory."
+    current, previous = incidents["current"], incidents["previous"]
+    notice = "" if incidents["diagnostics_available"] else "Partial counts. Diagnostic directory unavailable. "
+    return (notice + f"Kernel panics: {current['kernel_panics']} (previously {previous['kernel_panics']}). "
+            f"Jetsam memory events: {current['jetsam_events']} (previously {previous['jetsam_events']}). "
+            "Fewer is better. Counts compare retained reports through the same time of day. "
+            "Older reports may have expired. Jetsam includes app memory limits and is only a proxy for OOM incidents.")
+
+
+def build(home: Path, days: int, now: float, full_paths: bool = False,
+          diagnostics: Path = DIAGNOSTICS) -> dict:
     today = dt.datetime.fromtimestamp(now).date()  # local day, like pressure_stats.json
     keys = window_days(today, days)
     start_local = dt.datetime.combine(dt.date.fromisoformat(keys[0]), dt.time.min)
     since_epoch = start_local.timestamp()
     since_utc = dt.datetime.fromtimestamp(since_epoch, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
-    pressure = read_pressure(home, keys)
+    stats = load_json(home / "pressure_stats.json", {})
+    pressure = read_pressure(stats, keys)
+    saved = stats.get("incidents", []) if isinstance(stats, dict) else []
     totals = {level: sum(day[level] for day in pressure) for level in LEVELS}
     sampled = sum(totals.values())
     report = {
+        "incidents": read_incidents(diagnostics, start_local, dt.datetime.fromtimestamp(now), saved),
         "days": days,
         "from": keys[0],
         "to": keys[-1],
@@ -217,8 +288,8 @@ def findings(report: dict) -> list[str]:
     strained_or_worse = share["strained"] + share["critical"]
     if strained_or_worse >= 50:
         out.append(
-            f"Under strain or worse for {strained_or_worse:.0f}% of sampled time: this machine is "
-            "usually short of memory or CPU while agents run, so serial work will finish sooner than parallel work."
+            f"Under strain or worse for {strained_or_worse:.0f}% of sampled time. "
+            "Try one build or test run at a time while pressure stays high."
         )
     worst = max(report["pressure"], key=lambda day: day["critical"])
     if worst["critical"] > 0 and report["days"] > 1:
@@ -247,10 +318,10 @@ def findings(report: dict) -> list[str]:
             f"{counts['subagent_denied']} subagent start{'' if counts['subagent_denied'] == 1 else 's'} "
             "while the machine was overloaded."
         )
-    if warned and not report["blocking_on"]:
+    if warned:
         out.append(
-            f"{warned} time{'' if warned == 1 else 's'} Guardian only warned, because blocking is off. "
-            "`guardian blocking on` would have held that work until pressure dropped."
+            f"Guardian issued {warned} warning{'' if warned == 1 else 's'} and let the work proceed. "
+            + ("Blocking is currently on." if report["blocking_on"] else "Blocking is currently off.")
         )
     if not gates["recorded"]:
         out.append("Gate decisions are recorded from this version on; none are on file for these days.")
@@ -263,6 +334,7 @@ def findings(report: dict) -> list[str]:
 def render_text(report: dict) -> str:
     lines = [f"Guardian report: {report['from']} to {report['to']} ({report['days']} days)", ""]
     lines += [f"- {sentence}" for sentence in report["findings"]]
+    lines += ["", "Laptop reliability", reliability(report["incidents"])]
     lines += ["", "Time at each pressure level", "date          clear  strained  critical   sampled"]
     for day in report["pressure"]:
         lines.append(
@@ -378,10 +450,10 @@ def render_html(report: dict, generated: str) -> str:
 
     out.append('<h2>What happened</h2><ul class="findings">')
     for sentence in report["findings"]:
-        text = esc(sentence).replace("`guardian blocking on`", "<code>guardian blocking on</code>")
-        out.append(f"<li>{text}</li>")
+        out.append(f"<li>{esc(sentence)}</li>")
     out.append("</ul>")
 
+    out.append("<h2>Laptop reliability</h2><p>" + esc(reliability(report["incidents"])) + "</p>")
     out.append("<h2>Time at each pressure level</h2><figure>")
     out.append(chart(report["pressure"]))
     out.append('<ul class="legend">' + "".join(
@@ -438,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full-paths", action="store_true", help="show whole folder paths, not just the last part")
     parser.add_argument("--home", default=os.environ.get("GUARDIAN_DIR") or str(Path.home() / ".guardian"),
                         help="Guardian's data folder (default ~/.guardian)")
+    parser.add_argument("--diagnostics", type=Path, default=DIAGNOSTICS, help="macOS diagnostic reports folder")
     parser.add_argument("--now", type=float, default=None, help=argparse.SUPPRESS)  # tests pin the clock
     args = parser.parse_args(argv)
     if not 1 <= args.days <= 30:
@@ -447,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"guardian-report: {home} does not exist. Install Guardian first (scripts/install.sh).", file=sys.stderr)
         return 2
     now = args.now if args.now is not None else time.time()
-    report = build(home, args.days, now, args.full_paths)
+    report = build(home, args.days, now, args.full_paths, args.diagnostics)
     if args.html:
         generated = dt.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M")
         target = Path(args.html).expanduser()

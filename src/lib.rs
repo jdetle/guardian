@@ -353,6 +353,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut last_strained_reasons: Vec<String> = Vec::new();
     let mut samples: u64 = 0;
     let mut stats = stats::PressureStats::load();
+    let mut incident_scan = None;
     let history_path = history::history_path();
     let mut history = history::History::load(&history_path, chrono::Utc::now().timestamp());
     // The kernel's running swap totals from the previous sample, to turn into a rate.
@@ -580,7 +581,19 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
             config.sample_interval(),
         );
 
-        if samples % STATS_SAVE_EVERY == 0 {
+        let scan_due = incident_scan.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(3600));
+        if scan_due {
+            stats.collect_incidents(
+                std::path::Path::new("/Library/Logs/DiagnosticReports"),
+                chrono::Local::now().naive_local(),
+            );
+            incident_scan = Some(Instant::now());
+        }
+        // Checkpoint the onset of critical pressure even if the next sample never arrives.
+        if samples % STATS_SAVE_EVERY == 0
+            || scan_due
+            || (pressure == PressureLevel::Critical && pressure != prev_pressure)
+        {
             save_stats(&mut stats);
             save_history(&history, &history_path);
         }

@@ -530,9 +530,10 @@ guardian_budget() {
 
 guardian_budget_prompt() {
     local guidance
+    [ -z "${PG_MESSAGE:-}" ] || return 0
     guidance=$(guardian_budget prompt "$1") || return 0
-    if [ -n "$guidance" ]; then
-        PG_MESSAGE="${PG_MESSAGE:-} $guidance"
+    if [ -n "$guidance" ] && [ -n "$(guardian_prompt_heavy_work "$1")" ]; then
+        PG_MESSAGE="$guidance"
         PG_OUTCOME=pass_msg
     fi
 }
