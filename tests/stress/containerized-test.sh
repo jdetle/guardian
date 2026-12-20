@@ -597,11 +597,19 @@ fresh_state critical >"$STATE_FILE"
 date -u -d '+10 minutes' +"%Y-%m-%dT%H:%M:%SZ" >"$GUARDIAN_DIR/snooze_until" 2>/dev/null \
     || date -u -v+10M +"%Y-%m-%dT%H:%M:%SZ" >"$GUARDIAN_DIR/snooze_until"
 result=$(echo '{"tool_name":"Agent","session_id":"s-g"}' | bash "$CLAUDE_HOOKS/pre-tool-use.sh" 2>/dev/null)
+rc=$?
 rm -f "$GUARDIAN_DIR/snooze_until"
-if [ "$(pre_tool_decision "$result")" = "none" ]; then
-    pass "claude preTool: an active snooze lifts the subagent deny"
+if [ "$rc" -eq 0 ] && [ -z "$result" ]; then
+    pass "claude preTool: an active snooze suppresses both the deny and advisory"
 else
-    fail "claude preTool: snooze should lift deny (got $result)"
+    fail "claude preTool: snooze must pass silently (rc=$rc, got $result)"
+fi
+
+result=$(echo '{"tool_name":"Agent","session_id":"s-g"}' | bash "$CLAUDE_HOOKS/pre-tool-use.sh" 2>/dev/null)
+if [ "$(pre_tool_decision "$result")" = "deny" ]; then
+    pass "claude preTool: ending snooze restores the critical subagent deny"
+else
+    fail "claude preTool: expected deny after snooze ended (got $result)"
 fi
 
 echo '{"pressure":"critical","cpu_percent":99,"memory_available_gb":0.1,"swap_used_percent":99,"sampled_at":"2020-01-01T00:00:00+00:00"}' >"$STATE_FILE"
