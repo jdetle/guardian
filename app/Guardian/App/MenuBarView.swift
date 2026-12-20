@@ -16,11 +16,15 @@ struct MenuBarView: View {
             header
 
             if client.isStale {
-                notice(
-                    "guardiand is not reporting. The numbers below are old and the gates are off.",
-                    detail: "Restart it: bash scripts/install.sh",
-                    color: DashboardPalette.warning
-                )
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("guardiand is not reporting. The numbers below are old and the gates are off.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    DaemonRestartSteps()
+                }
+                .font(.caption)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Rectangle().fill(DashboardPalette.warning.opacity(0.15)))
             }
             if let problem = client.state.configProblems.first, !client.isStale {
                 notice(

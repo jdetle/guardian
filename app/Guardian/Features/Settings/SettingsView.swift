@@ -97,34 +97,21 @@ struct SettingsView: View {
     }
 
     private func restartDaemon() {
-        let succeeded = shell("launchctl unload ~/Library/LaunchAgents/com.guardian.guardiand.plist 2>/dev/null; launchctl load ~/Library/LaunchAgents/com.guardian.guardiand.plist")
-        statusMessage = succeeded ? "Daemon restarted" : "Couldn’t restart the daemon"
+        let guidance = DaemonService.guidance()
+        guard guidance.canRestart else {
+            statusMessage = "\(guidance.summary) \(guidance.command)"
+            return
+        }
+        statusMessage = DaemonService.restart()
+            ? "Restart sent. Readings come back within about 15 seconds; if they don’t, open the logs."
+            : "launchctl could not load \(DaemonService.plistDisplayPath). \(guidance.fallback ?? "")"
     }
 
     private func stopDaemon() {
-        let succeeded = shell("launchctl unload ~/Library/LaunchAgents/com.guardian.guardiand.plist 2>/dev/null")
-        statusMessage = succeeded ? "Daemon stopped" : "Couldn’t stop the daemon"
+        statusMessage = DaemonService.stop()
+            ? "Daemon stopped. Restart daemon starts it again."
+            : "Couldn’t stop the daemon"
     }
 
-    private func openLogs() {
-        let logPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".guardian/guardiand.stderr.log")
-        NSWorkspace.shared.open(logPath)
-    }
-
-    @discardableResult
-    private func shell(_ command: String) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = ["-c", command]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return false
-        }
-        return process.terminationStatus == 0
-    }
+    private func openLogs() { DaemonService.openLog() }
 }
