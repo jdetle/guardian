@@ -495,3 +495,4 @@ class S10NodeClientImpl implements S10NodeClient {
 export function createS10Node(config: S10NodeConfig): S10NodeClient {
   return new S10NodeClientImpl(config);
 }
+export * from "./answer-cache.js";

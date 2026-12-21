@@ -87,3 +87,42 @@ up to `maxRetries` times (default 3). Automatic sends back off for up to 30 seco
 An explicit flush bypasses that delay. If you disable the timer, call flush again
 after recovery. The in-memory queue holds 5,000 events or one configured batch,
 whichever is larger. Prolonged outages or sustained bursts can drop events.
+
+## Exact answer reuse (source build)
+
+Construct one AnswerCache per server-controlled, versioned public operation. Check access and policy before every request. Use the same application provider and budget gate for all calls, including bypasses. This opt-in helper never reads historical telemetry and has no network or model dependency of its own.
+
+```ts
+import { AnswerCache } from "@jdetle/s10-node";
+
+const help = new AnswerCache({
+  key: applicationCacheKey, // separate random server secret, at least 32 bytes
+  capacity: 1000, ttlMs: 300_000,
+  scope: {
+    tenant: "demo", environment: "production", application: "help",
+    operation: "public-faq", audience: "anonymous", policy: "approved-v1",
+    promptVersion: "faq-v3", sourceVersion: "manual-27", locale: "en",
+    provider: "local", modelSnapshot: "help-2026-12", outputSchema: "text-v1",
+  },
+  lookup: (key, signal) => approvedStore.read(key, signal),
+  generate: (input, signal) => runWithBudget(JSON.parse(input), signal),
+  approve: (input, text) => publishedAnswers.get(input) === text,
+  onDecision: (decision, lookup_ms) => client.task({
+    name: "ai.cache.decision", task: currentTaskReference(),
+    operation: "public-faq", prompt_version: "faq-v3",
+    policy: "approved-v1", decision, lookup_ms,
+  }),
+});
+const answer = await help.answer({
+  input: JSON.stringify(completeModelRequest),
+  publicReadOnly: allowedByServerPolicy,
+});
+```
+
+The example uses application-provided functions. Supply a stable serialization of the complete model request, including ordered messages, instructions, retrieval snapshots and generation settings. Do not use this for personalized data, tools, side effects, live facts, streaming, or requests for fresh output. Reauthorize before returning any response. Approval must be synchronous and must validate the answer against current trusted sources. An unapproved fresh result only reaches its original caller, which remains responsible for normal output checks.
+
+For existing data, index approved responses with help.digest(input) and the identical scope and secret. The optional lookup returns {answer, expiresAt} with an absolute Unix time in milliseconds, or undefined. Never use a caller-supplied digest or an untrusted store. Verify provenance and expiry before importing. Unknown or expired entries, read timeouts and lookup failures take the budget-checked generation path. No automatic writes to the external store. Exclude raw text and digests from telemetry.
+
+Each instance coalesces concurrent eligible requests within one process and evicts least recently used answers. Separate replicas can each generate once. Inputs over 256 KiB bypass. Answers over 64 KiB are never shared. At capacity for simultaneous keys a new key bypasses through the normal provider gate. Default deadlines are 100 ms for lookup and 30 s for generation. Honor the supplied AbortSignal to stop work and billing. Waiters fail closed on revoked approval, expiration or an unshareable result.
+
+Call help.invalidate() on every replica when content or authority changes. This detaches in-flight writes and stops external reads until a new instance is created. Retire stale external entries too. Use help.disable() for permanent bypass and construct a new cache with a fresh scope to enable reuse again.
