@@ -1,0 +1,5 @@
+# Task accounting v1
+
+Use Node client.task(signal) or Rust s10_rust::task::task_event(&signal) with the [shared example sequence](../services/s10/s10-rust/tests/task.json). Add task (random opaque per-task reference), operation and prompt_version (application labels) to each object. All three are mandatory. Never supply prompt text, personal data or a user ID. Invalid inputs throw or return Err. Each event has ai.contract = "1".
+
+Within a tenant, count one terminal outcome per task. Each provider attempt has a unique attempt reference. Fresh, cache read and cache write buckets are disjoint. Use one billing record per paid attempt with nonnegative integer millionths of USD. Keep missing prices unknown by omitting the billing event. Join by task and attempt and deduplicate before summing. Billing events describe the same cost as generation spans and must never be added to span costs. A hit alone has no billing event. Deduplicate settlements by reference, subtract refunds and never sum across currencies. Consumers must reject conflicts. This contract adds metadata to existing event transport without changing existing generation reports.

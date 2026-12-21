@@ -1,0 +1,9 @@
+[
+ {"name":"ai.task.started"},
+ {"name":"ai.cache.decision","decision":"miss","policy":"help-v2","lookup_ms":2},
+ {"name":"ai.billing","attempt":"a1","source":"measured","price_version":"v1","fresh_tokens":3,"read_tokens":2,"write_tokens":1,"output_tokens":3,"usd_micros":110},
+ {"name":"ai.billing","attempt":"a2","source":"estimated","price_version":"v1","fresh_tokens":5,"read_tokens":0,"write_tokens":0,"output_tokens":9,"usd_micros":90},
+ {"name":"ai.task.finished","outcome":"success","duration_ms":120},
+ {"name":"business.outcome","reference":"r1","milestone":"sale","direction":"credit","currency":"USD","amount_minor":400},
+ {"name":"business.outcome","reference":"r2","milestone":"sale","direction":"refund","currency":"USD","amount_minor":100}
+]
