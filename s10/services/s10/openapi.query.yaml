@@ -110,7 +110,8 @@ paths:
       description: |
         Counts distinct identities that perform each step in order, each step
         within `window_hours` of entering the funnel. Uses the first occurrence
-        of each step. Events with an empty `distinct_id` are excluded.
+        of each step. An identity is `distinct_id`, or `anonymous_id` when that
+        is missing; events with neither are excluded.
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - { in: query, name: steps, required: true, schema: { type: string }, example: "page_view,signup,checkout_complete", description: Comma-separated ordered event names (2+). }
@@ -154,7 +155,9 @@ paths:
       description: |
         Groups identities into cohorts by the period in which they first did
         `cohort_event`, then counts how many return (`return_event`, or any
-        event) in each later period. Lookback is capped at 90 days.
+        event that is not automatic) in each later period. Period zero is the
+        whole cohort. An identity is `distinct_id`, or `anonymous_id` when that
+        is missing. Lookback is capped at 90 days.
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - { in: query, name: cohort_event, required: true, schema: { type: string }, example: signup }
@@ -197,7 +200,7 @@ paths:
       summary: How many periods each user was active in
       parameters:
         - $ref: '#/components/parameters/TenantId'
-        - { in: query, name: event, schema: { type: string, default: any }, description: Event that counts as activity. }
+        - { in: query, name: event, schema: { type: string, default: any }, description: "Event that counts as activity. The default counts any event that is not automatic (see `s10-query/REPORTS.md`)." }
         - { in: query, name: granularity, schema: { type: string, enum: [day, week], default: day } }
         - $ref: '#/components/parameters/FromMs'
         - $ref: '#/components/parameters/ToMs'
@@ -237,7 +240,10 @@ paths:
       summary: Top values of one dimension
       description: |
         Groups envelopes of one `kind` by a dimension and returns the top
-        values. `dim` is allowlisted; an unknown dimension returns 400.
+        values. `dim` is allowlisted; an unknown dimension returns 400. For
+        `kind=event`, automatic events are left out unless `dim=kind`, which
+        counts every event. Unique counts use `distinct_id`, or `anonymous_id`
+        when that is missing.
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - { in: query, name: kind, schema: { type: string, enum: [event, bug, page, metric], default: event } }
@@ -1020,7 +1026,8 @@ paths:
       summary: Search envelopes
       description: |
         Despite the path, every role may call this. Results are scoped to the
-        caller's role (viewers get coworkers' rows anonymized).
+        caller's role (viewers get coworkers' rows anonymized). A search that
+        runs past 25 seconds returns 504 `query_timeout`.
       requestBody:
         required: true
         content:
@@ -1084,7 +1091,7 @@ paths:
         "502":
           description: The store failed (`error` is `query_failed`).
         "504":
-          description: The count ran past its 15-second limit (`error` is `query_timeout`). Narrow the range or add a filter.
+          description: The count ran past its 25-second limit (`error` is `query_timeout`). Narrow the range or add a filter.
 
   /v1/admin/tenants:
     get:
@@ -1388,6 +1395,7 @@ components:
       properties:
         tenant_id: { type: string }
         tenant_exclusions: { type: array, items: { type: string }, description: Tenants to leave out (cross-tenant reports). }
+        report_only: { type: boolean, default: false, description: "Leave out automatic events (page leaves, autocapture, uptime checks and the like) before sorting, counting or limiting. See `s10-query/REPORTS.md`." }
         kind: { $ref: '#/components/schemas/SignalKind' }
         name: { type: string }
         from_ms: { type: integer, format: int64 }

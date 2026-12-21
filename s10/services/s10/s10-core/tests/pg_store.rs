@@ -802,3 +802,119 @@ async fn replay_resumes_without_crossing_tenants_or_counting_conflicts() {
     assert_eq!(count, 2);
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn reports_remove_noise_before_limits_and_preserve_raw_diagnostics() {
+    use s10_core::store::{BreakdownMeasure, EnvelopeQuery, GroupBy, RetentionQuery};
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    for (i, name) in [
+        "$pageleave",
+        "posthog.$pageleave",
+        "$autocapture",
+        "flag.evaluated",
+        "uptime.check",
+        "pageleave",
+        "web_vitals",
+    ]
+    .iter()
+    .enumerate()
+    {
+        event(&db, &format!("noise{i}"), "a", name, 1440 + i as i64).await;
+    }
+    event(&db, "enter", "a", "read", 1).await;
+    event(&db, "enter2", "b", "read", 1).await;
+    event(&db, "return", "b", "buy", 1450).await;
+    for (id, name, minute) in [("anon", "read", 2), ("anon2", "buy", 1451)] {
+        db.store
+            .insert_raw(&row(
+                "acme",
+                id,
+                "event",
+                at(minute),
+                json!({"name":name,"identity":{"anonymous_id":"a"}}),
+            ))
+            .await
+            .unwrap();
+    }
+    let q = EnvelopeQuery {
+        tenant_id: Some("acme".into()),
+        report_only: true,
+        limit: 1,
+        ..Default::default()
+    };
+    let top = db
+        .store
+        .aggregate_envelopes(&q, GroupBy::Name)
+        .await
+        .unwrap();
+    assert_eq!((top[0].key.as_str(), top[0].count), ("read", 3));
+    let raw = db
+        .store
+        .query_envelopes(&EnvelopeQuery {
+            report_only: false,
+            limit: 100,
+            ..q
+        })
+        .await
+        .unwrap();
+    assert_eq!(raw.len(), 12);
+    let groups = db
+        .store
+        .breakdown(
+            "acme",
+            "event",
+            "name",
+            BreakdownMeasure::Uniques,
+            at(0),
+            at(3000),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].count, 3);
+    // Grouping by kind measures delivery, so automatic events still count.
+    let delivered = db
+        .store
+        .breakdown(
+            "acme",
+            "event",
+            "kind",
+            BreakdownMeasure::Events,
+            at(0),
+            at(3000),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (delivered[0].key.as_str(), delivered[0].count),
+        ("event", 12)
+    );
+    for return_event in [None, Some("buy")] {
+        let cohorts = db
+            .store
+            .retention(&RetentionQuery {
+                tenant: "acme",
+                cohort_event: "read",
+                return_event,
+                granularity: "day",
+                periods: 3,
+                from_ms: at(0),
+                to_ms: at(3000),
+            })
+            .await
+            .unwrap();
+        assert_eq!(cohorts[0].sizes, vec![3, 2, 0]);
+    }
+    assert_eq!(
+        db.store
+            .funnel("acme", &["read".into(), "buy".into()], 48, at(0), at(3000))
+            .await
+            .unwrap(),
+        vec![3, 2]
+    );
+    db.cleanup().await;
+}

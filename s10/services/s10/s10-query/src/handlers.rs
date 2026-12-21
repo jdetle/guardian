@@ -253,11 +253,8 @@ fn breakdown_error(e: anyhow::Error) -> (StatusCode, Json<Value>) {
             Json(json!({ "error": "invalid_dimension", "detail": msg })),
         );
     }
-    tracing::error!(error = %e, "breakdown query failed");
-    (
-        StatusCode::BAD_GATEWAY,
-        Json(json!({ "error": "query_failed", "detail": msg })),
-    )
+    // Timeouts and store faults share the admin mapping (504 or 502).
+    db_error(e)
 }
 
 /// Resolve the single tenant a single-tenant read (breakdown, funnel) runs
@@ -738,6 +735,7 @@ pub async fn llm_generations(
     let q = EnvelopeQuery {
         tenant_id: tenant_id.clone(),
         tenant_exclusions: Vec::new(),
+        report_only: false,
         kind: Some("span".to_string()),
         name: Some("ai.generation".to_string()),
         from_ms: params.from_ms,
@@ -1448,7 +1446,7 @@ pub async fn funnel(
             "from_ms": from_ms,
             "to_ms": to_ms,
             "truncated": false,
-            "notes": ["events with empty distinct_id are excluded"],
+            "notes": ["anonymous_id is used when distinct_id is missing. Events without either ID are excluded"],
         },
         "data": {
             "window_hours": window_hours,
@@ -1551,7 +1549,7 @@ pub async fn retention(
             "from_ms": from_ms,
             "to_ms": to_ms,
             "truncated": false,
-            "notes": ["events with empty distinct_id are excluded"],
+            "notes": ["anonymous_id is used when distinct_id is missing. Events without either ID are excluded"],
         },
         "data": {
             "granularity": granularity,
@@ -1712,7 +1710,7 @@ pub async fn stickiness(
             "from_ms": from_ms,
             "to_ms": to_ms,
             "truncated": false,
-            "notes": ["events with empty distinct_id are excluded"],
+            "notes": ["anonymous_id is used when distinct_id is missing. Events without either ID are excluded"],
         },
         "data": {
             "granularity": granularity,
@@ -2089,6 +2087,9 @@ pub struct AdminQueryBody {
     /// The console sets this on cross-tenant report queries only.
     #[serde(default)]
     pub tenant_exclusions: Vec<String>,
+    /// Omit automatic events before sorting, counting or limiting.
+    #[serde(default)]
+    pub report_only: bool,
     #[serde(default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -2122,6 +2123,7 @@ impl AdminQueryBody {
         EnvelopeQuery {
             tenant_id: self.tenant_id.clone(),
             tenant_exclusions: self.tenant_exclusions.clone(),
+            report_only: self.report_only,
             kind: self.kind.clone(),
             name: self.name.clone(),
             from_ms: self.from_ms,
@@ -2624,6 +2626,7 @@ pub async fn log_signals(
     let q = EnvelopeQuery {
         tenant_id: tenant_id.clone(),
         tenant_exclusions: Vec::new(),
+        report_only: false,
         kind: Some("log".to_string()),
         name: None,
         from_ms: params.from_ms,

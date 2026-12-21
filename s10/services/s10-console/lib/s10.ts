@@ -73,6 +73,8 @@ export type QueryFilters = {
   toMs?: number;
   limit?: number;
   order?: "newest" | "oldest";
+  /** Leave out automatic events (page leaves, uptime checks and the like). */
+  reportOnly?: boolean;
   /** Whitelisted equality filters (e.g. trace_context.trace_id). */
   attributeFilters?: Record<string, string>;
 };
@@ -132,6 +134,7 @@ function queryBody(f: QueryFilters, scope?: Scope): Record<string, unknown> {
     limit: f.limit ?? 100,
     order: f.order,
   };
+  if (f.reportOnly) body.report_only = true;
   if (f.attributeFilters && Object.keys(f.attributeFilters).length > 0) {
     body.attribute_filters = f.attributeFilters;
   }
@@ -881,7 +884,7 @@ export async function breakdown(
     limit?: number;
     /**
      * What each row counts. "events" (default) is `count(*)`; "uniques" is an
-     * exact distinct-count of `identity.distinct_id` per key — computed in
+     * exact distinct-count of identities per key (`distinct_id`, or `anonymous_id` when that is missing) — computed in
      * Postgres with `count(distinct …)`, no ClickHouse `uniqExact` required.
      */
     measure?: "events" | "uniques";
