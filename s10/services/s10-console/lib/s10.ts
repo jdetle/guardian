@@ -1,3 +1,4 @@
+import { coverage, DAY, type Sample } from "./coverage";
 // Server-side client for the s10-query admin API. The admin bearer key never
 // leaves the server — these helpers are only ever called from server
 // components / route handlers.
@@ -1055,4 +1056,20 @@ export async function evalTile(range: { fromMs: number; toMs: number }, scope: S
     value: scored ? `${(100 * passed / scored).toFixed(1)}%` : "Unscored",
     detail: `${passed}/${scored} passed · ${(100 * scored / total).toFixed(1)}% coverage · ${unscored} unscored · ${errors} errors`,
   };
+}
+
+/** Technical signal volume only. Never query event names or visitor identities. */
+export async function signalCoverage(scope: Scope, kind: string, to_ms: number) {
+  const tenant = effectiveTenantId(scope);
+  if (!tenant || tenant === "all") throw Error("Select one tenant");
+  const window = { tenant, from_ms: to_ms - DAY, to_ms };
+  const params = new URLSearchParams({
+    tenant_id: tenant, dim: "kind", kind, limit: "100",
+    from_ms: String(window.from_ms), to_ms: String(to_ms),
+  });
+  const sample = await call<Sample>(`/v1/breakdown?${params}`,
+    { method: "GET", headers: authHeaders(scope) }, { timeoutMs: 5000 });
+  const rows = coverage(sample, window);
+  if ([...rows.keys()].some(key => key !== kind)) throw Error("Unexpected kind");
+  return rows.get(kind) ?? 0;
 }
