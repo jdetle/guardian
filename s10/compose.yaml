@@ -1,0 +1,81 @@
+name: s10-local
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: s10
+      POSTGRES_USER: s10
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Run scripts/local-init.py}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "s10", "-d", "s10"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  query:
+    image: s10-local-services:dev
+    build:
+      context: services/s10
+      dockerfile: Dockerfile.local
+    command: ["s10-query"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://s10:${LOCAL_DB_PASSWORD:?}@db/s10
+      SINGULARITY_ADMIN_KEYS: ${LOCAL_ADMIN_KEY:?}
+      PORT: "8080"
+    networks: [default, loopback]
+    ports:
+      - "127.0.0.1:18081:8080"
+  ingest:
+    image: s10-local-services:dev
+    pull_policy: never
+    command: ["s10-ingest"]
+    depends_on:
+      query:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://s10:${LOCAL_DB_PASSWORD:?}@db/s10
+      SINGULARITY_INGEST_KEYS: "local:${LOCAL_WRITE_KEY:?}"
+      WAL_LOCAL_PATH: /var/lib/s10/wal
+      PORT: "8080"
+    networks: [default, loopback]
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - wal:/var/lib/s10/wal
+  console:
+    init: true
+    # Exec form lets Docker terminate the probe itself on a starved host.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/login',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 15s
+    image: s10-local-console:dev
+    build:
+      context: services/s10-console
+      dockerfile: Dockerfile.local
+    depends_on:
+      query:
+        condition: service_healthy
+    environment:
+      S10_AUTH_MODE: local
+      S10_LOCAL_TOKEN: ${LOCAL_LOGIN_TOKEN:?}
+      S10_LOCAL_ORIGIN: http://127.0.0.1:13000
+      S10_CONSOLE_SESSION_SECRET: ${LOCAL_SESSION_SECRET:?}
+      S10_QUERY_URL: http://query:8080
+      S10_ADMIN_KEY: ${LOCAL_ADMIN_KEY:?}
+    networks: [default, loopback]
+    ports:
+      - "127.0.0.1:13000:8080"
+volumes:
+  data:
+  wal:
+networks:
+  loopback: {}
+  default:
+    internal: true

@@ -162,3 +162,21 @@ shows associations within one window, not proof that a release caused an error.
 Trace correlation reads up to 200 signals and displays up to ten log titles.
 Run the mocked workflow with `bunx playwright test e2e/ai-operation.spec.ts --project=console`
 in `services/s10-console` after installing its dependencies and Chromium.
+
+## Single-operator local installation
+
+From s10/ on a trusted machine with Python 3 and Docker Compose v2 or later, run:
+
+```sh
+python3 -B scripts/local-init.py
+docker pull postgres:16-alpine
+docker compose --env-file .env.s10-local build
+docker compose --env-file .env.s10-local up -d --wait --pull never --no-build
+python3 -B scripts/local-probe.py
+```
+
+Pull postgres:16-alpine before startup if it is absent. Building needs the internet. Once built, keep all three images locally for disconnected startup. The database stays on an internal network. The other services also use a bridge for loopback port publishing. Their runtime does not require internet access. Use a host firewall if you need enforced egress restrictions. The local console omits third-party fonts, self-reporting and Entra sign-in. External integrations and hosted Ask are unconfigured.
+
+Open http://127.0.0.1:13000 and enter LOCAL_LOGIN_TOKEN from .env.s10-local. The one local account has operator permissions for the entire installation. Keep this development stack on loopback. Never publish the ports, configuration or rendered Compose output. Do not use a shared machine or proxy. Applications can send to http://127.0.0.1:18080/v2/envelopes using LOCAL_WRITE_KEY for tenant local. Query uses port 18081. Treat LOCAL_ADMIN_KEY as privileged. Deployments without S10_AUTH_MODE=local retain Entra.
+
+For browser verification, install console dependencies and Playwright Chromium first, then run node scripts/local-smoke.mjs. Shutdown with docker compose --env-file .env.s10-local down. Database and WAL volumes persist across restarts. Save the private configuration with your secure backups. To revoke operator sessions, rotate both LOCAL_LOGIN_TOKEN and LOCAL_SESSION_SECRET with fresh independent 32-byte hex values and recreate the console. Do not rotate the database secret by editing the file alone. Local development images use unoptimized Rust binaries and are not a production sizing benchmark.
