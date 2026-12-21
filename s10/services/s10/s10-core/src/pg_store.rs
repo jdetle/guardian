@@ -17,6 +17,9 @@ use crate::store::{
     TENANT_COUNT_WINDOW_MS,
 };
 
+/// Longest an `aggregate_envelopes` count may run.
+const AGGREGATE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '15s'";
+
 /// Hard cap on distinct event names returned by `dimensions`.
 const DIMENSIONS_NAME_CAP: i64 = 200;
 
@@ -538,11 +541,23 @@ impl RawStore for PostgresRawStore {
         qb.push(" GROUP BY 1 ORDER BY c DESC, k ASC LIMIT ")
             .push_bind(q.limit.clamp(1, MAX_QUERY_LIMIT));
 
+        // Bound the scan so a wide window fails with a timeout the handler can
+        // name, before the server default or the caller's own deadline does.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("aggregate_envelopes begin")?;
+        sqlx::query(AGGREGATE_STATEMENT_TIMEOUT_SQL)
+            .execute(&mut *tx)
+            .await
+            .context("aggregate_envelopes set statement_timeout")?;
         let rows = qb
             .build()
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await
             .context("aggregate_envelopes")?;
+        tx.commit().await.context("aggregate_envelopes commit")?;
 
         rows.iter()
             .map(|r| {

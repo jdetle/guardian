@@ -27,6 +27,7 @@ pub struct MemoryStore {
     list_tenants_calls: Arc<AtomicUsize>,
     /// Pretend `list_tenants` is slow, like the real full-table query.
     list_tenants_delay: Duration,
+    last_aggregate_query: Arc<Mutex<Option<EnvelopeQuery>>>,
 }
 
 impl MemoryStore {
@@ -43,6 +44,11 @@ impl MemoryStore {
     /// How many times `list_tenants` has been called.
     pub fn list_tenants_calls(&self) -> usize {
         self.list_tenants_calls.load(Ordering::SeqCst)
+    }
+
+    /// The query the most recent `aggregate_envelopes` call received.
+    pub async fn last_aggregate_query(&self) -> Option<EnvelopeQuery> {
+        self.last_aggregate_query.lock().await.clone()
     }
 
     /// Every row written so far, oldest first.
@@ -252,9 +258,10 @@ impl RawStore for MemoryStore {
 
     async fn aggregate_envelopes(
         &self,
-        _q: &EnvelopeQuery,
+        q: &EnvelopeQuery,
         _group_by: GroupBy,
     ) -> anyhow::Result<Vec<GroupCount>> {
+        *self.last_aggregate_query.lock().await = Some(q.clone());
         Ok(vec![])
     }
 

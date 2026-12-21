@@ -413,3 +413,50 @@ async fn release_stubs_never_confirm_storage() {
         assert_eq!(code, 501);
     }
 }
+
+#[tokio::test]
+async fn aggregate_without_from_ms_counts_the_default_window_and_says_so() {
+    use serde_json::json;
+    let app = App::spawn().await;
+    let week_ms = 7 * 86_400_000_i64;
+
+    let before = chrono::Utc::now().timestamp_millis();
+    let (status, body) = app
+        .post(ADMIN, "/v1/admin/aggregate", json!({ "group_by": "kind" }))
+        .await;
+    let after = chrono::Utc::now().timestamp_millis();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["window"]["defaulted"], true);
+    assert!(body["window"]["to_ms"].is_null());
+    let from = body["window"]["from_ms"].as_i64().unwrap();
+    assert!((before - week_ms..=after - week_ms).contains(&from));
+    // The bound must reach the store, since that is what keeps the scan small.
+    let seen = app.store.last_aggregate_query().await.unwrap();
+    assert_eq!(seen.from_ms, Some(from));
+
+    // An explicit window is passed through untouched, however wide.
+    let (status, body) = app
+        .post(
+            ADMIN,
+            "/v1/admin/aggregate",
+            json!({ "group_by": "day", "from_ms": 1, "to_ms": 2 }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["window"],
+        json!({ "from_ms": 1, "to_ms": 2, "defaulted": false })
+    );
+    let seen = app.store.last_aggregate_query().await.unwrap();
+    assert_eq!((seen.from_ms, seen.to_ms), (Some(1), Some(2)));
+
+    // A tenant key gets the same default, still scoped to its own tenant.
+    let (status, body) = app
+        .post(QUERY, "/v1/admin/aggregate", json!({ "group_by": "kind" }))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["window"]["defaulted"], true);
+    let seen = app.store.last_aggregate_query().await.unwrap();
+    assert_eq!(seen.tenant_id.as_deref(), Some("acme"));
+    assert!(seen.from_ms.is_some());
+}
