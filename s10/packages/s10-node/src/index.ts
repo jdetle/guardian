@@ -4,6 +4,8 @@
  * Sends SignalEnvelopes to s10-ingest via POST /v2/envelopes (NDJSON, optional gzip).
  */
 
+import { taskEnvelope, type TaskSignal } from "./task.js";
+export { taskEnvelope, type TaskSignal } from "./task.js";
 import { generationEnvelope, type AiGeneration } from "./ai-generation.js";
 export type { AiGeneration } from "./ai-generation.js";
 
@@ -77,6 +79,7 @@ export interface S10NodeConfig {
 
 export interface S10NodeClient {
   generation(attempt: AiGeneration): void;
+  task(signal: TaskSignal): void;
   event(name: string, attrs?: Record<string, unknown>, subject?: Subject): void;
   /**
    * Record a business vital for one person, e.g. from a payment webhook:
@@ -310,6 +313,10 @@ class S10NodeClientImpl implements S10NodeClient {
       measurements: built.measurements,
       source_event_id: JSON.stringify(Object.values(built.attributes)),
     });
+  }
+
+  task(signal: TaskSignal): void {
+    this.enqueue("event", taskEnvelope(signal));
   }
 
   generation(attempt: AiGeneration): void {
