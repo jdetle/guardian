@@ -1,0 +1,22 @@
+FROM rust:1.94-slim-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev cmake
+WORKDIR /src
+COPY Cargo.toml Cargo.lock scrub-rules.yaml pricing.yaml ./
+COPY s10-core/ s10-core/
+COPY s10-ingest/ s10-ingest/
+COPY s10-query/ s10-query/
+COPY s10-schema/ s10-schema/
+COPY s10-rust/ s10-rust/
+COPY s10-sentinel/ s10-sentinel/
+COPY s10-source-runner/ s10-source-runner/
+COPY s10-mcp/ s10-mcp/
+COPY migrations/ migrations/
+ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+RUN cargo build --locked -p s10-ingest -p s10-query
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libssl3 \
+ && rm -rf /var/lib/apt/lists/* && install -d -o nobody -g nogroup /var/lib/s10/wal
+COPY --from=build /src/target/debug/s10-ingest /src/target/debug/s10-query /src/target/debug/s10-replay /usr/local/bin/
+USER nobody
+HEALTHCHECK --interval=5s --timeout=3s --retries=10 CMD curl -sf http://127.0.0.1:8080/health || exit 1
