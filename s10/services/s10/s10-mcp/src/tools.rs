@@ -226,7 +226,8 @@ impl S10Mcp {
     /// Count signals grouped by a dimension.
     #[tool(
         description = "Aggregate s10 signal counts grouped by tenant, kind, name, hour, or day, \
-                       with the same filters as query_signals."
+                       with the same filters as query_signals. Without from_ms it counts the \
+                       last 7 days; the returned window shows the range counted."
     )]
     async fn aggregate_signals(
         &self,

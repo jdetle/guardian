@@ -2138,6 +2138,30 @@ impl AdminQueryBody {
     }
 }
 
+/// Window `/v1/admin/aggregate` counts when the caller gives no `from_ms`.
+/// Without it the count scans every envelope ever stored, which grew slow
+/// enough in production to fail with a 502.
+pub const AGGREGATE_DEFAULT_WINDOW_MS: i64 = 7 * 86_400_000;
+
+/// Give an aggregate with no lower bound the default window, ending at `to_ms`
+/// when the caller set one and at `now_ms` otherwise. Returns whether the
+/// default was applied. An explicit `from_ms` is always kept.
+fn apply_default_aggregate_window(q: &mut EnvelopeQuery, now_ms: i64) -> bool {
+    if q.from_ms.is_some() {
+        return false;
+    }
+    let end_ms = q.to_ms.unwrap_or(now_ms);
+    q.from_ms = Some(end_ms.saturating_sub(AGGREGATE_DEFAULT_WINDOW_MS));
+    true
+}
+
+/// True when Postgres cancelled the statement for running past its
+/// `statement_timeout`. SQLSTATE 57014 alone also covers operator cancels, so
+/// this matches the message Postgres gives for the timeout case only.
+fn is_statement_timeout(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains("canceling statement due to statement timeout")
+}
+
 fn db_error(e: anyhow::Error) -> (StatusCode, Json<Value>) {
     let msg = e.to_string();
     // Whitelist rejections from attr_path_to_sql are caller errors, not DB faults.
@@ -2147,7 +2171,18 @@ fn db_error(e: anyhow::Error) -> (StatusCode, Json<Value>) {
             Json(json!({ "error": "invalid_filter", "detail": msg })),
         );
     }
-    tracing::error!(error = %e, "admin query failed");
+    if is_statement_timeout(&e) {
+        tracing::warn!(error = %format!("{e:#}"), "admin query timed out");
+        return (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({
+                "error": "query_timeout",
+                "detail": "the query ran past its time limit; narrow the time range or add a filter",
+            })),
+        );
+    }
+    // `{e:#}` keeps the cause chain: the top context alone names only the step.
+    tracing::error!(error = %format!("{e:#}"), "admin query failed");
     (
         StatusCode::BAD_GATEWAY,
         Json(json!({ "error": "query_failed", "detail": msg })),
@@ -2313,6 +2348,8 @@ pub async fn admin_aggregate(
     };
     let mut q = body.to_envelope_query();
     scope_query(&principal, &mut q)?;
+    let window_defaulted =
+        apply_default_aggregate_window(&mut q, chrono::Utc::now().timestamp_millis());
 
     let groups = state
         .store
@@ -2341,6 +2378,13 @@ pub async fn admin_aggregate(
     Ok(Json(json!({
         "role": principal.role.as_str(),
         "group_by": body.group_by,
+        // The window actually counted, so a defaulted bound is never mistaken
+        // for all-time totals. `to_ms` is null when the window is open-ended.
+        "window": {
+            "from_ms": q.from_ms,
+            "to_ms": q.to_ms,
+            "defaulted": window_defaulted,
+        },
         "groups": items,
     })))
 }
@@ -2892,6 +2936,68 @@ pub async fn upload_release_file() -> StatusCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aggregate_without_a_lower_bound_gets_the_default_window() {
+        use super::{apply_default_aggregate_window, EnvelopeQuery, AGGREGATE_DEFAULT_WINDOW_MS};
+        let now = 1_800_000_000_000;
+
+        let mut open = EnvelopeQuery::default();
+        assert!(apply_default_aggregate_window(&mut open, now));
+        assert_eq!(open.from_ms, Some(now - AGGREGATE_DEFAULT_WINDOW_MS));
+        assert_eq!(open.to_ms, None);
+
+        // A caller's upper bound anchors the window, so an old `to_ms` still
+        // returns the week before it and never an empty range.
+        let to = now - 30 * 86_400_000;
+        let mut upper_only = EnvelopeQuery {
+            to_ms: Some(to),
+            ..Default::default()
+        };
+        assert!(apply_default_aggregate_window(&mut upper_only, now));
+        assert_eq!(upper_only.from_ms, Some(to - AGGREGATE_DEFAULT_WINDOW_MS));
+        assert_eq!(upper_only.to_ms, Some(to));
+
+        // An explicit lower bound is kept, however wide.
+        let mut explicit = EnvelopeQuery {
+            from_ms: Some(1),
+            ..Default::default()
+        };
+        assert!(!apply_default_aggregate_window(&mut explicit, now));
+        assert_eq!(explicit.from_ms, Some(1));
+
+        let mut extreme = EnvelopeQuery {
+            to_ms: Some(i64::MIN),
+            ..Default::default()
+        };
+        assert!(apply_default_aggregate_window(&mut extreme, now));
+        assert_eq!(extreme.from_ms, Some(i64::MIN));
+    }
+
+    #[test]
+    fn statement_timeouts_map_to_504_and_other_faults_stay_502() {
+        use super::db_error;
+        use axum::http::StatusCode;
+
+        let timeout = anyhow::anyhow!("canceling statement due to statement timeout")
+            .context("aggregate_envelopes");
+        let (status, body) = db_error(timeout);
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(body.0["error"], "query_timeout");
+        assert!(body.0["detail"].as_str().unwrap().contains("time range"));
+
+        // An operator cancelling the query is a fault, and no reason to narrow.
+        let cancelled = anyhow::anyhow!("canceling statement due to user request");
+        assert_eq!(db_error(cancelled).0, StatusCode::BAD_GATEWAY);
+
+        let (status, body) =
+            db_error(anyhow::anyhow!("connection refused").context("aggregate_envelopes"));
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body.0["error"], "query_failed");
+
+        let (status, _) = db_error(anyhow::anyhow!("unsupported attribute filter path: x"));
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
     #[test]
     fn metrics_group_context_keys_are_allowlisted() {
         use super::{parse_metrics_group, MetricsGroup};

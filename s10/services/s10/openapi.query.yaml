@@ -1046,7 +1046,10 @@ paths:
       tags: [explore]
       operationId: aggregateEnvelopes
       summary: Count envelopes grouped by tenant, kind, name, hour or day
-      description: Same filters as `/v1/admin/query`; `group_by` is required. For viewers, `group_by=name` counts only their own envelopes.
+      description: >-
+        Same filters as `/v1/admin/query`; `group_by` is required. For viewers, `group_by=name` counts only their own envelopes.
+        Without `from_ms` the count covers the 7 days before `to_ms` (or before now); the response `window` reports the range
+        counted. Pass `from_ms` for a wider range.
       requestBody:
         required: true
         content:
@@ -1066,10 +1069,22 @@ paths:
                 properties:
                   role: { $ref: '#/components/schemas/Role' }
                   group_by: { type: string }
+                  window:
+                    type: object
+                    description: The ingest-time range that was counted.
+                    required: [from_ms, to_ms, defaulted]
+                    properties:
+                      from_ms: { type: integer, format: int64 }
+                      to_ms: { type: [integer, "null"], format: int64, description: Null when the range has no upper bound. }
+                      defaulted: { type: boolean, description: True when `from_ms` was omitted and the 7-day default applied. }
                   groups: { type: array, items: { $ref: '#/components/schemas/KeyCount' } }
         "400": { $ref: '#/components/responses/BadRequest' }
         "401": { $ref: '#/components/responses/Unauthorized' }
         "403": { $ref: '#/components/responses/Forbidden' }
+        "502":
+          description: The store failed (`error` is `query_failed`).
+        "504":
+          description: The count ran past its 15-second limit (`error` is `query_timeout`). Narrow the range or add a filter.
 
   /v1/admin/tenants:
     get:
