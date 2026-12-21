@@ -97,7 +97,7 @@ pub trait RawStore: Send + Sync {
     ) -> anyhow::Result<Vec<crate::llm_operations::OperationSignal>>;
     /// Tenant-scoped funnel: count of distinct identities reaching each ordered
     /// step within `window_hours` of step 1. `steps` must be 2–8 names; the
-    /// store binds them as parameters. Identities with an empty `distinct_id`
+    /// store binds them as parameters. Events missing both identity IDs
     /// are excluded. Returns one count per step, in order.
     async fn funnel(
         &self,
@@ -110,14 +110,14 @@ pub trait RawStore: Send + Sync {
     /// Tenant-scoped cohort retention. Identities are bucketed by the period
     /// (`day`|`week`) of their first `cohort_event`; `sizes[i]` counts how many
     /// returned in period `i` (period 0 = cohort size). `return_event = None`
-    /// counts any event as a return. Identities with an empty `distinct_id` are
+    /// counts any reportable event as a return. Events missing both identity IDs are
     /// excluded. `periods` is the number of period columns to emit.
     async fn retention(&self, q: &RetentionQuery<'_>) -> anyhow::Result<Vec<RetentionCohort>>;
     /// Tenant-scoped stickiness: how habitual the active base is within the
     /// window. Buckets each identity by the count of distinct active periods
     /// (`day`|`week`) it had (the `histogram`), and returns the active-unique
-    /// count per period (the DAU/WAU series). `event = None` counts any event as
-    /// activity. Identities with an empty `distinct_id` are excluded. The handler
+    /// count per period (the DAU/WAU series). `event = None` counts any reportable event as
+    /// activity. Events missing both identity IDs are excluded. The handler
     /// derives the stickiness ratio and totals from the histogram.
     async fn stickiness(&self, q: &StickinessQuery<'_>) -> anyhow::Result<StickinessResult>;
     /// Tenant-scoped discovery for the console autocomplete: distinct event
@@ -221,6 +221,37 @@ pub enum GroupBy {
     Category,
 }
 
+/// Infrastructure events are still available to explicit diagnostic queries.
+/// Exact matches prevent accidental removal of product events with similar names.
+pub const AUTOMATIC_EVENTS: &[&str] = &[
+    "$pageleave",
+    "pageleave",
+    "page_leave",
+    "page.leave",
+    "posthog.$pageleave",
+    "$autocapture",
+    "posthog.$autocapture",
+    "$identify",
+    "$set",
+    "$groupidentify",
+    "$feature_flag_called",
+    "posthog.$feature_flag_called",
+    "$web_vitals",
+    "web_vitals",
+    "flag.evaluated",
+    "uptime.check",
+    "synthetic.public_navigation",
+    "synthetic.delivery_check",
+    "synthetic.monitor.setup",
+    "claude.auth.refreshed",
+    "service.start",
+    "app.started",
+    "server.started",
+    "server.stopping",
+    "server.sleeping",
+    "server.hand_off",
+];
+
 /// A flexible cross-tenant query over `raw_envelopes`. Every field is optional;
 /// an empty query returns the most recent envelopes across all tenants.
 #[derive(Debug, Clone, Default)]
@@ -229,6 +260,8 @@ pub struct EnvelopeQuery {
     /// Tenants to leave out of the result. Used to hide our own telemetry (e.g.
     /// the `s10-console` tenant) from cross-tenant reports. Empty by default.
     pub tenant_exclusions: Vec<String>,
+    /// Omit automatic events before sorting, counting or limiting.
+    pub report_only: bool,
     pub kind: Option<String>,
     pub name: Option<String>,
     pub from_ms: Option<i64>,
@@ -255,7 +288,7 @@ pub struct GroupCount {
 }
 
 /// What a breakdown counts per key. `Events` is `count(*)`. `Uniques` is an
-/// exact `count(distinct identity.distinct_id)`, which Postgres handles fine
+/// exact distinct count with an anonymous ID fallback, which Postgres handles fine
 /// at our scale. Because it's an enum, no caller text reaches SQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BreakdownMeasure {
@@ -405,7 +438,7 @@ pub struct RetentionQuery<'a> {
     pub to_ms: i64,
 }
 
-/// Parameters for [`RawStore::stickiness`]. `event = None` counts any event as
+/// Parameters for [`RawStore::stickiness`]. `event = None` counts any reportable event as
 /// activity; `granularity` is `day` or `week` (validated by the store).
 pub struct StickinessQuery<'a> {
     pub tenant: &'a str,

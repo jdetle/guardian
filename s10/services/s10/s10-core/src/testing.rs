@@ -152,10 +152,22 @@ impl RawStore for MemoryStore {
             .filter(|r| q.from_ms.map_or(true, |from| r.ingested_at_ms >= from))
             .filter(|r| q.to_ms.map_or(true, |to| r.ingested_at_ms < to))
             .filter(|r| {
-                if q.name.is_none() && q.attribute_filters.is_empty() {
+                if q.name.is_none() && q.attribute_filters.is_empty() && !q.report_only {
                     return true;
                 }
                 let env: serde_json::Value = serde_json::from_str(&r.envelope).unwrap_or_default();
+                if q.report_only
+                    && r.kind == "event"
+                    && crate::store::AUTOMATIC_EVENTS.contains(
+                        &env["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                    )
+                {
+                    return false;
+                }
                 q.name.as_deref().map_or(true, |name| env["name"] == name)
                     && q.attribute_filters.iter().all(|(path, expected)| {
                         let value = match path.strip_prefix("attributes.") {

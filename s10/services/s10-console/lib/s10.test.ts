@@ -252,6 +252,15 @@ describe("aggregateEnvelopes", () => {
     expect(body.group_by).toBe("category");
     expect(body).not.toHaveProperty("category"); // category is group_by-only server-side
   });
+
+  test("reportOnly is sent as report_only, and only when asked for", async () => {
+    nextResponse = () => jsonResponse({ groups: [] });
+    const scope = { role: "operator" as const, tenant: "acme" };
+    await aggregateEnvelopes({ kind: "event", reportOnly: true }, "name", scope);
+    expect((last().body as Record<string, unknown>).report_only).toBe(true);
+    await aggregateEnvelopes({ kind: "event" }, "name", scope);
+    expect(last().body).not.toHaveProperty("report_only");
+  });
 });
 
 describe("fetchTimeseries", () => {

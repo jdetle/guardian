@@ -43,7 +43,7 @@ export default async function RetentionPage({ searchParams }: { searchParams: Se
   const now = Date.now();
   const lookback = { fromMs: now - 90 * 86_400_000, toMs: now };
   const suggestions = singleTenant
-    ? (await aggregateEnvelopes({ ...lookback, kind: "event", limit: 50 }, "name", scope).catch(() => []))
+    ? (await aggregateEnvelopes({ ...lookback, kind: "event", limit: 50, reportOnly: true }, "name", scope).catch(() => []))
         .map((g) => g.key)
         .filter(Boolean)
     : [];

@@ -18,7 +18,7 @@ use crate::store::{
 };
 
 /// Longest an `aggregate_envelopes` count may run.
-const AGGREGATE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '15s'";
+const AGGREGATE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '25s'";
 
 /// Hard cap on distinct event names returned by `dimensions`.
 const DIMENSIONS_NAME_CAP: i64 = 200;
@@ -397,11 +397,16 @@ impl RawStore for PostgresRawStore {
             .push_bind(q.limit.clamp(1, MAX_QUERY_LIMIT));
         qb.push(" OFFSET ").push_bind(q.offset.max(0));
 
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '25s'")
+            .execute(&mut *tx)
+            .await?;
         let rows = qb
             .build()
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await
             .context("query_envelopes")?;
+        tx.commit().await?;
 
         rows.iter()
             .map(|r| {
@@ -605,8 +610,8 @@ impl RawStore for PostgresRawStore {
         let measure_sql = match measure {
             BreakdownMeasure::Events => "count(*)::bigint",
             BreakdownMeasure::Uniques => {
-                "count(distinct coalesce(nullif(envelope->'identity'->>'distinct_id', ''), \
-                 nullif(envelope->'identity'->>'anonymous_id', '')))::bigint"
+                "count(distinct coalesce('u:' || nullif(envelope->'identity'->>'distinct_id', ''), \
+                 'a:' || nullif(envelope->'identity'->>'anonymous_id', '')))::bigint"
             }
         };
         qb.push(" AS k, ")
@@ -614,19 +619,31 @@ impl RawStore for PostgresRawStore {
             .push(" AS c FROM raw_envelopes WHERE tenant_id = ")
             .push_bind(tenant.to_string())
             .push(" AND kind = ")
-            .push_bind(kind.to_string())
-            .push(" AND ingested_at >= ")
+            .push_bind(kind.to_string());
+        // Grouping by `kind` measures delivery (signal coverage), so it counts
+        // every event. Any other dimension is a report and omits automatic ones.
+        if kind == "event" && dim != "kind" {
+            qb.push(" AND lower(coalesce(envelope->>'name','')) <> ALL(")
+                .push_bind(crate::store::AUTOMATIC_EVENTS)
+                .push(")");
+        }
+        qb.push(" AND ingested_at >= ")
             .push_bind(ms_to_dt(from_ms))
             .push(" AND ingested_at < ")
             .push_bind(ms_to_dt(to_ms))
             .push(" GROUP BY 1 ORDER BY c DESC, k ASC LIMIT ")
             .push_bind(limit.clamp(1, MAX_QUERY_LIMIT));
 
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '25s'")
+            .execute(&mut *tx)
+            .await?;
         let rows = qb
             .build()
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await
             .context("breakdown query")?;
+        tx.commit().await?;
 
         rows.iter()
             .map(|r| {
@@ -787,11 +804,12 @@ impl RawStore for PostgresRawStore {
             anyhow::bail!("funnel requires at least 2 steps");
         }
 
-        // Base set: this tenant's events in the window with a non-empty
-        // distinct_id, restricted to the step names. All values are bound.
+        // Base set: this tenant's events in the window with a distinct_id or,
+        // failing that, an anonymous_id, restricted to the step names. All
+        // values are bound.
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "WITH base AS (\
-               SELECT envelope->'identity'->>'distinct_id' AS uid, \
+               SELECT coalesce('u:' || nullif(envelope->'identity'->>'distinct_id',''), 'a:' || nullif(envelope->'identity'->>'anonymous_id','')) AS uid, \
                       envelope->>'name' AS name, \
                       ingested_at AS ts \
                FROM raw_envelopes \
@@ -802,7 +820,7 @@ impl RawStore for PostgresRawStore {
             .push_bind(ms_to_dt(from_ms))
             .push(" AND ingested_at < ")
             .push_bind(ms_to_dt(to_ms))
-            .push(" AND coalesce(envelope->'identity'->>'distinct_id', '') <> '' AND envelope->>'name' = ANY(")
+            .push(" AND coalesce(nullif(envelope->'identity'->>'distinct_id',''),envelope->'identity'->>'anonymous_id','') <> '' AND envelope->>'name' = ANY(")
             .push_bind(steps.to_vec())
             .push("))");
 
@@ -870,45 +888,63 @@ impl RawStore for PostgresRawStore {
             other => anyhow::bail!("unsupported retention granularity: {other}"),
         };
         let periods = q.periods.clamp(1, 52);
-        let return_any = q.return_event.is_none();
-        let return_name = q.return_event.unwrap_or("");
-
+        // Period zero is the full cohort, even for a different return event.
+        // Read the bounded event window once and join on a namespaced identity.
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "WITH cohort AS (\
-               SELECT envelope->'identity'->>'distinct_id' AS uid, \
-                      date_trunc('",
+            "WITH events AS MATERIALIZED (
+              SELECT coalesce('u:' || nullif(envelope->'identity'->>'distinct_id',''),
+                              'a:' || nullif(envelope->'identity'->>'anonymous_id','')) AS uid,
+                     envelope->>'name' AS name, date_trunc('",
         );
-        // trunc_unit is one of the hardcoded match arms above.
         qb.push(trunc_unit)
-            .push("', min(ingested_at)) AS cohort_period \
-               FROM raw_envelopes \
-               WHERE tenant_id = ")
-            .push_bind(q.tenant.to_string())
-            .push(" AND kind = 'event' AND ingested_at >= ")
+            .push(
+                "', ingested_at AT TIME ZONE 'UTC') AS period
+            FROM raw_envelopes WHERE kind='event' AND tenant_id = ",
+            )
+            .push_bind(q.tenant.to_owned())
+            .push(" AND ingested_at >= ")
             .push_bind(ms_to_dt(q.from_ms))
             .push(" AND ingested_at < ")
-            .push_bind(ms_to_dt(q.to_ms))
-            .push(" AND coalesce(envelope->'identity'->>'distinct_id', '') <> '' AND envelope->>'name' = ")
-            .push_bind(q.cohort_event.to_string())
-            .push(" GROUP BY uid), activity AS (\
-               SELECT c.cohort_period, c.uid, \
-                      floor(EXTRACT(EPOCH FROM (date_trunc('");
-        qb.push(trunc_unit)
-            .push("', e.ingested_at) - c.cohort_period)) / ")
-            .push_bind(period_secs)
-            .push(")::int AS period_index \
-               FROM cohort c JOIN raw_envelopes e \
-                 ON e.tenant_id = ")
-            .push_bind(q.tenant.to_string())
-            .push(" AND e.kind = 'event' AND coalesce(e.envelope->'identity'->>'distinct_id', '') = c.uid \
-                   AND e.ingested_at >= c.cohort_period AND (")
-            .push_bind(return_any)
-            .push(" OR e.envelope->>'name' = ")
-            .push_bind(return_name.to_string())
-            .push(")) SELECT to_char(cohort_period, 'YYYY-MM-DD') AS cohort, period_index, count(DISTINCT uid)::bigint AS c \
-               FROM activity WHERE period_index >= 0 AND period_index < ")
-            .push_bind(periods)
-            .push(" GROUP BY cohort_period, period_index ORDER BY cohort_period, period_index");
+            .push_bind(ms_to_dt(q.to_ms));
+        if let Some(name) = q.return_event {
+            qb.push(" AND envelope->>'name' IN (")
+                .push_bind(q.cohort_event.to_owned())
+                .push(",")
+                .push_bind(name.to_owned())
+                .push(")");
+        } else {
+            qb.push(" AND (envelope->>'name' = ")
+                .push_bind(q.cohort_event.to_owned())
+                .push(" OR lower(coalesce(envelope->>'name','')) <> ALL(")
+                .push_bind(crate::store::AUTOMATIC_EVENTS)
+                .push("))");
+        }
+        qb.push(
+            "), cohort AS (
+              SELECT uid, min(period) AS start_at FROM events WHERE uid IS NOT NULL AND name = ",
+        )
+        .push_bind(q.cohort_event.to_owned())
+        .push(
+            " GROUP BY uid), activity AS (
+              SELECT start_at, uid, 0 AS period_index FROM cohort
+              UNION ALL SELECT c.start_at, c.uid,
+              floor(extract(epoch FROM (e.period-c.start_at)) / ",
+        )
+        .push_bind(period_secs)
+        .push(")::int FROM cohort c JOIN events e ON e.uid=c.uid AND e.period>c.start_at");
+        if let Some(name) = q.return_event {
+            qb.push(" AND e.name = ").push_bind(name.to_owned());
+        } else {
+            qb.push(" AND lower(coalesce(e.name,'')) <> ALL(")
+                .push_bind(crate::store::AUTOMATIC_EVENTS)
+                .push(")");
+        }
+        qb.push(
+            ") SELECT to_char(start_at,'YYYY-MM-DD') AS cohort, period_index,
+                 count(DISTINCT uid)::bigint AS c FROM activity WHERE period_index < ",
+        )
+        .push_bind(periods)
+        .push(" GROUP BY start_at, period_index ORDER BY start_at, period_index");
 
         let mut tx = self.pool.begin().await.context("retention tx begin")?;
         sqlx::query("SET LOCAL statement_timeout = '30s'")
@@ -1461,6 +1497,11 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, q: &EnvelopeQuery) -> anyhow::R
     if let Some(kind) = &q.kind {
         qb.push(" AND kind = ").push_bind(kind.clone());
     }
+    if q.report_only {
+        qb.push(" AND (kind <> 'event' OR lower(coalesce(envelope->>'name','')) <> ALL(")
+            .push_bind(crate::store::AUTOMATIC_EVENTS)
+            .push("))");
+    }
     if let Some(name) = &q.name {
         qb.push(" AND envelope->>'name' = ").push_bind(name.clone());
     }
@@ -1757,7 +1798,7 @@ fn push_stickiness_activity(
 ) {
     qb.push(
         "WITH activity AS MATERIALIZED (\
-           SELECT envelope->'identity'->>'distinct_id' AS uid, \
+           SELECT coalesce('u:' || nullif(envelope->'identity'->>'distinct_id',''), 'a:' || nullif(envelope->'identity'->>'anonymous_id','')) AS uid, \
                   date_trunc('",
     )
     .push(trunc_unit)
@@ -1771,8 +1812,9 @@ fn push_stickiness_activity(
     .push_bind(ms_to_dt(q.from_ms))
     .push(" AND ingested_at < ")
     .push_bind(ms_to_dt(q.to_ms))
-    .push(" AND coalesce(envelope->'identity'->>'distinct_id', '') <> '' AND (")
+    .push(" AND coalesce(nullif(envelope->'identity'->>'distinct_id',''),envelope->'identity'->>'anonymous_id','') <> '' AND (")
     .push_bind(q.event.is_none())
+    .push(" AND lower(coalesce(envelope->>'name','')) <> ALL(").push_bind(crate::store::AUTOMATIC_EVENTS).push(")")
     .push(" OR envelope->>'name' = ")
     .push_bind(q.event.unwrap_or("").to_string())
     .push(") GROUP BY 1, 2) ");

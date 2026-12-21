@@ -460,3 +460,57 @@ async fn aggregate_without_from_ms_counts_the_default_window_and_says_so() {
     assert_eq!(seen.tenant_id.as_deref(), Some("acme"));
     assert!(seen.from_ms.is_some());
 }
+
+#[tokio::test]
+async fn report_only_drops_automatic_events_and_keeps_everything_else() {
+    use serde_json::json;
+    let app = App::spawn().await;
+    for (id, kind, name) in [
+        ("read", "event", "read"),
+        ("uptime", "event", "uptime.check"),
+        ("leave", "event", "$PageLeave"),
+        ("log", "log", "uptime.check"),
+    ] {
+        app.store
+            .seed(
+                "acme",
+                kind,
+                json!({ "signal_id": id, "kind": kind, "name": name }),
+            )
+            .await;
+    }
+    let ids = |body: &serde_json::Value| {
+        let mut ids: Vec<String> = body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["signal_id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    // The default is the raw stream, so diagnostics still see every signal.
+    let (status, body) = app.post(QUERY, "/v1/admin/query", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(ids(&body), ["leave", "log", "read", "uptime"]);
+
+    // Automatic event names match case-insensitively. A log that shares a name
+    // with one is not an event, so it stays.
+    let (status, body) = app
+        .post(QUERY, "/v1/admin/query", json!({ "report_only": true }))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(ids(&body), ["log", "read"]);
+
+    // The flag reaches the store on aggregates too.
+    let (status, _) = app
+        .post(
+            QUERY,
+            "/v1/admin/aggregate",
+            json!({ "group_by": "name", "report_only": true }),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(app.store.last_aggregate_query().await.unwrap().report_only);
+}

@@ -13,6 +13,19 @@ async fn main() -> anyhow::Result<()> {
     let config = S10Config::from_env("s10-query");
 
     let store = PostgresRawStore::connect(&config.database_url).await?;
+    // Explicit maintenance mode. Concurrent builds cannot run inside a
+    // migration transaction and must not delay ordinary replica startup.
+    if std::env::args().nth(1).as_deref() == Some("--index-reports") {
+        for statement in include_str!("report_indexes.sql")
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sqlx::query(statement).execute(store.pool()).await?;
+            tracing::info!("report index ready: {}", statement);
+        }
+        return Ok(());
+    }
     run_migrations(store.pool()).await?;
     store.ping().await?;
 
