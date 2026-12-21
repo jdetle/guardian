@@ -1,3 +1,4 @@
+import { ReusePreview } from "@/app/components/ReusePreview";
 import { Investigation } from "@/app/components/Investigation";
 import { BarChart, DataTable, EmptyState, ErrorState, type BarDatum } from "@/app/components/charts";
 import { AiOperationPanel } from "@/app/components/AiOperationPanel";
@@ -207,6 +208,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
       </div>
       ) : null}
 
+      {overview && <ReusePreview />}
       {!showSummary ? null : <LlmOperationsPanel report={operations} groupBy={operationGroup} baseQs={baseQs} tab={tab} />}
 
       {tab === "generations" ? (
