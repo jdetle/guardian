@@ -47,5 +47,18 @@ WHERE indrelid = 'raw_envelopes'::regclass
   AND indexrelid IN (to_regclass('idx_re_recent'), to_regclass('idx_re_tenant_recent'));
 ```
 
+The same command then fills `event_identities`, a narrow copy of each event's
+name, time and identity, from the last 91 days of events. A trigger on
+`raw_envelopes` records new events in it. `/v1/retention` reads this table once
+the copy is complete, and the full envelopes before that, which can time out
+for a busy tenant. The copy is complete when this returns a name:
+
+```sql
+SELECT to_regclass('idx_event_identities_tenant_ingested');
+```
+
+If the command is interrupted, run it again. To undo it, drop the trigger
+`raw_envelopes_event_identity` and then the table.
+
 An interrupted concurrent build can leave an invalid index. Have the database
 operator check it before retrying. `IF NOT EXISTS` alone skips invalid indexes.
