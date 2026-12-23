@@ -178,6 +178,18 @@ enum DiskAction {
     Delete {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// Also delete what is otherwise kept: worktrees with unsaved work, temp files, caches
+        /// that have their own cleaner. Says what would be lost and asks. With --yes it needs
+        /// a --plan-id for each path.
+        #[arg(long)]
+        force: bool,
+        /// Only say what deleting each would lose; delete nothing.
+        #[arg(long, conflicts_with_all = ["force", "yes"])]
+        plan: bool,
+        /// With --force: delete only if it is still as it was when --plan --json gave this
+        /// id. Once per path, in the same order.
+        #[arg(long, value_name = "ID", requires = "force")]
+        plan_id: Vec<String>,
         /// Do not ask for confirmation.
         #[arg(long)]
         yes: bool,
@@ -753,12 +765,119 @@ fn disk_save(
     Ok(())
 }
 
-fn disk_delete(paths: &[PathBuf], yes: bool, json: bool) -> Result<(), String> {
-    let home = home()?;
-    let paths: Vec<PathBuf> = paths
+fn absolute_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
         .iter()
         .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+        .collect()
+}
+
+/// Say what deleting each path would lose, and whether it takes --force. Changes nothing.
+fn disk_delete_plan(paths: &[PathBuf], json: bool) -> Result<(), String> {
+    let home = home()?;
+    let roots = disk_targets::temp_roots();
+    let plans: Vec<_> = absolute_paths(paths)
+        .into_iter()
+        .map(|p| (disk_targets::plan_force(&p, &home, &roots), p))
         .collect();
+    if json {
+        let results: Vec<serde_json::Value> = plans
+            .iter()
+            .map(|(plan, p)| match plan {
+                Ok(plan) => serde_json::json!({
+                    "path": p.to_string_lossy(), "ok": true,
+                    "needs_force": plan.needs_force, "loses": plan.loses, "id": plan.id,
+                }),
+                Err(why) => serde_json::json!({"path": p.to_string_lossy(), "ok": false, "error": why}),
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(results));
+        return Ok(());
+    }
+    for (plan, p) in &plans {
+        let shown = disk_targets::display_path(p, &home);
+        match plan {
+            Err(why) => println!("  cannot delete {shown}: {why}"),
+            Ok(plan) => {
+                println!("  {shown}: {}", if plan.needs_force { "deleted only with --force" } else { "can be deleted" });
+                for lost in &plan.loses {
+                    println!("      loses {lost}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Delete what an ordinary delete keeps, once the person has been told what goes with it.
+fn disk_force_delete(paths: &[PathBuf], ids: &[String], yes: bool, json: bool) -> Result<(), String> {
+    let home = home()?;
+    let roots = disk_targets::temp_roots();
+    let paths = absolute_paths(paths);
+    if json && !yes {
+        return Err("--json needs --yes: confirmation is the caller's job".to_string());
+    }
+    if (yes || !ids.is_empty()) && ids.len() != paths.len() {
+        return Err("--force --yes needs one --plan-id for each path, from guardian disk delete --plan --json".to_string());
+    }
+    let mut chosen: Vec<(PathBuf, String)> = Vec::new();
+    if yes {
+        chosen.extend(paths.iter().cloned().zip(ids.iter().cloned()));
+    } else {
+        for (i, p) in paths.iter().enumerate() {
+            let shown = disk_targets::display_path(p, &home);
+            match disk_targets::plan_force(p, &home, &roots) {
+                Err(why) => println!("  will keep {shown}: {why}"),
+                Ok(plan) => {
+                    println!("  will delete {shown}");
+                    for lost in &plan.loses {
+                        println!("      loses {lost}");
+                    }
+                    chosen.push((p.clone(), ids.get(i).cloned().unwrap_or(plan.id)));
+                }
+            }
+        }
+        if chosen.is_empty() {
+            return Err("Nothing to delete.".to_string());
+        }
+        let question = format!("Delete {} item(s) and lose what is listed? This cannot be undone. [y/N] ", chosen.len());
+        if !said_yes(&ask(&question)?) {
+            println!("Nothing deleted.");
+            return Ok(());
+        }
+    }
+    let results: Vec<_> = chosen
+        .iter()
+        .map(|(p, id)| (p, disk_targets::force_delete(p, &home, &roots, id)))
+        .collect();
+    if json {
+        let results: Vec<serde_json::Value> = results
+            .iter()
+            .map(|(p, done)| match done {
+                Ok(done) => serde_json::json!({"path": p.to_string_lossy(), "ok": true, "freed_bytes": done.freed_bytes}),
+                Err(why) => serde_json::json!({"path": p.to_string_lossy(), "ok": false, "error": why}),
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(results));
+        return Ok(());
+    }
+    for (p, done) in &results {
+        let shown = disk_targets::display_path(p, &home);
+        match done {
+            Ok(done) => println!("  deleted {shown} ({})", disk_targets::human_size(done.freed_bytes)),
+            Err(why) => println!("  kept    {shown}: {why}"),
+        }
+    }
+    print_free_space(&home);
+    if chosen.len() < paths.len() || results.iter().any(|(_, done)| done.is_err()) {
+        return Err("Some items were kept; see above.".to_string());
+    }
+    Ok(())
+}
+
+fn disk_delete(paths: &[PathBuf], yes: bool, json: bool) -> Result<(), String> {
+    let home = home()?;
+    let paths = absolute_paths(paths);
 
     if json {
         // Machine use (the menu bar app): the caller has already confirmed.
@@ -1046,7 +1165,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Some(DiskAction::Refresh) => disk_refresh(&scan),
             Some(DiskAction::Clean) => disk_clean(&scan),
-            Some(DiskAction::Delete { paths, yes, json }) => disk_delete(&paths, yes, json),
+            Some(DiskAction::Delete { paths, plan: true, json, .. }) => disk_delete_plan(&paths, json),
+            Some(DiskAction::Delete { paths, force: true, plan_id, yes, json, .. }) => {
+                disk_force_delete(&paths, &plan_id, yes, json)
+            }
+            Some(DiskAction::Delete { paths, yes, json, .. }) => disk_delete(&paths, yes, json),
             Some(DiskAction::Save { paths, delete, plan, no_verify, plan_id, yes, json }) => {
                 disk_save(&paths, delete, plan, no_verify, plan_id, yes, json)
             }

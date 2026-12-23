@@ -21,6 +21,41 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertNil(feed.hasMore)
     }
 
+    func testLargestFirstKeepsArrivalOrderForEqualSizes() {
+        let rows: [(name: String, shown: UInt64, whole: UInt64)] = [
+            ("small", 65, 65), ("big", 6000, 6000), ("tie-a", 3400, 10), ("tie-b", 3400, 10),
+            ("tie-larger", 3400, 20),
+        ]
+        XCTAssertEqual(
+            rows.largestFirst { ($0.shown, $0.whole) }.map(\.name),
+            ["big", "tie-larger", "tie-a", "tie-b", "small"]
+        )
+    }
+
+    func testABundleWithNothingSafeInItTicksAllOfIt() throws {
+        let bundle = { (safe: String) in
+            try JSONDecoder().decode(DiskBundle.self, from: Data("""
+            {"name":"~/app","freed_bytes":30,"deletable_freed_bytes":10,"delete_paths":[\(safe)],
+             "members":[{"path":"/h/wt"},{"path":"/h/wt/target"},{"path":"/h/b"}]}
+            """.utf8))
+        }
+        let safe = try bundle("\"/h/b\"")
+        XCTAssertEqual(safe.tickPaths, ["/h/b"])
+        XCTAssertEqual(safe.tickFreedBytes, 10)
+        let none = try bundle("")
+        XCTAssertEqual(none.tickPaths, ["/h/wt", "/h/b"])
+        XCTAssertEqual(none.tickFreedBytes, 30)
+    }
+
+    func testDeletePlanDecodesBothOutcomes() throws {
+        let plans = try JSONDecoder().decode([DeletePlan].self, from: Data("""
+        [{"path":"/a","ok":true,"needs_force":true,"loses":["x"],"id":"1"},{"path":"/b","ok":false,"error":"no"}]
+        """.utf8))
+        XCTAssertEqual(plans[0].needsForce, true)
+        XCTAssertEqual(plans[0].loses, ["x"])
+        XCTAssertEqual(plans[1].error, "no")
+    }
+
     func testHistorySplitsAtMissingSamples() {
         let points = [0.0, 10.0, 3600.0].map { instant in
             HistoryPoint(date: Date(timeIntervalSince1970: instant), cpuPercent: 10,

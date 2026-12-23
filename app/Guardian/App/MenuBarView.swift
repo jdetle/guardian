@@ -10,6 +10,8 @@ struct MenuBarView: View {
     @State private var selected: Set<String> = []
     /// The worktree whose save is being worked out before asking about it.
     @State private var planningPath: String?
+    /// True while what a delete would lose is being worked out, before asking.
+    @State private var checkingDelete = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -476,28 +478,32 @@ struct MenuBarView: View {
 
     /// Ticked rows that are still in the list, without any that sit inside another.
     private func picked(from targets: [DiskTarget]) -> [DiskTarget] {
-        DiskTarget.withoutNested(targets.filter { $0.deletable && selected.contains($0.path) })
+        DiskTarget.withoutNested(targets.filter { selected.contains($0.path) })
     }
 
-    /// Everything found, in one scrolling list: stale bundles first (the longest untouched
-    /// at the top), then single folders Guardian deletes itself, then what needs its own
-    /// tool or a decision (a command to copy).
+    /// Everything found, in one scrolling list: stale bundles first, then worktrees with
+    /// unsaved work, then single folders, then what an ordinary delete
+    /// keeps (temp files, toolchains, Docker's disk). Everything can be ticked. Each group lists what frees the most first.
     @ViewBuilder
     private func targetList(_ report: DiskReport) -> some View {
-        let bundles = report.bundles
+        // By the size each row shows; a bundle's detail line still says how stale it is.
+        let bundles = report.bundles.largestFirst { ($0.tickFreedBytes, $0.freedBytes) }
         let members = bundles.flatMap(\.members)
         // Stale folders that can be deleted but need a look are offered one at a time.
-        let singles = members.filter { $0.deletable && !$0.regenerates } + report.targets.filter(\.deletable)
+        let singles = (members.filter { $0.deletable && !$0.regenerates } + report.targets.filter(\.deletable))
+            .largestFirst { ($0.freedBytes, $0.bytes) }
         // Worktrees held back only by unsaved work: one button commits it, pushes its
         // branch and then removes the worktree.
         let unsaved = (members + report.targets).filter(\.saveable)
+            .largestFirst { ($0.freedBytes, $0.bytes) }
         let manual = (members + report.targets).filter { !$0.deletable && !$0.saveable }
+            .largestFirst { ($0.freedBytes, $0.bytes) }
         let chosen = picked(from: members + report.targets)
         let old = Set(bundles.filter { $0.isOld && $0.isProject }.flatMap(\.deletePaths))
-        let canDelete = !singles.isEmpty || bundles.contains { !$0.deletePaths.isEmpty }
+        let canDelete = !members.isEmpty || !report.targets.isEmpty
 
         if canDelete {
-            Text((bundles.isEmpty ? "" : "Stale things come first, bundled by project. ")
+            Text((bundles.isEmpty ? "" : "Stale things come first, bundled by project; the largest lead each group. ")
                 + "Tick what to delete, then press Delete selected. Nothing is removed until you confirm.")
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -507,15 +513,12 @@ struct MenuBarView: View {
             .foregroundStyle(.secondary)
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(bundles.enumerated()), id: \.element.id) { index, bundle in
-                    if index == 0 || bundles[index - 1].heading != bundle.heading {
-                        listLabel(bundle.heading, first: index == 0)
-                    }
+                ForEach(bundles) { bundle in
                     bundleRow(bundle)
                 }
                 if !unsaved.isEmpty {
                     listLabel(
-                        "Unsaved work: Save & delete commits it, pushes its branch, then removes the worktree. It asks first.",
+                        "Unsaved work: Save & delete commits and pushes it first. Ticking deletes it without saving. Both ask first.",
                         first: bundles.isEmpty
                     )
                     ForEach(unsaved) { target in
@@ -532,7 +535,7 @@ struct MenuBarView: View {
                 }
                 if !manual.isEmpty {
                     listLabel(
-                        "Needs a command: Guardian does not delete these itself. Copy the command and run it in a terminal.",
+                        "Look closely: temp files, toolchains and other things Guardian deletes only when you tick them. You are told what goes before anything does.",
                         first: bundles.isEmpty && singles.isEmpty && unsaved.isEmpty
                     )
                     ForEach(manual) { target in
@@ -552,13 +555,17 @@ struct MenuBarView: View {
                     ? "No project has anything that both comes back on its own and has gone untouched for \(DiskTarget.oldDays) days. Tick rows yourself."
                     : "Ticks every bundle untouched for \(DiskTarget.oldDays) days or more: only what comes back on its own")
                 Spacer()
+                if checkingDelete {
+                    ProgressView()
+                        .controlSize(.small)
+                }
                 Button(chosen.isEmpty
                     ? "Delete selected…"
                     : "Delete \(chosen.count) selected (\(DiskTarget.sizeText(chosen.map(\.freedBytes).reduce(0, +))))…") {
-                    confirmDelete(chosen)
+                    beginDelete(chosen)
                 }
-                .disabled(chosen.isEmpty || !client.deletingPaths.isEmpty)
-                .help("Asks first. Deletes only what is safe: nothing git tracks, no worktree with uncommitted work. Each one is checked again at that moment.")
+                .disabled(chosen.isEmpty || checkingDelete || !client.deletingPaths.isEmpty)
+                .help("Checks each one again, then says what would be lost and asks before deleting anything")
             }
         }
     }
@@ -577,13 +584,13 @@ struct MenuBarView: View {
         if bundles > 0 { parts.append(plural(bundles, "stale bundle", "stale bundles")) }
         if unsaved > 0 { parts.append("\(unsaved) with unsaved work") }
         if singles > 0 { parts.append(plural(singles, "single folder", "single folders")) }
-        if manual > 0 { parts.append("\(manual) that need a command") }
+        if manual > 0 { parts.append("\(manual) to look at closely") }
         return parts.joined(separator: ", ") + ". Scroll for more."
     }
 
     /// A bundle as one row: ticking it ticks everything in it that can go without a look.
     private func bundleRow(_ bundle: DiskBundle) -> some View {
-        let paths = Set(bundle.deletePaths)
+        let paths = Set(bundle.tickPaths)
         let isOn = Binding(
             get: { !paths.isEmpty && paths.isSubset(of: selected) },
             set: { on in
@@ -596,16 +603,13 @@ struct MenuBarView: View {
                 ProgressView()
                     .controlSize(.small)
                     .frame(width: 16)
-            } else if paths.isEmpty {
-                // Nothing in it can go without a look: shown, not tickable.
-                Color.clear.frame(width: 16, height: 16)
             } else {
                 Toggle("Delete the stale folders of \(bundle.name)", isOn: isOn)
                     .toggleStyle(.checkbox)
                     .labelsHidden()
                     .disabled(!client.deletingPaths.isEmpty)
             }
-            Text(DiskTarget.sizeText(bundle.deletableFreedBytes))
+            Text(DiskTarget.sizeText(bundle.tickFreedBytes))
                 .font(.caption.monospacedDigit().weight(.medium))
                 .frame(width: 56, alignment: .trailing)
             VStack(alignment: .leading, spacing: 1) {
@@ -635,6 +639,11 @@ struct MenuBarView: View {
     }
 
     private func deletableRow(_ target: DiskTarget) -> some View {
+        tickableRow(target) { EmptyView() }
+    }
+
+    /// A row with a checkbox, ticked by a click anywhere on it, and `trailing` at its end.
+    private func tickableRow(_ target: DiskTarget, @ViewBuilder trailing: () -> some View) -> some View {
         let isOn = Binding(
             get: { selected.contains(target.path) },
             set: { on in
@@ -655,6 +664,7 @@ struct MenuBarView: View {
             targetText(target)
             Spacer(minLength: 0)
             finderButton(target)
+            trailing()
         }
         .padding(6)
         .background(Rectangle().fill(Color.primary.opacity(isOn.wrappedValue ? 0.12 : 0.05)))
@@ -666,12 +676,8 @@ struct MenuBarView: View {
 
     /// A worktree kept only by unsaved work, with the button that saves it and removes it.
     private func unsavedRow(_ target: DiskTarget) -> some View {
-        let busy = client.deletingPaths.contains(target.path) || planningPath == target.path
-        return HStack(alignment: .top, spacing: 8) {
-            targetText(target)
-            Spacer(minLength: 0)
-            finderButton(target)
-            if busy {
+        tickableRow(target) {
+            if planningPath == target.path {
                 ProgressView()
                     .controlSize(.small)
             } else {
@@ -683,8 +689,6 @@ struct MenuBarView: View {
                 .help("Commits its uncommitted files, pushes its branch, checks the remote has it, then removes the worktree")
             }
         }
-        .padding(6)
-        .background(Rectangle().fill(Color.primary.opacity(0.05)))
     }
 
     /// Work out what a save would do, then ask. Nothing is changed before the answer.
@@ -758,20 +762,15 @@ struct MenuBarView: View {
     }
 
     private func commandRow(_ target: DiskTarget) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            targetText(target)
-            Spacer(minLength: 0)
-            finderButton(target)
+        tickableRow(target) {
             Button(copiedPath == target.path ? "Copied" : "Copy") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(target.remove, forType: .string)
                 copiedPath = target.path
             }
             .controlSize(.small)
-            .help("Copy: \(target.remove)")
+            .help("Copy the command that does it by hand: \(target.remove)")
         }
-        .padding(6)
-        .background(Rectangle().fill(Color.primary.opacity(0.05)))
     }
 
     private func targetText(_ target: DiskTarget) -> some View {
@@ -808,38 +807,97 @@ struct MenuBarView: View {
         .help("Show in Finder")
     }
 
-    /// Ask before deleting. Cancel is the default button; the delete button is marked
-    /// destructive, so Return never deletes.
-    private func confirmDelete(_ targets: [DiskTarget]) {
+    /// Work out what deleting these would lose, then ask. Nothing is changed before the answer.
+    private func beginDelete(_ targets: [DiskTarget]) {
         guard !targets.isEmpty else { return }
-        // What needs a look is listed first, so it is never among the ones left unnamed.
-        let targets = targets.filter { !$0.regenerates } + targets.filter(\.regenerates)
+        checkingDelete = true
+        client.planDelete(targets) { plans in
+            checkingDelete = false
+            guard let plans else {
+                let alert = NSAlert()
+                alert.messageText = "Nothing was deleted"
+                alert.informativeText = "The check before deleting did not run. It needs guardian 0.18 or newer: bash scripts/install.sh"
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+                return
+            }
+            confirmDelete(targets, plans: Dictionary(plans.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first }))
+        }
+    }
+
+    /// Ask before deleting, naming everything that would be lost. Cancel is the default
+    /// button; the delete button is marked destructive, so Return never deletes.
+    private func confirmDelete(_ all: [DiskTarget], plans: [String: DeletePlan]) {
+        let possible = all.filter { plans[$0.path]?.ok == true }
+        let kept = all.filter { plans[$0.path]?.ok != true }
+        let isForced = { (target: DiskTarget) in plans[target.path]?.needsForce == true }
+        // What is lost for good is listed first, then what needs a look.
+        let forced = possible.filter(isForced)
+        let rest = possible.filter { !isForced($0) }
+        let targets = forced + rest.filter { !$0.regenerates } + rest.filter(\.regenerates)
         let total = DiskTarget.sizeText(targets.map(\.freedBytes).reduce(0, +))
+
+        var lines: [String] = []
+        for target in targets {
+            lines.append("\(target.sizeText)  \(target.displayPath)")
+            let loses = plans[target.path]?.loses ?? []
+            if !loses.isEmpty {
+                lines += loses.map { "    Loses \($0)" }
+            } else if !target.regenerates {
+                lines.append("    Look first: \(target.detailText)")
+            }
+        }
+        if !kept.isEmpty {
+            if !lines.isEmpty { lines.append("") }
+            lines.append("Will be kept:")
+            lines += kept.map { "\($0.displayPath)\n    \(plans[$0.path]?.error ?? "it could not be checked")" }
+        }
+
         let alert = NSAlert()
-        alert.alertStyle = targets.allSatisfy(\.regenerates) ? .informational : .warning
+        alert.accessoryView = Self.scrollingText(lines.joined(separator: "\n"))
+        guard !targets.isEmpty else {
+            alert.messageText = "None of these can be deleted right now"
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            return
+        }
+        alert.alertStyle = !forced.isEmpty ? .critical : targets.allSatisfy(\.regenerates) ? .informational : .warning
         alert.messageText = targets.count == 1
-            ? "Delete \(targets[0].what.lowercased()), freeing about \(total)?"
+            ? "Delete \(targets[0].what), freeing about \(total)?"
             : "Delete these \(targets.count) items, freeing about \(total)?"
-        var lines = targets.prefix(8).map { target in
-            "\(target.sizeText)  \(target.displayPath)" + (target.regenerates ? "" : "\n    Look first: \(target.detailText)")
-        }
-        if targets.count > 8 {
-            lines.append("…and \(targets.count - 8) more")
-        }
         var notes: [String] = []
-        if targets.contains(where: { $0.kind == "worktree" }) {
-            notes.append("Worktrees are removed with git worktree remove. Ignored files in them, such as .env files and installed dependencies, go with them; their branches stay.")
+        if !forced.isEmpty {
+            notes.append("\(forced.count == 1 ? "1 item is" : "\(forced.count) items are") normally kept. What each one loses is listed below, and it is not saved anywhere first.")
         }
-        notes.append("Each one is checked again first, and anything with unsaved work is kept. This cannot be undone.")
-        alert.informativeText = lines.joined(separator: "\n") + "\n\n" + notes.joined(separator: "\n\n")
+        if targets.contains(where: { $0.kind == "worktree" }) {
+            notes.append("Worktrees are removed with everything in them, such as .env files; their branches stay.")
+        }
+        notes.append("Anything that changes before it is deleted is kept. This cannot be undone.")
+        alert.informativeText = notes.joined(separator: "\n\n")
         alert.addButton(withTitle: "Cancel")
-        let delete = alert.addButton(withTitle: "Delete")
+        let delete = alert.addButton(withTitle: forced.isEmpty ? "Delete" : "Delete anyway")
         delete.hasDestructiveAction = true
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertSecondButtonReturn {
             selected.subtract(targets.map(\.path))
-            client.deleteTargets(targets)
+            let ids = forced.compactMap { target in plans[target.path]?.id.map { (target.path, $0) } }
+            client.deleteTargets(targets, forced: Dictionary(ids, uniquingKeysWith: { first, _ in first }))
         }
+    }
+
+    /// Text for a dialog that may be long: every item is named, and it scrolls.
+    private static func scrollingText(_ text: String) -> NSView {
+        let scroll = NSTextView.scrollableTextView()
+        let lines = CGFloat(text.split(separator: "\n", omittingEmptySubsequences: false).count)
+        scroll.frame = NSRect(x: 0, y: 0, width: 440, height: min(260, max(56, lines * 22)))
+        scroll.borderType = .lineBorder
+        if let view = scroll.documentView as? NSTextView {
+            view.string = text
+            view.isEditable = false
+            view.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            view.textContainerInset = NSSize(width: 4, height: 4)
+        }
+        return scroll
     }
 
     // MARK: - Queue

@@ -283,10 +283,24 @@ final class GuardianClient: ObservableObject {
         }
     }
 
+    /// Ask what deleting each target would lose (`guardian disk delete --plan`), as things
+    /// are now rather than when they were scanned. Changes nothing. `completion` runs on the
+    /// main queue; nil when the command gave no answer.
+    func planDelete(_ targets: [DiskTarget], completion: @escaping ([DeletePlan]?) -> Void) {
+        let executable = cliURL
+        let paths = targets.map(\.path)
+        deleteQueue.async {
+            let data = Self.run(executable, ["disk", "delete", "--plan", "--json"] + paths)
+            let plans = data.flatMap { try? JSONDecoder().decode([DeletePlan].self, from: $0) }
+            DispatchQueue.main.async { completion(plans?.count == paths.count ? plans : nil) }
+        }
+    }
+
     /// Delete scanned targets with `guardian disk delete`. The CLI re-checks each one first
-    /// (nothing git tracks, no uncommitted work in a worktree) and keeps what fails.
-    /// Call only after the person has confirmed.
-    func deleteTargets(_ targets: [DiskTarget]) {
+    /// (nothing git tracks, no uncommitted work in a worktree) and keeps what fails. Those in
+    /// `forced` (path to plan id) are deleted with what they hold, if they are still as they
+    /// were when that plan was made. Call only after the person has confirmed.
+    func deleteTargets(_ targets: [DiskTarget], forced: [String: String] = [:]) {
         let chosen = DiskTarget.withoutNested(targets)
         guard deletingPaths.isEmpty, !chosen.isEmpty else { return }
         deletingPaths = Set(chosen.map(\.path))
@@ -294,20 +308,18 @@ final class GuardianClient: ObservableObject {
         let executable = cliURL
         // Not the scan queue: a delete must not wait behind a scan that is running.
         deleteQueue.async {
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = ["disk", "delete", "--yes", "--json"] + chosen.map(\.path)
-            let out = Pipe()
-            process.standardOutput = out
-            process.standardError = FileHandle.nullDevice
+            let decode = { (data: Data?) in
+                data.flatMap { try? JSONDecoder().decode([DeleteResult].self, from: $0) } ?? []
+            }
             var results: [DeleteResult] = []
-            do {
-                try process.run()
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                results = (try? JSONDecoder().decode([DeleteResult].self, from: data)) ?? []
-            } catch {
-                results = []
+            let ordinary = chosen.map(\.path).filter { forced[$0] == nil }
+            if !ordinary.isEmpty {
+                results += decode(Self.run(executable, ["disk", "delete", "--yes", "--json"] + ordinary))
+            }
+            let force = chosen.map(\.path).filter { forced[$0] != nil }
+            if !force.isEmpty {
+                let ids = force.flatMap { ["--plan-id", forced[$0] ?? ""] }
+                results += decode(Self.run(executable, ["disk", "delete", "--force", "--yes", "--json"] + ids + force))
             }
             DispatchQueue.main.async {
                 self.deletingPaths = []

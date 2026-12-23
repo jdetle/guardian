@@ -7,7 +7,7 @@
 //! untouched.
 //!
 //! It also reports three things that fill a disk without being any of those: what is left
-//! in the temp folders, grouped by name (listed only, never deleted: something still running
+//! in the temp folders, grouped by name (deleted only when picked by name: something still running
 //! may own it), the space swap files take, and how free space changed between the last two
 //! scans, with how much of that change is in nothing it measures.
 //!
@@ -25,7 +25,9 @@
 //! Sizes are reported twice: what a folder occupies, and what deleting it would free. The
 //! two differ when its files are clones of files elsewhere, as a bun or pnpm install's are.
 
+mod force;
 mod save;
+pub use force::{force_delete, plan_force, ForcePlan};
 
 pub use save::{plan_save, save_worktree, SaveOptions, SavePlan, Saved};
 
@@ -58,7 +60,7 @@ pub enum Kind {
     /// A linked git worktree.
     Worktree,
     /// Files and folders left in a temp folder (`$TMPDIR`, `/private/tmp`), grouped by name.
-    /// Listed, never deleted by Guardian: something still running may own them.
+    /// Deleted only when a person picks them (`force`): something still running may own them.
     Temp,
 }
 
@@ -237,7 +239,7 @@ pub struct Report {
     /// not depend on either. Temp folders are part of it.
     pub listed_bytes: u64,
     /// What the temp targets occupy, and what deleting them would free. Not part of
-    /// `review_bytes`: Guardian lists them and never deletes them.
+    /// `review_bytes`: Guardian deletes them only when a person picks them.
     pub temp_bytes: u64,
     pub temp_freed_bytes: u64,
     /// What changed between the scan before and this one. `None` until two scans have
@@ -938,8 +940,8 @@ fn check_worktree(c: &mut Candidate, home: &Path) {
         branch: c.branch.clone(),
         locked: false,
     });
-    // A worktree outside the home folder is listed, with its command, but never deleted
-    // by Guardian (see `guard_path`).
+    // A worktree outside the home folder is listed, with its command, but deleted
+    // only by a forced delete (see `guard_path`).
     c.deletable = state.deletable && guard_path(&c.path, home).is_ok();
     c.safety = state.safety;
     c.note = Some(state.note);
@@ -1328,7 +1330,7 @@ fn showable_name(name: &str) -> bool {
 const TEMP_FOLDER: &str = "folder";
 const TEMP_FILE: &str = "file";
 /// A temp entry's note when it is a git checkout. Whether its work is saved is not looked
-/// into: Guardian does not delete it either way.
+/// into here: a forced delete says so before it is asked for.
 const TEMP_CHECKOUT: &str = "a git checkout, which may hold work saved nowhere else";
 
 /// Where the random ending that `mkdtemp` and `mktemp` give a name starts: after a
@@ -1494,9 +1496,9 @@ fn temp_group_remove(folder: &Path, stem: &[u8], shared: &[u8], home: &Path) -> 
 }
 
 const TEMP_COST_ONE: &str =
-    "something still running may be using it, so check first; Guardian never deletes temp files";
+    "something still running may be using it, so check first; Guardian deletes temp files only when you pick them";
 const TEMP_COST_MANY: &str =
-    "something still running may be using them, so check first; the command leaves git checkouts and any that hold something modified in the last day; Guardian never deletes temp files";
+    "something still running may be using them, so check first; the command leaves git checkouts and any that hold something modified in the last day; Guardian deletes temp files only when you pick them";
 
 // ---------------------------------------------------------------------------------------
 // Swap, and what changed between two scans
@@ -2595,7 +2597,7 @@ impl Bundle {
     pub fn detail_text(&self) -> String {
         let held_freed = human_size(self.freed_bytes.saturating_sub(self.deletable_freed_bytes));
         let now = match self.delete_paths.len() {
-            0 => "nothing in it can be deleted now".to_string(),
+            0 => "nothing in it can be deleted without a look".to_string(),
             1 => "1 folder can be deleted now".to_string(),
             n => format!("{n} folders can be deleted now"),
         };
@@ -2719,7 +2721,7 @@ impl Report {
         }
         if self.temp_bytes > 0 {
             out.push_str(&format!(
-                "Temp folders: {} more, which Guardian lists and never deletes.\n",
+                "Temp folders: {} more, which Guardian deletes only when you pick them.\n",
                 human_size(self.temp_freed_bytes)
             ));
         }
@@ -4641,6 +4643,118 @@ mod tests {
         assert!(load_index(&index_file(&s), &s.0).is_some());
     }
 
+    // --- forced deletes ---
+
+    fn force(s: &Scratch, rel: &str) -> (ForcePlan, Result<Deleted, String>) {
+        let roots = [s.path("tmp")];
+        let plan = plan_force(&s.path(rel), &s.0, &roots).unwrap();
+        let done = force_delete(&s.path(rel), &s.0, &roots, &plan.id);
+        (plan, done)
+    }
+
+    fn repo_with_worktree(s: &Scratch) {
+        s.file("code/app/a.txt", 10);
+        s.git("code/app", &["init", "-q"]);
+        s.git("code/app", &["add", "."]);
+        s.git("code/app", &["commit", "-qm", "a"]);
+        s.git("code/app", &["worktree", "add", "-q", "../wt", "-b", "side"]);
+    }
+
+    #[test]
+    fn a_forced_delete_says_what_goes_and_removes_a_worktree_with_unsaved_work() {
+        let s = Scratch::new("force-wt");
+        repo_with_worktree(&s);
+        s.file("code/wt/new.txt", 5);
+        s.git("code/app", &["worktree", "lock", "../wt"]);
+        assert!(delete_target(&s.path("code/wt"), &s.0).is_err(), "an ordinary delete keeps it");
+        let (plan, done) = force(&s, "code/wt");
+        assert!(plan.needs_force);
+        assert!(plan.loses.iter().any(|l| l.contains("new.txt")), "{:?}", plan.loses);
+        assert!(plan.loses.iter().any(|l| l.contains("locked")), "{:?}", plan.loses);
+        done.unwrap();
+        assert!(!s.path("code/wt").exists());
+        assert!(s.path("code/app/a.txt").exists());
+        assert!(git(&s.path("code/app"), &["rev-parse", "side"]).is_some(), "its branch stays");
+    }
+
+    #[test]
+    fn a_forced_delete_refuses_when_the_worktree_changed_after_asking() {
+        let s = Scratch::new("force-changed");
+        repo_with_worktree(&s);
+        s.file("code/wt/new.txt", 5);
+        let wt = s.path("code/wt");
+        let id = plan_force(&wt, &s.0, &[]).unwrap().id;
+        assert_eq!(plan_force(&wt, &s.0, &[]).unwrap().id, id, "the same state has the same id");
+        // The same file, edited: git status prints exactly what it did before.
+        s.file("code/wt/new.txt", 50);
+        assert!(force_delete(&wt, &s.0, &[], &id).unwrap_err().contains("changed"));
+        assert!(wt.join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_forced_delete_never_takes_a_main_checkout_or_an_unknown_folder() {
+        let s = Scratch::new("force-main");
+        repo_with_worktree(&s);
+        s.file("code/notes/n.txt", 5);
+        s.file("tmp/x/y.txt", 5);
+        let roots = [s.path("tmp")];
+        for rel in ["code/app", "code/notes", "code", "tmp", "tmp/x/y.txt", ""] {
+            assert!(plan_force(&s.path(rel), &s.0, &roots).is_err(), "{rel:?}");
+        }
+        assert!(plan_force(Path::new("/"), &s.0, &roots).is_err());
+    }
+
+    #[test]
+    fn a_forced_delete_removes_exactly_the_temp_entries_a_row_stands_for() {
+        let s = Scratch::new("force-temp");
+        s.file("tmp/run-AbC123/f", 10);
+        s.file("tmp/run-XyZ789/f", 10);
+        s.file("tmp/run-short/f", 10);
+        s.file("tmp/other/f", 10);
+        s.file("code/outside/f", 10);
+        std::os::unix::fs::symlink(s.path("code/outside"), s.path("tmp/run-Lnk456")).unwrap();
+        s.git("tmp/run-XyZ789", &["init", "-q"]);
+        let (plan, done) = force(&s, "tmp/run-*");
+        assert!(plan.loses.iter().any(|l| l.contains("git checkout") && l.contains("run-XyZ789")), "{:?}", plan.loses);
+        assert!(plan.loses.iter().any(|l| l.contains("2 of 2 changed")), "{:?}", plan.loses);
+        done.unwrap();
+        assert!(!s.path("tmp/run-AbC123").exists() && !s.path("tmp/run-XyZ789").exists());
+        for kept in ["tmp/run-short/f", "tmp/other/f", "tmp/run-Lnk456", "code/outside/f"] {
+            assert!(fs::symlink_metadata(s.path(kept)).is_ok(), "{kept}");
+        }
+        force(&s, "tmp/other").1.unwrap();
+        // A worktree whose repository is gone.
+        s.file("tmp/orphan/f", 10);
+        fs::write(s.path("tmp/orphan/.git"), "gitdir: /nonexistent/.git/worktrees/orphan").unwrap();
+        force(&s, "tmp/orphan").1.unwrap();
+        assert!(!s.path("tmp/orphan").exists());
+        assert!(!s.path("tmp/other").exists());
+        assert!(plan_force(&s.path("tmp/run-Lnk456"), &s.0, &[s.path("tmp")]).is_err(), "never a symlink");
+    }
+
+    #[test]
+    fn a_forced_delete_empties_caches_that_have_their_own_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("force-cache");
+        // Go makes its module cache read-only.
+        s.file("go/pkg/mod/m/f.go", 10);
+        fs::set_permissions(s.path("go/pkg/mod/m"), fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(delete_target(&s.path("go/pkg/mod"), &s.0).is_err());
+        force(&s, "go/pkg/mod").1.unwrap();
+        assert!(!s.path("go/pkg/mod").exists());
+        // The Hugging Face sign-in sits beside the models.
+        s.file(".cache/huggingface/hub/model", 10);
+        s.file(".cache/huggingface/token", 10);
+        force(&s, ".cache/huggingface").1.unwrap();
+        assert!(!s.path(".cache/huggingface/hub").exists());
+        assert!(s.path(".cache/huggingface/token").exists());
+        s.file(".rustup/toolchains/stable/bin/rustc", 10);
+        let (plan, done) = force(&s, ".rustup/toolchains");
+        assert!(plan.loses[0].contains("cargo"));
+        done.unwrap();
+        assert!(!s.path(".rustup/toolchains").exists());
+    }
+
     // --- temp folders ---
 
     /// Scan options that list what is in the scratch home's `tmp` folder.
@@ -4662,8 +4776,8 @@ mod tests {
         temp_listed(report).iter().map(|t| t.path.clone()).collect()
     }
 
-    const WARN_ONE: &str = "something still running may be using it, so check first; Guardian never deletes temp files";
-    const WARN_MANY: &str = "something still running may be using them, so check first; the command leaves git checkouts and any that hold something modified in the last day; Guardian never deletes temp files";
+    const WARN_ONE: &str = "something still running may be using it, so check first; Guardian deletes temp files only when you pick them";
+    const WARN_MANY: &str = "something still running may be using them, so check first; the command leaves git checkouts and any that hold something modified in the last day; Guardian deletes temp files only when you pick them";
 
     /// The command listed beside several temp entries in `~/tmp` named `stem` and a
     /// random ending; `stem` as a regular expression.
@@ -4782,7 +4896,7 @@ mod tests {
         let all: u64 = temp_listed(&report).iter().map(|t| t.bytes).sum();
         assert_eq!((report.temp_bytes, report.temp_freed_bytes), (all, all));
         assert_eq!((report.review_bytes, report.regenerates_bytes), (0, 0));
-        assert!(report.render().contains("\nTemp folders: 1 MB more, which Guardian lists and never deletes.\n"));
+        assert!(report.render().contains("\nTemp folders: 1 MB more, which Guardian deletes only when you pick them.\n"));
 
         // The size floor is for the entries together: each of the three is under this one.
         let floor = Options {
@@ -5428,7 +5542,7 @@ mod tests {
         );
         assert!(text.contains(&format!("$ {}\n", group_command("run-"))), "{text}");
         assert!(text.contains("\nFound: 0 MB that comes back on its own, 0 MB to look at first.\n"), "{text}");
-        assert!(text.contains("\nTemp folders: 1 MB more, which Guardian lists and never deletes.\n"), "{text}");
+        assert!(text.contains("\nTemp folders: 1 MB more, which Guardian deletes only when you pick them.\n"), "{text}");
 
         // A saved scan says the change with the scan it belongs to, not under the free
         // space of this moment.
