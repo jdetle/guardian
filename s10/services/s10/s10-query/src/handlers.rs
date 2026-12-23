@@ -1405,13 +1405,7 @@ pub async fn funnel(
         .store
         .funnel(tenant, &steps, window_hours, from_ms, to_ms)
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "funnel query failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "query_failed", "detail": e.to_string() })),
-            )
-        })?;
+        .map_err(|e| store_error("funnel", e))?;
 
     let start = counts.first().copied().unwrap_or(0);
     let step_rows: Vec<Value> = steps
@@ -1528,13 +1522,7 @@ pub async fn retention(
             to_ms,
         })
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "retention query failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "query_failed", "detail": e.to_string() })),
-            )
-        })?;
+        .map_err(|e| store_error("retention", e))?;
 
     let period_labels: Vec<i64> = (0..periods).collect();
     let cohort_rows: Vec<Value> = cohorts
@@ -1673,13 +1661,7 @@ pub async fn stickiness(
             to_ms,
         })
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "stickiness query failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "query_failed", "detail": e.to_string() })),
-            )
-        })?;
+        .map_err(|e| store_error("stickiness", e))?;
 
     // Derive scalars from the histogram so the store stays a thin SQL layer.
     // Unix day zero is Thursday, three days after the Monday boundary.
@@ -2165,6 +2147,11 @@ fn is_statement_timeout(e: &anyhow::Error) -> bool {
 }
 
 fn db_error(e: anyhow::Error) -> (StatusCode, Json<Value>) {
+    store_error("admin", e)
+}
+
+/// Log a failed read and map it to a response. `report` names it in the log.
+fn store_error(report: &str, e: anyhow::Error) -> (StatusCode, Json<Value>) {
     let msg = e.to_string();
     // Whitelist rejections from attr_path_to_sql are caller errors, not DB faults.
     if msg.contains("attribute filter") {
@@ -2174,7 +2161,7 @@ fn db_error(e: anyhow::Error) -> (StatusCode, Json<Value>) {
         );
     }
     if is_statement_timeout(&e) {
-        tracing::warn!(error = %format!("{e:#}"), "admin query timed out");
+        tracing::warn!(error = %format!("{e:#}"), "{report} query timed out");
         return (
             StatusCode::GATEWAY_TIMEOUT,
             Json(json!({
@@ -2184,7 +2171,7 @@ fn db_error(e: anyhow::Error) -> (StatusCode, Json<Value>) {
         );
     }
     // `{e:#}` keeps the cause chain: the top context alone names only the step.
-    tracing::error!(error = %format!("{e:#}"), "admin query failed");
+    tracing::error!(error = %format!("{e:#}"), "{report} query failed");
     (
         StatusCode::BAD_GATEWAY,
         Json(json!({ "error": "query_failed", "detail": msg })),
