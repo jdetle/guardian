@@ -1240,3 +1240,128 @@ async fn reports_site_paths_sessions_and_fallback() {
     assert!(!blog.to_string().contains("original"));
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn separates_automation_replays_and_uncertain_visits() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let site = "example";
+    for wave in 0..2 {
+        for n in 0..5 {
+            let id = format!("wave-{wave}-{n}");
+            let data = json!({"context":{"pathname":format!("/{}",n%3),"referrer":"$direct"},"identity":{"anonymous_id":id,"session_id":id}});
+            db.store
+                .insert_raw(&row(
+                    site,
+                    &id,
+                    "page",
+                    at(1) + wave * 10000 + n * 120,
+                    data,
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    for (id, kind, minute, data) in [
+        (
+            "bot",
+            "page",
+            2,
+            json!({"context":{"pathname":"/a","user_agent":"Googlebot/1"},"identity":{"session_id":"bot","anonymous_id":"bot"}}),
+        ),
+        (
+            "auto",
+            "page",
+            2,
+            json!({"context":{"pathname":"/a","user_agent":"HeadlessChrome/130"},"identity":{"session_id":"auto","anonymous_id":"auto"}}),
+        ),
+        (
+            "tag",
+            "page",
+            2,
+            json!({"attributes":{"traffic_type":"automation"}}),
+        ),
+        ("anonymous", "page", 2, json!({"context":{"pathname":"/a"}})),
+        (
+            "start",
+            "page",
+            2,
+            json!({"context":{"pathname":"/a"},"identity":{"session_id":"s","anonymous_id":"a"}}),
+        ),
+        (
+            "end",
+            "page",
+            3,
+            json!({"context":{"pathname":"/b"},"identity":{"session_id":"s","anonymous_id":"a"}}),
+        ),
+        (
+            "bad",
+            "event",
+            4,
+            json!({"name":"read","identity":{"session_id":"bot","anonymous_id":"bot"}}),
+        ),
+        (
+            "good",
+            "event",
+            4,
+            json!({"name":"read","identity":{"session_id":"s","anonymous_id":"a"}}),
+        ),
+    ] {
+        db.store
+            .insert_raw(&row(site, id, kind, at(minute), data))
+            .await
+            .unwrap();
+    }
+    for minute in [5, 60] {
+        let mut record = row(
+            site,
+            &format!("vendor{minute}"),
+            "page",
+            at(minute),
+            json!({"body":{"$insert_id":"vendor","$time":at(3)/1000,"$session_id":"external"}}),
+        );
+        record.source = "posthog".into();
+        db.store.insert_raw(&record).await.unwrap();
+    }
+    let report = db
+        .store
+        .site_report(site, at(0), at(6), "read", 60)
+        .await
+        .unwrap();
+    for (key, n) in [
+        ("likely", 2),
+        ("unknown", 2),
+        ("bot", 1),
+        ("automation", 2),
+        ("suspected", 10),
+        ("replay", 1),
+    ] {
+        assert_eq!(report["traffic"][key]["pages"], n, "{key}");
+    }
+    assert_eq!(report["pages"], 4);
+    assert_eq!(report["ids"], 1);
+    assert_eq!(report["sessions"], 2);
+    assert_eq!(report["goals"], 1);
+    let steps = vec!["page:/a".into(), "read".into()];
+    assert_eq!(
+        db.store
+            .funnel(site, &steps, 24, at(0), at(6))
+            .await
+            .unwrap(),
+        vec![1, 1]
+    );
+    let later = db
+        .store
+        .site_report(site, at(6), at(100), "read", 60)
+        .await
+        .unwrap();
+    assert_eq!(later["pages"], 0);
+    let single = db
+        .store
+        .site_report(site, at(0), at(1) + 5000, "", 60)
+        .await
+        .unwrap();
+    assert_eq!(single["traffic"]["unknown"]["pages"], 5);
+    db.cleanup().await;
+}

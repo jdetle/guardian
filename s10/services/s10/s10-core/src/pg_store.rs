@@ -19,12 +19,38 @@ use crate::store::{
 
 const TRAFFIC: &str = include_str!("traffic.sql");
 
-// Preserve direct access to the original raw envelope for diagnostics.
-fn report_source(q: &EnvelopeQuery) -> (&'static str, &'static str) {
+// Apply the evidence rules to one bounded tenant window before filtering
+// paths or events, so a drill-down cannot change the session classification.
+fn traffic_query(
+    tenant: Option<&str>,
+    from: Option<i64>,
+    to: Option<i64>,
+    events: Option<Vec<String>>,
+) -> QueryBuilder<'static, Postgres> {
+    let mut qb = QueryBuilder::new("WITH bounds AS (SELECT ");
+    qb.push_bind(tenant.map(str::to_owned))
+        .push("::text AS account, ")
+        .push_bind(from.map(ms_to_dt))
+        .push("::timestamptz AS start_at, ")
+        .push_bind(to.map(ms_to_dt))
+        .push("::timestamptz AS end_at, ")
+        .push_bind(events)
+        .push("::text[] AS events), ");
+    qb.push("times AS (SELECT account, coalesce(start_at,'-infinity') AS lo, coalesce(end_at,'infinity') AS hi, events FROM bounds)");
+    qb.push(TRAFFIC);
+    qb
+}
+
+fn report_query(q: &EnvelopeQuery) -> (QueryBuilder<'static, Postgres>, &'static str) {
     if q.report_only {
-        (TRAFFIC, "audience")
+        let events =
+            (q.kind.as_deref() == Some("page")).then(|| vec!["navigation.viewed".to_owned()]);
+        (
+            traffic_query(q.tenant_id.as_deref(), q.from_ms, q.to_ms, events),
+            "audience",
+        )
     } else {
-        ("", "raw_envelopes")
+        (QueryBuilder::new(""), "raw_envelopes")
     }
 }
 
@@ -352,7 +378,7 @@ impl RawStore for PostgresRawStore {
         // `unit` is one of three fixed words, never caller text.
         let unit = time_bucket_unit(bucket);
         let sql = format!(
-            "{TRAFFIC} SELECT
+            "WITH times AS (SELECT $1::text AS account,$2::timestamptz AS lo,$3::timestamptz AS hi,ARRAY[]::text[] AS events) {TRAFFIC} SELECT
                 EXTRACT(EPOCH FROM date_trunc('{unit}', ingested_at))::bigint * 1000 AS t,
                 count(*)::bigint AS c
              FROM journey_signals
@@ -451,8 +477,7 @@ impl RawStore for PostgresRawStore {
     }
 
     async fn query_envelopes(&self, q: &EnvelopeQuery) -> anyhow::Result<Vec<EnvelopeRow>> {
-        let (prefix, source) = report_source(q);
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(prefix);
+        let (mut qb, source) = report_query(q);
         qb.push(
             "SELECT tenant_id, signal_id, kind, \
              floor(EXTRACT(EPOCH FROM ingested_at)*1000)::bigint AS ingested_at_ms, \
@@ -611,11 +636,11 @@ impl RawStore for PostgresRawStore {
             GroupBy::Day => "to_char(date_trunc('day', ingested_at), 'YYYY-MM-DD')",
             GroupBy::Category => "coalesce(envelope->>'category', '')",
         };
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(report_source(q).0);
+        let (mut qb, source) = report_query(q);
         qb.push("SELECT ")
             .push(group_expr)
             .push(" AS k, count(*)::bigint AS c FROM ")
-            .push(report_source(q).1);
+            .push(source);
         push_filters(&mut qb, q)?;
         qb.push(" GROUP BY 1 ORDER BY c DESC, k ASC LIMIT ")
             .push_bind(q.limit.clamp(1, MAX_QUERY_LIMIT));
@@ -659,7 +684,16 @@ impl RawStore for PostgresRawStore {
         to_ms: i64,
         limit: i64,
     ) -> anyhow::Result<Vec<GroupCount>> {
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(TRAFFIC);
+        let mut qb = traffic_query(
+            Some(tenant),
+            Some(from_ms),
+            Some(to_ms),
+            match kind {
+                "page" => Some(vec!["navigation.viewed".to_owned()]),
+                "event" => Some(Vec::new()),
+                _ => None,
+            },
+        );
         qb.push("SELECT ");
         // The dim expression is either a fixed allowlisted fragment or a bound
         // key under a fixed `attributes`/`context` root. Caller text is never
@@ -887,7 +921,12 @@ impl RawStore for PostgresRawStore {
         // Native pages and named events are separate namespaces. Keep the
         // event-only plan cheap, including for legacy event names like page_view.
         let pages = steps.iter().any(|s| s.starts_with("page:/"));
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(TRAFFIC);
+        let mut qb = traffic_query(
+            Some(tenant),
+            Some(from_ms),
+            Some(to_ms),
+            Some(steps.to_vec()),
+        );
         qb.push(
             ", base AS (SELECT coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),              'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid, ",
         );
@@ -978,6 +1017,7 @@ impl RawStore for PostgresRawStore {
             .execute(&mut *tx)
             .await?;
         let report = sqlx::query_scalar(concat!(
+            "WITH times AS (SELECT $1::text AS account,$2::timestamptz AS lo,$3::timestamptz AS hi,ARRAY['navigation.viewed','web_vitals',$4]::text[] AS events)",
             include_str!("traffic.sql"),
             include_str!("site.sql")
         ))

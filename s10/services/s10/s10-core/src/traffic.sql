@@ -1,7 +1,18 @@
 -- One projection for page reports, drill-downs, suggestions and funnels.
 -- Retain the exact original signals for diagnostics. Match the old relay by
 -- tenant, service and name so unrelated navigation events are unaffected.
-WITH classified AS NOT MATERIALIZED (
+, inputs AS NOT MATERIALIZED (
+ SELECT r.*, CASE WHEN source='posthog' AND kind IN ('page','event')
+     AND envelope#>>'{body,$time}' ~ '^[0-9]{10}([.][0-9]{1,9})?$'
+     AND nullif(envelope#>>'{body,$insert_id}','') IS NOT NULL
+   THEN least(ingested_at,to_timestamp((envelope#>>'{body,$time}')::double precision))
+   ELSE ingested_at END AS observed
+ FROM raw_envelopes r CROSS JOIN times b
+ WHERE (b.account IS NULL OR r.tenant_id=b.account)
+   AND r.ingested_at >= b.lo AND r.ingested_at < b.hi + interval '48 hours'
+   AND (b.events IS NULL OR kind IN ('page','bug') OR
+        (kind='event' AND (cardinality(b.events)=0 OR envelope->>'name'=ANY(b.events))))
+), classified AS NOT MATERIALIZED (
  SELECT *,
    CASE WHEN tenant_id='agentdds' AND kind='event' AND envelope->>'name'='navigation.viewed'
      AND envelope#>>'{resource,service_name}'='agentdds-web'
@@ -61,24 +72,85 @@ WITH classified AS NOT MATERIALIZED (
        ('lovelace','01MAHZ0GXXYBZ1S3WDN21BD0ZP')
      )
      ELSE false END AS is_test
- FROM raw_envelopes
-), traffic AS NOT MATERIALIZED (
- SELECT tenant_id,ingested_at,signal_id,source,source_event_id,received_via,old_path,is_test,
+ FROM inputs CROSS JOIN times
+ WHERE observed>=lo AND observed<hi
+), facts AS MATERIALIZED (
+ SELECT tenant_id,signal_id,observed,ingested_at AS received,
    CASE WHEN old_path IS NOT NULL THEN 'page' ELSE kind END AS kind,
+   old_path,source,source_event_id,received_via,envelope,original_session,is_test,
+   coalesce(nullif(envelope#>>'{identity,session_id}',''),original_session) AS sid,
+   coalesce('u:'||nullif(envelope#>>'{identity,distinct_id}',''),
+            'a:'||nullif(envelope#>>'{identity,anonymous_id}','')) AS uid,
+   CASE WHEN source='posthog' AND kind IN ('page','event') THEN nullif(envelope#>>'{body,$insert_id}','') END AS insert_id,
+   coalesce(old_path,split_part(split_part(coalesce(nullif(envelope#>>'{context,pathname}',''),
+      nullif(envelope#>>'{context,current_url}',''),envelope#>>'{attributes,pathname}',envelope->>'name'),'?',1),'#',1)) AS route,
+   concat_ws(' ',envelope#>>'{context,user_agent}',envelope#>>'{context,browser}',
+     CASE WHEN source='posthog' THEN concat_ws(' ',envelope#>>'{body,$raw_user_agent}',envelope#>>'{body,$browser}') END) AS agent
+ FROM classified
+), ranked AS MATERIALIZED (
+ -- Sort narrow keys, never full vendor payloads. Raw signal IDs are unique
+ -- per tenant, whereas a vendor insert ID survives multiple pull retries.
+ SELECT tenant_id,signal_id,kind,observed,sid,uid,route,
+   CASE WHEN is_test THEN 'test'
+    WHEN insert_id IS NOT NULL AND row_number() OVER (
+       PARTITION BY tenant_id,kind,coalesce('i:'||insert_id,'s:'||signal_id),is_test
+       ORDER BY received,signal_id)>1 THEN 'replay'
+    WHEN kind IN ('page','event') AND (
+      lower(envelope#>>'{attributes,traffic_type}') IN ('bot','crawler')
+      OR agent ~* '(googlebot|bingbot|duckduckbot|applebot|[a-z0-9_-]+bot([ /;)]|$)|(^|[^a-z])bot([^a-z]|$)|spider|crawler|facebookexternalhit|bytespider|slurp)'
+      OR (kind='page' AND route ~* '(^|/)(robots[.]txt|sitemap[^/]*[.]xml)([.]gz)?$')) THEN 'bot'
+    WHEN kind IN ('page','event') AND (
+      lower(envelope#>>'{attributes,traffic_type}') IN ('automation','automated','monitor','headless')
+      OR lower(envelope#>>'{attributes,webdriver}')='true'
+      OR agent ~* '(headless|playwright|puppeteer|selenium|lighthouse|uptimerobot|pingdom|synthetic|curl/|python-requests/|wget/|go-http-client/)')
+      THEN 'automation' END AS reason,
+   envelope#>>'{context,referrer}'='$direct' AS direct
+ FROM facts
+), arrivals AS (
+ SELECT *, observed-lag(observed) OVER (PARTITION BY tenant_id ORDER BY observed,signal_id) AS gap
+ FROM ranked WHERE kind='page' AND reason IS NULL AND direct AND uid IS NOT NULL AND sid IS NOT NULL
+), batches AS (
+ SELECT *, sum((gap IS NULL OR gap>interval '1 second')::int) OVER
+    (PARTITION BY tenant_id ORDER BY observed,signal_id) AS batch FROM arrivals
+), waves AS (
+ -- Require a repeat of the same route mix, not simply a busy second.
+ SELECT tenant_id,batch,min(observed) AS t,array_agg(route ORDER BY route) AS pattern
+ FROM batches GROUP BY tenant_id,batch
+ HAVING count(*) BETWEEN 5 AND 50 AND count(DISTINCT route)>=3
+    AND count(*)=count(DISTINCT uid) AND count(*)=count(DISTINCT sid)
+    AND max(observed)-min(observed)<=interval '2 seconds'
+), repeated AS (
+ SELECT tenant_id,batch FROM (
+    SELECT *, t-lag(t) OVER w AS prev, lead(t) OVER w-t AS following FROM waves
+    WINDOW w AS (PARTITION BY tenant_id,pattern ORDER BY t)
+ ) w WHERE prev<=interval '60 seconds' OR following<=interval '60 seconds'
+), suspicious AS (
+ SELECT tenant_id,signal_id FROM batches JOIN repeated USING (tenant_id,batch)
+), visits AS (
+ SELECT tenant_id,sid,
+   CASE WHEN bool_or(reason='bot') THEN 'bot'
+        WHEN bool_or(reason='automation') THEN 'automation'
+        WHEN bool_or(s.signal_id IS NOT NULL) THEN 'suspected'
+        WHEN count(DISTINCT route)>=2 AND max(observed)-min(observed)>=interval '3 seconds'
+          AND max(observed)-min(observed)<=interval '24 hours' THEN 'likely'
+        ELSE 'unknown' END AS label
+ FROM ranked r LEFT JOIN suspicious s USING (tenant_id,signal_id)
+ WHERE kind='page' AND sid IS NOT NULL AND (reason IS NULL OR reason IN ('bot','automation'))
+ GROUP BY tenant_id,sid
+), scored AS NOT MATERIALIZED (
+ SELECT f.*, f.observed AS ingested_at,
+    CASE WHEN r.reason IN ('test','replay') THEN r.reason WHEN v.label IN ('bot','automation','suspected') THEN v.label ELSE coalesce(r.reason,v.label,'unknown') END AS audience_class
+ FROM facts f JOIN ranked r USING (tenant_id,signal_id)
+ LEFT JOIN visits v ON f.tenant_id=v.tenant_id AND f.sid=v.sid AND f.kind IN ('page','event')
+), traffic AS NOT MATERIALIZED (
+ SELECT tenant_id,ingested_at,signal_id,source,source_event_id,received_via,old_path,is_test,kind,audience_class,
    CASE WHEN old_path IS NOT NULL THEN envelope || jsonb_build_object(
       'kind','page','name','$pageview','context',jsonb_build_object('pathname',old_path))
      WHEN original_session IS NOT NULL THEN envelope || jsonb_build_object('identity',
         (CASE WHEN jsonb_typeof(envelope->'identity')='object' THEN envelope->'identity' ELSE '{}'::jsonb END)
         || jsonb_build_object('session_id',original_session))
      ELSE envelope END AS envelope
- FROM classified
-), audience AS NOT MATERIALIZED (SELECT * FROM traffic WHERE NOT is_test),
--- Path and visitor queries need neither rewritten session IDs nor a copy
--- of each JSON payload. Keep kind indexable on both sides of the union.
-journey_signals AS NOT MATERIALIZED (
- SELECT tenant_id,ingested_at,signal_id,source,received_via,kind,envelope
- FROM classified WHERE NOT is_test AND old_path IS NULL
- UNION ALL
- SELECT tenant_id,ingested_at,signal_id,source,received_via,kind,envelope
- FROM traffic WHERE tenant_id='agentdds' AND NOT is_test AND old_path IS NOT NULL
-)
+ FROM scored
+), audience AS NOT MATERIALIZED (
+ SELECT * FROM traffic WHERE audience_class IN ('likely','unknown')
+), journey_signals AS NOT MATERIALIZED (SELECT * FROM audience)

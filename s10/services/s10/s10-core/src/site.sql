@@ -1,7 +1,7 @@
 -- One tenant, half-open ingestion window. Never export identity keys.
 , sample AS MATERIALIZED (
  SELECT ingested_at AS t, CASE WHEN old_path IS NULL THEN kind ELSE 'page' END AS kind,
-   old_path, signal_id, envelope->>'name' AS name, is_test,
+   old_path, signal_id, envelope->>'name' AS name, is_test, audience_class,
    coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),
             'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid,
    coalesce(nullif(envelope#>>'{identity,session_id}',''),original_session) AS sid,
@@ -13,10 +13,10 @@
    coalesce(envelope#>>'{context,user_agent}','') ~* '(bot|crawler|spider|headless|synthetic)' AS robot,
    coalesce(envelope#>>'{bug,message}', '') || ' ' || coalesce(envelope->>'name','') AS title,
    coalesce(source,'own') AS source
- FROM classified WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
+ FROM scored WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
  AND (kind IN ('page','bug') OR (kind='event' AND envelope->>'name' IN ('navigation.viewed','web_vitals',$4)))
 ), records AS MATERIALIZED (
- SELECT * FROM sample WHERE NOT is_test
+ SELECT * FROM sample WHERE audience_class IN ('likely','unknown')
 ), normalized AS (
  SELECT *, CASE WHEN url ~* '^(https?://[^/]+)?/' OR url ~* '^https?://'
    THEN coalesce(nullif(regexp_replace(regexp_replace(url,'[?#].*$',''),'(?i)^https?://[^/]*',''),''),'/')
@@ -64,6 +64,9 @@ SELECT jsonb_build_object(
  'pages',count(*),'ids',count(DISTINCT uid),'identified',count(uid),
  'last',floor(extract(epoch FROM max(t))*1000),
  'legacyPages',count(old_path),
+ 'traffic',(SELECT jsonb_object_agg(label,jsonb_build_object('pages',n,'ids',ids,'sessions',sessions))
+   FROM (SELECT audience_class AS label,count(*) AS n,count(DISTINCT uid) AS ids,count(DISTINCT sid) AS sessions
+         FROM sample WHERE kind='page' GROUP BY audience_class) c),
  'excludedTests',(SELECT count(*) FROM sample WHERE kind='page' AND is_test),
  'currentPages',count(*) FILTER (WHERE current_tracking),
  'currentIdentified',count(uid) FILTER (WHERE current_tracking),
