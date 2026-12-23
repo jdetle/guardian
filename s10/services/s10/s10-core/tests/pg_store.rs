@@ -1092,6 +1092,25 @@ async fn reports_site_paths_sessions_and_fallback() {
     assert_eq!(report["navigation"], 0);
     assert!(!report.to_string().contains("private"));
     assert!(!report.to_string().contains("secret"));
+    for (id, path) in [
+        ("plain", "/sitemap.txt"),
+        ("news", "https://example.org/news-sitemap.xml?lang=en"),
+        ("post", "/writing-a-sitemap"),
+    ] {
+        let data = json!({"identity":{"session_id":id},"context":{"current_url":path}});
+        db.store
+            .insert_raw(&row("acme", id, "page", at(6), data))
+            .await
+            .unwrap();
+    }
+    let crawls = db
+        .store
+        .site_report("acme", at(5), at(7), "read", 60)
+        .await
+        .unwrap();
+    assert_eq!(crawls["traffic"]["bot"]["pages"], 3);
+    assert_eq!(crawls["pages"], 1);
+    assert_eq!(crawls["sessions"], 1);
     let other = db
         .store
         .site_report("other", at(0), at(6), "read", 60)

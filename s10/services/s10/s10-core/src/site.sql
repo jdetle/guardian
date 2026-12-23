@@ -10,7 +10,6 @@
             CASE WHEN envelope->>'name' LIKE '/%' THEN envelope->>'name' END) AS url,
    envelope#>>'{context,referrer}' AS ref,
    lower(substring(envelope#>>'{context,current_url}' from '(?i)^https?://([^/?#:]+)')) AS host,
-   coalesce(envelope#>>'{context,user_agent}','') ~* '(bot|crawler|spider|headless|synthetic)' AS robot,
    coalesce(envelope#>>'{bug,message}', '') || ' ' || coalesce(envelope->>'name','') AS title,
    coalesce(source,'own') AS source
  FROM scored WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
@@ -31,14 +30,12 @@
  -- remain part of page totals but could never carry a visit ID.
  SELECT *, old_path IS NULL AND CASE WHEN $1='automate-ethically' THEN t >= timestamptz '2026-12-23 17:24:28+00'
    WHEN $1='lovelace' THEN t >= timestamptz '2026-12-23 17:25:15+00' ELSE true END AS current_tracking,
-   CASE WHEN robot OR name LIKE 'synthetic.%' THEN 'Automation'
-   WHEN path ~* '^/verify(/|$)' THEN 'Verification'
-   WHEN path ~* 'sitemap|^/robots[.]txt$' THEN 'Crawlers'
+   CASE WHEN path ~* '^/verify(/|$)' THEN 'Verification'
    WHEN path='(unknown)' THEN 'Unknown' ELSE 'Content' END AS segment
  FROM normalized
 ), activity AS (
  SELECT sid,t,path,domain,segment,signal_id,false AS goal
- FROM pages WHERE sid IS NOT NULL AND segment NOT IN ('Automation','Crawlers')
+ FROM pages WHERE sid IS NOT NULL
  UNION ALL
  SELECT sid,t,NULL,NULL,NULL,signal_id,true FROM records
  WHERE kind='event' AND name=$4 AND sid IS NOT NULL

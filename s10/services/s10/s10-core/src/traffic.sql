@@ -98,7 +98,7 @@
     WHEN kind IN ('page','event') AND (
       lower(envelope#>>'{attributes,traffic_type}') IN ('bot','crawler')
       OR agent ~* '(googlebot|bingbot|duckduckbot|applebot|[a-z0-9_-]+bot([ /;)]|$)|(^|[^a-z])bot([^a-z]|$)|spider|crawler|facebookexternalhit|bytespider|slurp)'
-      OR (kind='page' AND route ~* '(^|/)(robots[.]txt|sitemap[^/]*[.]xml)([.]gz)?$')) THEN 'bot'
+      OR (kind='page' AND route ~* '(^|/)(robots[.]txt|([^/]+[-_])?sitemap[^/]*[.](xml|txt))([.]gz)?$')) THEN 'bot'
     WHEN kind IN ('page','event') AND (
       lower(envelope#>>'{attributes,traffic_type}') IN ('automation','automated','monitor','headless')
       OR lower(envelope#>>'{attributes,webdriver}')='true'
