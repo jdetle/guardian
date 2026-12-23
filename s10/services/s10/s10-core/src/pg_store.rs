@@ -17,6 +17,17 @@ use crate::store::{
     TENANT_COUNT_WINDOW_MS,
 };
 
+const TRAFFIC: &str = include_str!("traffic.sql");
+
+// Preserve direct access to the original raw envelope for diagnostics.
+fn report_source(q: &EnvelopeQuery) -> (&'static str, &'static str) {
+    if q.report_only {
+        (TRAFFIC, "audience")
+    } else {
+        ("", "raw_envelopes")
+    }
+}
+
 // The same normalized path powers suggestions and matching. Never expose
 // a URL query or fragment through the page_path dimension.
 const PAGE_PATH: &str = r#"coalesce(nullif(regexp_replace(
@@ -341,10 +352,10 @@ impl RawStore for PostgresRawStore {
         // `unit` is one of three fixed words, never caller text.
         let unit = time_bucket_unit(bucket);
         let sql = format!(
-            "SELECT
+            "{TRAFFIC} SELECT
                 EXTRACT(EPOCH FROM date_trunc('{unit}', ingested_at))::bigint * 1000 AS t,
                 count(*)::bigint AS c
-             FROM raw_envelopes
+             FROM audience
              WHERE tenant_id = $1
                AND kind = 'event'
                AND ingested_at >= $2
@@ -440,12 +451,15 @@ impl RawStore for PostgresRawStore {
     }
 
     async fn query_envelopes(&self, q: &EnvelopeQuery) -> anyhow::Result<Vec<EnvelopeRow>> {
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        let (prefix, source) = report_source(q);
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(prefix);
+        qb.push(
             "SELECT tenant_id, signal_id, kind, \
-             EXTRACT(EPOCH FROM ingested_at)::bigint * 1000 AS ingested_at_ms, \
+             floor(EXTRACT(EPOCH FROM ingested_at)*1000)::bigint AS ingested_at_ms, \
              envelope::text AS envelope \
-             FROM raw_envelopes",
-        );
+             FROM ",
+        )
+        .push(source);
         push_filters(&mut qb, q)?;
         qb.push(match q.order {
             SortOrder::Newest => " ORDER BY ingested_at DESC, tenant_id DESC, signal_id DESC",
@@ -597,9 +611,11 @@ impl RawStore for PostgresRawStore {
             GroupBy::Day => "to_char(date_trunc('day', ingested_at), 'YYYY-MM-DD')",
             GroupBy::Category => "coalesce(envelope->>'category', '')",
         };
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT ");
-        qb.push(group_expr)
-            .push(" AS k, count(*)::bigint AS c FROM raw_envelopes");
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(report_source(q).0);
+        qb.push("SELECT ")
+            .push(group_expr)
+            .push(" AS k, count(*)::bigint AS c FROM ")
+            .push(report_source(q).1);
         push_filters(&mut qb, q)?;
         qb.push(" GROUP BY 1 ORDER BY c DESC, k ASC LIMIT ")
             .push_bind(q.limit.clamp(1, MAX_QUERY_LIMIT));
@@ -643,7 +659,8 @@ impl RawStore for PostgresRawStore {
         to_ms: i64,
         limit: i64,
     ) -> anyhow::Result<Vec<GroupCount>> {
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT ");
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(TRAFFIC);
+        qb.push("SELECT ");
         // The dim expression is either a fixed allowlisted fragment or a bound
         // key under a fixed `attributes`/`context` root. Caller text is never
         // pasted into SQL.
@@ -674,7 +691,7 @@ impl RawStore for PostgresRawStore {
         };
         qb.push(" AS k, ")
             .push(measure_sql)
-            .push(" AS c FROM raw_envelopes WHERE tenant_id = ")
+            .push(" AS c FROM audience WHERE tenant_id = ")
             .push_bind(tenant.to_string())
             .push(" AND kind = ")
             .push_bind(kind.to_string());
@@ -870,8 +887,9 @@ impl RawStore for PostgresRawStore {
         // Native pages and named events are separate namespaces. Keep the
         // event-only plan cheap, including for legacy event names like page_view.
         let pages = steps.iter().any(|s| s.starts_with("page:/"));
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "WITH base AS (SELECT coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),              'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid, ",
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(TRAFFIC);
+        qb.push(
+            ", base AS (SELECT coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),              'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid, ",
         );
         let key = if pages {
             format!("CASE WHEN kind='page' THEN 'page:' || ({PAGE_PATH}) WHEN envelope->>'name' NOT LIKE 'page:/%' THEN envelope->>'name' END")
@@ -879,7 +897,7 @@ impl RawStore for PostgresRawStore {
             "envelope->>'name'".to_string()
         };
         qb.push(&key)
-            .push(" AS name, ingested_at AS ts FROM raw_envelopes WHERE tenant_id = ")
+            .push(" AS name, ingested_at AS ts FROM audience WHERE tenant_id = ")
             .push_bind(tenant.to_string())
             .push(if pages { " AND kind IN ('event','page')" } else { " AND kind='event'" })
             .push(" AND ingested_at >= ")
@@ -959,15 +977,18 @@ impl RawStore for PostgresRawStore {
         sqlx::query(AGGREGATE_STATEMENT_TIMEOUT_SQL)
             .execute(&mut *tx)
             .await?;
-        let report = sqlx::query_scalar(include_str!("site.sql"))
-            .bind(tenant)
-            .bind(ms_to_dt(from))
-            .bind(ms_to_dt(to))
-            .bind(goal)
-            .bind(step as f64)
-            .fetch_one(&mut *tx)
-            .await
-            .context("site report")?;
+        let report = sqlx::query_scalar(concat!(
+            include_str!("traffic.sql"),
+            include_str!("site.sql")
+        ))
+        .bind(tenant)
+        .bind(ms_to_dt(from))
+        .bind(ms_to_dt(to))
+        .bind(goal)
+        .bind(step as f64)
+        .fetch_one(&mut *tx)
+        .await
+        .context("site report")?;
         tx.commit().await?;
         Ok(report)
     }

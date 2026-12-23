@@ -1113,6 +1113,17 @@ async fn reports_site_paths_sessions_and_fallback() {
             json!({"name":"$pageview","context":{"pathname":"/pricing"},"identity":{"anonymous_id":"anon","session_id":"visit"}}),
         ),
         ("unrelated", "event", json!({"name":"navigation.viewed"})),
+        ("ci", "page", json!({"name":"/__ci-smoke-test"})),
+        (
+            "check",
+            "page",
+            json!({"context":{"pathname":"/pricing"},"attributes":{"traffic_type":"test"},"identity":{"anonymous_id":"test","session_id":"check"}}),
+        ),
+        (
+            "done",
+            "event",
+            json!({"name":"purchase","identity":{"anonymous_id":"test"}}),
+        ),
     ] {
         db.store
             .insert_raw(&row("agentdds", id, kind, at(2), data))
@@ -1133,6 +1144,46 @@ async fn reports_site_paths_sessions_and_fallback() {
     );
     assert_eq!(mixed["ids"], 1);
     assert_eq!(mixed["sessions"], 1);
+    assert_eq!(mixed["currentPages"], 1);
+    assert_eq!(mixed["currentIdentified"], 1);
+    assert_eq!(mixed["excludedTests"], 2);
+    let q = s10_core::store::EnvelopeQuery {
+        tenant_id: Some("agentdds".into()),
+        report_only: true,
+        kind: Some("page".into()),
+        limit: 10,
+        ..Default::default()
+    };
+    let rows = db.store.query_envelopes(&q).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    let old = rows.iter().find(|r| r.signal_id == "old").unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&old.envelope).unwrap();
+    assert_eq!(payload["kind"], "page");
+    assert_eq!(payload["context"]["pathname"], "/pricing");
+    assert!(payload.get("identity").is_none());
+    let groups = db
+        .store
+        .aggregate_envelopes(&q, s10_core::store::GroupBy::Name)
+        .await
+        .unwrap();
+    assert_eq!((groups[0].key.as_str(), groups[0].count), ("$pageview", 2));
+    let raw = db
+        .store
+        .query_envelopes(&s10_core::store::EnvelopeQuery {
+            report_only: false,
+            ..q
+        })
+        .await
+        .unwrap();
+    assert_eq!(raw.len(), 3);
+    let steps = vec!["page:/pricing".to_string(), "purchase".to_string()];
+    assert_eq!(
+        db.store
+            .funnel("agentdds", &steps, 24, at(0), at(6))
+            .await
+            .unwrap(),
+        vec![1, 0]
+    );
 
     // A PostHog session may span both the original and normalized shapes.
     for (id, kind, minute, source, payload) in [

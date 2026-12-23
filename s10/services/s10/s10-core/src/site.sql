@@ -1,25 +1,13 @@
--- One tenant, half-open ingestion window. No session or user keys leave this query.
--- The old AgentDDS relay emitted exactly one grouped navigation per page.
--- Preserve these views when a window spans the switch to native page records.
-WITH raw AS (
- SELECT *, CASE WHEN tenant_id='agentdds' AND kind='event'
-   AND envelope->>'name'='navigation.viewed' AND envelope#>>'{resource,service_name}'='agentdds-web'
-   THEN CASE envelope#>>'{attributes,page}'
-     WHEN 'home' THEN '/' WHEN 'pricing' THEN '/pricing' WHEN 'privacy' THEN '/privacy'
-     WHEN 'auth' THEN '/auth/*' WHEN 'recruiting' THEN '/account/recruiting' ELSE '/(other)' END
-   END AS old_path
- FROM raw_envelopes WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
+-- One tenant, half-open ingestion window. Never export identity keys.
+, sample AS MATERIALIZED (
+ SELECT ingested_at,kind,old_path,signal_id,source,envelope,is_test FROM traffic WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
  AND (kind IN ('page','bug') OR (kind='event' AND envelope->>'name' IN ('navigation.viewed','web_vitals',$4)))
 ), records AS MATERIALIZED (
- SELECT ingested_at AS t, CASE WHEN old_path IS NULL THEN kind ELSE 'page' END AS kind, old_path, signal_id, envelope->>'name' AS name,
+ SELECT ingested_at AS t, kind, old_path, signal_id, envelope->>'name' AS name,
    coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),
             'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid,
-   -- The PostHog relay retains the session in the original properties.
-   -- Prefer canonical identity when present, including on goal events.
-   coalesce(nullif(envelope#>>'{identity,session_id}',''),
-     CASE WHEN source='posthog' AND jsonb_typeof(envelope#>'{body,$session_id}')='string'
-       THEN nullif(btrim(envelope#>>'{body,$session_id}'),'') END) AS sid,
-   coalesce(old_path, nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
+   nullif(envelope#>>'{identity,session_id}','') AS sid,
+   coalesce(nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
             nullif(envelope#>>'{attributes,pathname}',''),
             CASE WHEN envelope->>'name' LIKE '/%' THEN envelope->>'name' END) AS url,
    envelope#>>'{context,referrer}' AS ref,
@@ -27,7 +15,7 @@ WITH raw AS (
    coalesce(envelope#>>'{context,user_agent}','') ~* '(bot|crawler|spider|headless|synthetic)' AS robot,
    coalesce(envelope#>>'{bug,message}', '') || ' ' || coalesce(envelope->>'name','') AS title,
    coalesce(source,'own') AS source
- FROM raw
+ FROM sample WHERE NOT is_test
 ), normalized AS (
  SELECT *, CASE WHEN url ~* '^(https?://[^/]+)?/' OR url ~* '^https?://'
    THEN coalesce(nullif(regexp_replace(regexp_replace(url,'[?#].*$',''),'(?i)^https?://[^/]*',''),''),'/')
@@ -38,7 +26,11 @@ WITH raw AS (
  FROM records WHERE kind='page' OR (kind='event' AND name='navigation.viewed'
    AND NOT EXISTS (SELECT 1 FROM records WHERE kind='page'))
 ), pages AS MATERIALIZED (
- SELECT *, CASE WHEN robot OR name LIKE 'synthetic.%' THEN 'Automation'
+ -- First rollout of the consent-aware tracker. Earlier anonymous views
+ -- remain part of page totals but could never carry a visit ID.
+ SELECT *, old_path IS NULL AND CASE WHEN $1='automate-ethically' THEN t >= timestamptz '2026-12-23 17:24:28+00'
+   WHEN $1='lovelace' THEN t >= timestamptz '2026-12-23 17:25:15+00' ELSE true END AS current_tracking,
+   CASE WHEN robot OR name LIKE 'synthetic.%' THEN 'Automation'
    WHEN path ~* '^/verify(/|$)' THEN 'Verification'
    WHEN path ~* 'sitemap|^/robots[.]txt$' THEN 'Crawlers'
    WHEN path='(unknown)' THEN 'Unknown' ELSE 'Content' END AS segment
@@ -71,6 +63,9 @@ SELECT jsonb_build_object(
  'pages',count(*),'ids',count(DISTINCT uid),'identified',count(uid),
  'last',floor(extract(epoch FROM max(t))*1000),
  'legacyPages',count(old_path),
+ 'excludedTests',(SELECT count(*) FROM sample WHERE kind='page' AND is_test),
+ 'currentPages',count(*) FILTER (WHERE current_tracking),
+ 'currentIdentified',count(uid) FILTER (WHERE current_tracking),
  'navigation',count(*) FILTER (WHERE kind='event'),
  'sessions',(SELECT count(*) FROM sessions),
  'converted',(SELECT count(*) FROM sessions WHERE converted),
