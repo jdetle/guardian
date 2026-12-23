@@ -114,7 +114,7 @@ paths:
         is missing; events with neither are excluded.
       parameters:
         - $ref: '#/components/parameters/TenantId'
-        - { in: query, name: steps, required: true, schema: { type: string }, example: "page_view,signup,checkout_complete", description: Comma-separated ordered event names (2+). }
+        - { in: query, name: steps, required: true, schema: { type: string }, example: "page_view,signup,checkout_complete", description: Comma-separated event names or page paths such as page:/pricing (2–8 steps). }
         - { in: query, name: window_hours, schema: { type: integer, default: 24, minimum: 1, maximum: 720 } }
         - $ref: '#/components/parameters/FromMs'
         - $ref: '#/components/parameters/ToMs'

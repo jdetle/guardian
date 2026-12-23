@@ -17,6 +17,14 @@ use crate::store::{
     TENANT_COUNT_WINDOW_MS,
 };
 
+// The same normalized path powers suggestions and matching. Never expose
+// a URL query or fragment through the page_path dimension.
+const PAGE_PATH: &str = r#"coalesce(nullif(regexp_replace(
+ regexp_replace(coalesce(nullif(envelope#>>'{context,pathname}',''),
+ nullif(envelope#>>'{context,current_url}',''),nullif(envelope#>>'{attributes,pathname}',''),
+ CASE WHEN envelope->>'name' LIKE '/%' THEN envelope->>'name' END),
+ '[?#].*$',''), '(?i)^https?://[^/]+',''), ''), CASE WHEN envelope#>>'{context,current_url}' ~* '^https?://' THEN '/' END)"#;
+
 /// Longest an `aggregate_envelopes` count may run.
 const AGGREGATE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '25s'";
 
@@ -670,6 +678,11 @@ impl RawStore for PostgresRawStore {
             .push_bind(tenant.to_string())
             .push(" AND kind = ")
             .push_bind(kind.to_string());
+        if dim == "page_path" {
+            qb.push(" AND kind = 'page' AND (")
+                .push(PAGE_PATH)
+                .push(") LIKE '/%'");
+        }
         // Grouping by `kind` measures delivery (signal coverage), so it counts
         // every event. Any other dimension is a report and omits automatic ones.
         if kind == "event" && dim != "kind" {
@@ -854,23 +867,28 @@ impl RawStore for PostgresRawStore {
             anyhow::bail!("funnel requires at least 2 steps");
         }
 
-        // Base set: this tenant's events in the window with a distinct_id or,
-        // failing that, an anonymous_id, restricted to the step names. All
-        // values are bound.
+        // Native pages and named events are separate namespaces. Keep the
+        // event-only plan cheap, including for legacy event names like page_view.
+        let pages = steps.iter().any(|s| s.starts_with("page:/"));
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "WITH base AS (\
-               SELECT coalesce('u:' || nullif(envelope->'identity'->>'distinct_id',''), 'a:' || nullif(envelope->'identity'->>'anonymous_id','')) AS uid, \
-                      envelope->>'name' AS name, \
-                      ingested_at AS ts \
-               FROM raw_envelopes \
-               WHERE tenant_id = ",
+            "WITH base AS (SELECT coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),              'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid, ",
         );
-        qb.push_bind(tenant.to_string())
-            .push(" AND kind = 'event' AND ingested_at >= ")
+        let key = if pages {
+            format!("CASE WHEN kind='page' THEN 'page:' || ({PAGE_PATH}) WHEN envelope->>'name' NOT LIKE 'page:/%' THEN envelope->>'name' END")
+        } else {
+            "envelope->>'name'".to_string()
+        };
+        qb.push(&key)
+            .push(" AS name, ingested_at AS ts FROM raw_envelopes WHERE tenant_id = ")
+            .push_bind(tenant.to_string())
+            .push(if pages { " AND kind IN ('event','page')" } else { " AND kind='event'" })
+            .push(" AND ingested_at >= ")
             .push_bind(ms_to_dt(from_ms))
             .push(" AND ingested_at < ")
             .push_bind(ms_to_dt(to_ms))
-            .push(" AND coalesce(nullif(envelope->'identity'->>'distinct_id',''),envelope->'identity'->>'anonymous_id','') <> '' AND envelope->>'name' = ANY(")
+            .push(" AND coalesce(nullif(envelope#>>'{identity,distinct_id}',''),envelope#>>'{identity,anonymous_id}','') <> '' AND (")
+            .push(&key)
+            .push(") = ANY(")
             .push_bind(steps.to_vec())
             .push("))");
 
@@ -1650,6 +1668,7 @@ fn attr_path_to_sql(path: &str) -> anyhow::Result<String> {
 /// can never be grouped on, and no caller text reaches SQL.
 fn breakdown_dim_to_sql(dim: &str) -> anyhow::Result<&'static str> {
     match dim {
+        "page_path" => Ok(PAGE_PATH),
         "name" => Ok("coalesce(envelope->>'name', '')"),
         "category" => Ok("coalesce(envelope->>'category', '')"),
         "kind" => Ok("kind"),

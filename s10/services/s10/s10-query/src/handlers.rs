@@ -1330,7 +1330,8 @@ pub struct DimensionsParams {
 /// The breakdown dimensions the console may offer. Keep this in sync with the
 /// store's `breakdown_dim_to_sql` allowlist. `attributes.<key>` is a template
 /// that the console fills in for each attribute it discovers.
-const BREAKDOWN_DIMS: [&str; 6] = [
+const BREAKDOWN_DIMS: [&str; 7] = [
+    "page_path",
     "name",
     "category",
     "kind",
@@ -1387,7 +1388,7 @@ pub async fn dimensions(
 
 #[derive(Debug, Deserialize)]
 pub struct FunnelParams {
-    /// Comma-separated ordered step names, e.g. "signup,checkout_start,checkout_complete"
+    /// Ordered event names or exact page paths, e.g. "page:/pricing,signup".
     pub steps: String,
     /// Operators may pin a single tenant; scoped roles are forced to their own.
     #[serde(default)]
@@ -1485,10 +1486,11 @@ pub async fn funnel(
             "from_ms": from_ms,
             "to_ms": to_ms,
             "truncated": false,
-            "notes": ["anonymous_id is used when distinct_id is missing. Events without either ID are excluded"],
+            "notes": ["Steps use event names or page:/path. An anonymous ID is used if the distinct ID is missing. Records without either ID are excluded."],
         },
         "data": {
             "window_hours": window_hours,
+            "eligible": start > 0,
             "steps": step_rows,
         },
     })))

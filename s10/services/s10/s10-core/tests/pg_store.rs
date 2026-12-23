@@ -245,6 +245,58 @@ async fn funnel_counts_users_who_finish_each_step_in_order() {
         .await
         .unwrap();
     assert_eq!(counts, vec![3, 2, 1]);
+    for (id, minute, data) in [
+        (
+            "p1",
+            -1,
+            json!({"context":{"current_url":"https://site.test/pricing?key=hidden"},"identity":{"distinct_id":"u1"}}),
+        ),
+        (
+            "p2",
+            4,
+            json!({"context":{"pathname":"/pricing#section"},"identity":{"distinct_id":"u2"}}),
+        ),
+        ("p3", 0, json!({"context":{"pathname":"/pricing"}})),
+        (
+            "p4",
+            0,
+            json!({"name":"/pricing","identity":{"anonymous_id":"u1"}}),
+        ),
+    ] {
+        db.store
+            .insert_raw(&row("acme", id, "page", at(minute), data))
+            .await
+            .unwrap();
+    }
+    event(&db, "collision", "u3", "page:/pricing", -5).await;
+    let counts = db
+        .store
+        .funnel(
+            "acme",
+            &["page:/pricing".into(), "cart".into(), "buy".into()],
+            24,
+            at(-60),
+            at(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(counts, vec![3, 1, 1]);
+    let paths = db
+        .store
+        .breakdown(
+            "acme",
+            "page",
+            "page_path",
+            s10_core::store::BreakdownMeasure::Uniques,
+            at(-60),
+            at(60),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].key, "/pricing");
+    assert_eq!(paths[0].count, 3);
     db.cleanup().await;
 }
 
@@ -1131,6 +1183,8 @@ async fn reports_site_paths_sessions_and_fallback() {
         .unwrap();
     assert_eq!(blog["sessions"], 1);
     assert_eq!(blog["continued"], 1);
+    assert_eq!(blog["converted"], 1);
+    assert_eq!(blog["sessionGoals"], 1);
     assert_eq!(blog["landing"][0]["goals"], 1);
     assert!(!blog.to_string().contains("original"));
     db.cleanup().await;
