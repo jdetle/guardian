@@ -251,7 +251,7 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     var id: String { path }
     var path: String = ""
     var displayPath: String = ""
-    /// cache | build | worktree | temp (temp: listed only, `deletable` is always false)
+    /// cache | build | worktree | temp (temp: `deletable` is always false; a forced delete removes it)
     var kind: String = "cache"
     var what: String = ""
     var cost: String = ""
@@ -270,7 +270,8 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     var branch: String?
     /// What the scan found, e.g. "3 uncommitted or untracked files".
     var note: String?
-    /// True when `guardian disk delete` will remove it (it re-checks first).
+    /// True when `guardian disk delete` will remove it (it re-checks first). Anything else
+    /// takes `--force`, after saying what would be lost.
     var deletable: Bool = false
     /// True for a worktree kept from deletion only by unsaved work that
     /// `guardian disk save --delete` can commit and push first.
@@ -373,6 +374,19 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     }
 }
 
+extension Array {
+    /// Largest first by `size` (a primary size and a tie-breaker); equal sizes keep the
+    /// order they came in.
+    func largestFirst(by size: (Element) -> (UInt64, UInt64)) -> [Element] {
+        enumerated()
+            .map { (offset: $0.offset, size: size($0.element), element: $0.element) }
+            .sorted { a, b in
+                a.size != b.size ? a.size > b.size : a.offset < b.offset
+            }
+            .map(\.element)
+    }
+}
+
 /// One bundle of `guardian disk --json`: the stale folders of one project (or the stale tool
 /// caches), listed and deleted as one.
 struct DiskBundle: Codable, Sendable, Identifiable {
@@ -421,6 +435,15 @@ struct DiskBundle: Codable, Sendable, Identifiable {
         members = (try? c.decodeIfPresent([DiskTarget].self, forKey: .members)) ?? []
     }
 
+    /// What ticking the bundle ticks: what can go without a look or, when nothing in it
+    /// can, all of it. Either way the dialog says what would be lost first.
+    var tickPaths: [String] {
+        deletePaths.isEmpty ? DiskTarget.withoutNested(members).map(\.path) : deletePaths
+    }
+
+    /// What deleting `tickPaths` would free.
+    var tickFreedBytes: UInt64 { deletePaths.isEmpty ? freedBytes : deletableFreedBytes }
+
     /// Untouched for two weeks or more (OLD_DAYS in src/disk_targets.rs): what
     /// `guardian disk clean` selects with `old`, for projects.
     var isOld: Bool { ["quarter", "month", "fortnight"].contains(staleness) }
@@ -428,8 +451,8 @@ struct DiskBundle: Codable, Sendable, Identifiable {
 
 /// Output of `guardian disk --json`.
 struct DiskReport: Codable, Sendable {
-    /// Stale things grouped by project and age, the longest untouched first. Empty from a
-    /// guardian that does not bundle.
+    /// Stale things grouped by project and age, the longest untouched first (the menu bar
+    /// lists them largest first instead). Empty from a guardian that does not bundle.
     var bundles: [DiskBundle]
     /// Everything not in a bundle.
     var targets: [DiskTarget]
@@ -538,6 +561,24 @@ struct SaveResult: Codable, Sendable {
         case committedFiles = "committed_files"
         case pushedTo = "pushed_to"
         case freedBytes = "freed_bytes"
+    }
+}
+
+/// One element of `guardian disk delete --plan --json`: what deleting it would lose.
+struct DeletePlan: Codable, Sendable {
+    let path: String
+    /// False when it cannot be deleted at all; `error` says why.
+    let ok: Bool
+    /// True when only a forced delete removes it.
+    let needsForce: Bool?
+    let loses: [String]?
+    /// Passed back with a forced delete, which refuses if it has changed since.
+    let id: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case path, ok, loses, id, error
+        case needsForce = "needs_force"
     }
 }
 

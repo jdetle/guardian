@@ -93,6 +93,9 @@ cat > "$NEW/Contents/Info.plist" <<PLIST
     <!-- Menu bar only: no Dock icon, no app switcher entry. -->
     <key>LSUIElement</key>
     <true/>
+    <!-- Emptying the Trash is done by Finder; macOS asks once, with this text. -->
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Guardian asks Finder to empty the Trash when you tick it and confirm.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
