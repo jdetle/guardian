@@ -72,4 +72,13 @@ WITH classified AS NOT MATERIALIZED (
         || jsonb_build_object('session_id',original_session))
      ELSE envelope END AS envelope
  FROM classified
-), audience AS NOT MATERIALIZED (SELECT * FROM traffic WHERE NOT is_test)
+), audience AS NOT MATERIALIZED (SELECT * FROM traffic WHERE NOT is_test),
+-- Path and visitor queries need neither rewritten session IDs nor a copy
+-- of each JSON payload. Keep kind indexable on both sides of the union.
+journey_signals AS NOT MATERIALIZED (
+ SELECT tenant_id,ingested_at,signal_id,source,received_via,kind,envelope
+ FROM classified WHERE NOT is_test AND old_path IS NULL
+ UNION ALL
+ SELECT tenant_id,ingested_at,signal_id,source,received_via,kind,envelope
+ FROM traffic WHERE tenant_id='agentdds' AND NOT is_test AND old_path IS NOT NULL
+)

@@ -355,7 +355,7 @@ impl RawStore for PostgresRawStore {
             "{TRAFFIC} SELECT
                 EXTRACT(EPOCH FROM date_trunc('{unit}', ingested_at))::bigint * 1000 AS t,
                 count(*)::bigint AS c
-             FROM audience
+             FROM journey_signals
              WHERE tenant_id = $1
                AND kind = 'event'
                AND ingested_at >= $2
@@ -691,7 +691,7 @@ impl RawStore for PostgresRawStore {
         };
         qb.push(" AS k, ")
             .push(measure_sql)
-            .push(" AS c FROM audience WHERE tenant_id = ")
+            .push(" AS c FROM journey_signals WHERE tenant_id = ")
             .push_bind(tenant.to_string())
             .push(" AND kind = ")
             .push_bind(kind.to_string());
@@ -897,7 +897,7 @@ impl RawStore for PostgresRawStore {
             "envelope->>'name'".to_string()
         };
         qb.push(&key)
-            .push(" AS name, ingested_at AS ts FROM audience WHERE tenant_id = ")
+            .push(" AS name, ingested_at AS ts FROM journey_signals WHERE tenant_id = ")
             .push_bind(tenant.to_string())
             .push(if pages { " AND kind IN ('event','page')" } else { " AND kind='event'" })
             .push(" AND ingested_at >= ")

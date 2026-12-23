@@ -1,13 +1,11 @@
 -- One tenant, half-open ingestion window. Never export identity keys.
 , sample AS MATERIALIZED (
- SELECT ingested_at,kind,old_path,signal_id,source,envelope,is_test FROM traffic WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
- AND (kind IN ('page','bug') OR (kind='event' AND envelope->>'name' IN ('navigation.viewed','web_vitals',$4)))
-), records AS MATERIALIZED (
- SELECT ingested_at AS t, kind, old_path, signal_id, envelope->>'name' AS name,
+ SELECT ingested_at AS t, CASE WHEN old_path IS NULL THEN kind ELSE 'page' END AS kind,
+   old_path, signal_id, envelope->>'name' AS name, is_test,
    coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),
             'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid,
-   nullif(envelope#>>'{identity,session_id}','') AS sid,
-   coalesce(nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
+   coalesce(nullif(envelope#>>'{identity,session_id}',''),original_session) AS sid,
+   coalesce(old_path,nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
             nullif(envelope#>>'{attributes,pathname}',''),
             CASE WHEN envelope->>'name' LIKE '/%' THEN envelope->>'name' END) AS url,
    envelope#>>'{context,referrer}' AS ref,
@@ -15,7 +13,10 @@
    coalesce(envelope#>>'{context,user_agent}','') ~* '(bot|crawler|spider|headless|synthetic)' AS robot,
    coalesce(envelope#>>'{bug,message}', '') || ' ' || coalesce(envelope->>'name','') AS title,
    coalesce(source,'own') AS source
- FROM sample WHERE NOT is_test
+ FROM classified WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
+ AND (kind IN ('page','bug') OR (kind='event' AND envelope->>'name' IN ('navigation.viewed','web_vitals',$4)))
+), records AS MATERIALIZED (
+ SELECT * FROM sample WHERE NOT is_test
 ), normalized AS (
  SELECT *, CASE WHEN url ~* '^(https?://[^/]+)?/' OR url ~* '^https?://'
    THEN coalesce(nullif(regexp_replace(regexp_replace(url,'[?#].*$',''),'(?i)^https?://[^/]*',''),''),'/')
