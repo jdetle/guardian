@@ -26,7 +26,7 @@ export function TenantsTable({
   const openTenant = (tenantId: string) => {
     const next = new URLSearchParams(params.toString());
     next.set("tenant", tenantId);
-    router.push(`/signals?${next.toString()}`);
+    router.push(`/analytics?${next.toString()}`);
   };
 
   if (tenants.length === 0) {
@@ -58,7 +58,7 @@ export function TenantsTable({
               key={t.tenant_id}
               onClick={() => openTenant(t.tenant_id)}
               style={{ cursor: "pointer" }}
-              title={`Explore ${t.tenant_id} in Signals`}
+              title={`Explore ${t.tenant_id} in Analytics`}
             >
               <td>
                 <div className="row" style={{ gap: 8 }}>

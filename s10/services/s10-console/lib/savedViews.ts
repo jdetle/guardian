@@ -3,6 +3,7 @@
 export type SavedView = {
   id: string;
   label: string;
+  path?: string;
   /** Serialized query string without leading `?`. */
   qs: string;
   createdAt: number;
@@ -34,17 +35,17 @@ export function persistSavedViews(views: SavedView[]): void {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views.slice(0, MAX_VIEWS)));
 }
 
-export function addSavedView(label: string, searchParams: URLSearchParams): SavedView {
+export function addSavedView(label: string, searchParams: URLSearchParams,path?:string): SavedView {
   const trimmed = label.trim().slice(0, 64);
   if (!trimmed) throw new Error("label_required");
   const qs = searchParams.toString();
   const view: SavedView = {
     id: `sv_${Date.now().toString(36)}`,
-    label: trimmed,
+    label: trimmed,path,
     qs,
     createdAt: Date.now(),
   };
-  const next = [view, ...loadSavedViews().filter((v) => v.qs !== qs)];
+  const next = [view, ...loadSavedViews().filter((v) => v.qs !== qs || v.path!==path)];
   persistSavedViews(next);
   return view;
 }

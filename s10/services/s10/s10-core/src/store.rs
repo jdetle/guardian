@@ -107,6 +107,17 @@ pub trait RawStore: Send + Sync {
         from_ms: i64,
         to_ms: i64,
     ) -> anyhow::Result<Vec<i64>>;
+    async fn site_report(
+        &self,
+        _tenant: &str,
+        _from: i64,
+        _to: i64,
+        _goal: &str,
+        _step: i64,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("site reports require Postgres")
+    }
+
     /// Tenant-scoped cohort retention. Identities are bucketed by the period
     /// (`day`|`week`) of their first `cohort_event`; `sizes[i]` counts how many
     /// returned in period `i` (period 0 = cohort size). `return_event = None`

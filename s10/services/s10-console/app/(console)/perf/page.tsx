@@ -1,3 +1,4 @@
+import {FlagMetrics} from "@/app/components/FlagMetrics";
 import { DataTable, EmptyState } from "@/app/components/charts";
 import { LatencyChart } from "@/app/components/LatencyChart";
 import { StatTile } from "@/app/components/screen-bits";
@@ -109,7 +110,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
   const vitalRows: (string | number)[][] = [...vitalsByPath.entries()]
     .sort((a, b) => b[1].samples - a[1].samples)
     .map(([path, v]) => [
-      path || "(none)",
+      path || "Missing page path",
       nf(v.samples),
       cell(v.lcp, v.samples, ms),
       v.lcp ? ms(v.lcp.p95) : "—",
@@ -141,6 +142,8 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
         ) : null}
       </div>
 
+      {singleTenant && [routes,buckets,lcp,inp,cls,ttfb,fcp].includes(null)&&<p role="alert">Some performance queries failed. Coverage is incomplete.</p>}
+      {singleTenant && <FlagMetrics scope={scope} range={range}/>}
       {!singleTenant ? (
         <div className="panel panel-pad">
           <EmptyState
@@ -153,7 +156,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
         <div className="panel panel-pad">
           <EmptyState
             glyph="empty"
-            title="No http.server.request spans in this window"
+            title={buckets===null?"Request data unavailable":"No http.server.request spans in this window"}
             hint="Instrument the service with the s10 HTTP layer (constant span name, templated http.route) and spans appear here."
           />
         </div>
@@ -163,20 +166,20 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
             <StatTile
               label="Requests"
               icon="signals"
-              value={nfShort(totalReqs)}
+              value={buckets?nfShort(totalReqs):"—"}
               sub={<span className="muted">{winLabel} window</span>}
             />
             <StatTile
               label="Error rate"
               icon="alert"
-              value={pctStr(errRate)}
+              value={totalReqs?pctStr(errRate):"—"}
               accent={errRate > 0.01 ? "var(--c-clay)" : "var(--ok)"}
-              sub={<span className="muted">{nf(totalErrs)} 5xx spans</span>}
+              sub={<span className="muted">{totalReqs?nf(totalErrs)+" 5xx spans":"No eligible requests"}</span>}
             />
             <StatTile
               label="Routes"
               icon="layers"
-              value={nf((routes ?? []).length)}
+              value={routes?nf(routes.length):"—"}
               sub={<span className="muted">templated http.route</span>}
             />
             <StatTile

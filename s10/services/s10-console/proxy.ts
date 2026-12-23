@@ -35,6 +35,7 @@ export async function proxy(req: NextRequest) {
 
   if (!isPublic && !session) {
     const loginUrl = new URL("/login", req.url);
+    if(pathname!=="/"||req.nextUrl.search) loginUrl.searchParams.set("next",pathname+req.nextUrl.search);
     return NextResponse.redirect(loginUrl);
   }
 

@@ -353,10 +353,10 @@ export function StatBig({
 export function Heatmap({
   data,
 }: {
-  data: { rows: string[]; cols: string[]; values: number[][] };
+  data: { rows: string[]; cols: string[]; values: (number|null)[][] };
 }) {
   const { rows, cols, values } = data;
-  const flat = values.flat();
+  const flat = values.flat().filter((v):v is number=>v!=null);
   const max = Math.max(1, ...flat);
   const [hover, setHover] = useState<string | null>(null);
   const color = (v: number) =>
@@ -378,6 +378,7 @@ export function Heatmap({
             <div className="heat-axis-y">{r}</div>
             {cols.map((c, ci) => {
               const v = values[ri][ci];
+              if(v==null)return <div className="heat-cell muted" key={c} title="Incomplete period">—</div>;
               return (
                 <div
                   key={c}

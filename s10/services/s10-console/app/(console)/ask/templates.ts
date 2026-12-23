@@ -8,6 +8,9 @@
    ============================================================================ */
 
 export const ASK_TEMPLATES = [
+  {id:"pages",label:"page records over time",chart:"area"},
+  {id:"reads",label:"post reads · last 7 days",chart:"area"},
+  {id:"site_changes",label:"largest changes in page records",chart:"bar"},
   { id: "volume", label: "signals over time", chart: "area" },
   { id: "bugs_over_time", label: "bug rate over time", chart: "line" },
   { id: "by_kind", label: "signals by kind", chart: "bar" },

@@ -239,6 +239,23 @@ paths:
         "504":
           description: The query ran past its 30-second limit (`error` is `query_timeout`).
 
+  /v1/site-report:
+    get:
+      tags: [product]
+      operationId: siteReport
+      summary: Site audience, coverage, and first recorded page per session
+      description: Single tenant, half-open ingestion range up to 30 days. Navigation events substitute only when page signals are absent. Top 100 per dimension. Trend indices begin at from_ms, by minute through one hour, hour through one day, then day.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: from_ms, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: to_ms, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: goal, required: true, schema: { type: string, maxLength: 256 } }
+      responses:
+        "200":
+          description: Counts and grouped rows without identity or session keys
+          content:
+            application/json:
+              schema: { type: object, properties: { data: { type: object } } }
   /v1/breakdown:
     get:
       tags: [product]

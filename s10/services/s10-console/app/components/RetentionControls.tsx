@@ -38,7 +38,7 @@ export function RetentionControls({
     if (cohort.trim()) next.set("rcohort", cohort.trim());
     else next.delete("rcohort");
     if (ret.trim() && ret.trim() !== "any") next.set("rreturn", ret.trim());
-    else next.delete("rreturn");
+    else next.set("rreturn","any");
     next.set("rgran", gran);
     next.set("rperiods", String(n));
     router.push(`${pathname}?${next.toString()}`);

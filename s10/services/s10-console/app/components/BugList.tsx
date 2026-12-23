@@ -75,7 +75,7 @@ export function BugList({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [filter, setFilter] = useState<Filter>("open");
-  const [sort, setSort] = useState<SortKey>("last");
+  const [sort, setSort] = useState<SortKey>(redacted?"last":"users");
   const [asc, setAsc] = useState(false);
 
   const hasVerdicts = issues.some((i) => i.status != null);
@@ -91,6 +91,10 @@ export function BugList({
       })
     : issues;
   const sorted = [...visible].sort((a, b) => {
+    if(sort==="users"&&!asc){
+      const probes=Number(/canary|startup probe|synthetic/i.test(a.message))-Number(/canary|startup probe|synthetic/i.test(b.message));
+      if(probes)return probes;
+    }
     const d = SORTS[sort](a) - SORTS[sort](b);
     const cmp = d !== 0 ? d : a.lastSeen - b.lastSeen;
     return asc ? cmp : -cmp;
@@ -220,6 +224,7 @@ export function BugList({
                           className="muted mono row"
                           style={{ gap: 6, fontSize: 10.5, marginTop: 2, alignItems: "center" }}
                         >
+                          {/canary|startup probe|synthetic/i.test(issue.message)&&<span className="chip sm ghost">Synthetic check</span>}
                           {crossTenant && issue.tenant ? (
                             <span className="chip sm ghost">{tenantName(issue.tenant)}</span>
                           ) : null}

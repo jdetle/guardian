@@ -978,3 +978,75 @@ async fn event_identities_follow_the_raw_envelopes() {
     assert_eq!(ids().await, ["new", "old2", "old3"]);
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn reports_site_paths_sessions_and_fallback() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    for (tenant, id, kind, minute, data) in [
+        (
+            "acme",
+            "a",
+            "page",
+            1,
+            json!({"identity":{"distinct_id":"one","session_id":"private"},"context":{"current_url":"https://example.com/verify?token=secret","referrer":"https://search.test/q?q=secret"}}),
+        ),
+        (
+            "acme",
+            "b",
+            "page",
+            2,
+            json!({"identity":{"distinct_id":"one","session_id":"private"},"context":{"pathname":"/article#secret"}}),
+        ),
+        (
+            "acme",
+            "c",
+            "event",
+            3,
+            json!({"name":"read","identity":{"session_id":"private"}}),
+        ),
+        ("acme", "d", "event", 4, json!({"name":"navigation.viewed"})),
+        (
+            "acme",
+            "e",
+            "page",
+            5,
+            json!({"context":{"pathname":"/sitemap.xml"}}),
+        ),
+        (
+            "other",
+            "f",
+            "event",
+            1,
+            json!({"name":"navigation.viewed","attributes":{"pathname":"/other"}}),
+        ),
+    ] {
+        db.store
+            .insert_raw(&row(tenant, id, kind, at(minute), data))
+            .await
+            .unwrap();
+    }
+    let report = db
+        .store
+        .site_report("acme", at(1), at(5), "read", 60)
+        .await
+        .unwrap();
+    assert_eq!(report["pages"], 2);
+    assert_eq!(report["ids"], 1);
+    assert_eq!(report["continued"], 1);
+    assert_eq!(report["landing"][0]["goals"], 1);
+    assert_eq!(report["acquisition"][0]["key"], "search.test");
+    assert_eq!(report["navigation"], 0);
+    assert!(!report.to_string().contains("private"));
+    assert!(!report.to_string().contains("secret"));
+    let other = db
+        .store
+        .site_report("other", at(0), at(6), "read", 60)
+        .await
+        .unwrap();
+    assert_eq!(other["navigation"], 1);
+    assert_eq!(other["ids"], 0);
+    assert_eq!(other["paths"][0]["key"], "/other");
+    db.cleanup().await;
+}

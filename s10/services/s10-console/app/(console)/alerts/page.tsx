@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { summarizeAlerts } from "@/lib/alert-summary";
 import { EmptyState } from "@/app/components/charts";
 import { StatTile } from "@/app/components/screen-bits";
@@ -269,6 +270,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
                         </span>
                       </td>
                       <td>
+                          <Link href={"/logs?"+new URLSearchParams({role:sp.role,tenant:sp.tenant,win:sp.win,query_id:"container_app_errors"})}>Azure errors ↗</Link>{" "}
                         {h.runbook ? (
                           <a href={h.runbook} target="_blank" rel="noreferrer" style={{ fontSize: 11 }}>
                             {h.runbook.includes("/llm?tab=generations") ? "cohort" : "runbook"} ↗

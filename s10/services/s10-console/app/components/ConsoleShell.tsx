@@ -31,24 +31,22 @@ type TenantLite = { id: string; name: string; last?: string };
 
 const NAV = [
   { id: "overview", label: "Overview", icon: "overview", href: "/" },
-  { id: "signals", label: "Signals", icon: "signals", href: "/signals" },
-  { id: "llm", label: "LLM cost", icon: "ask", href: "/llm" },
+  { id: "analytics", label: "Analytics", icon: "retention", href: "/analytics" },
   { id: "funnel", label: "Funnel", icon: "funnel", href: "/funnel" },
   { id: "retention", label: "Retention", icon: "retention", href: "/retention" },
   { id: "perf", label: "Performance", icon: "clock", href: "/perf" },
   { id: "alerts", label: "Alerts", icon: "alert", href: "/alerts" },
-  { id: "log-signals", label: "Signal logs", icon: "log", href: "/log-signals" },
   { id: "bug", label: "Bug context", icon: "bug", href: "/bug" },
   { id: "ask", label: "Ask", icon: "ask", href: "/ask" },
-  { id: "analytics", label: "Analytics", icon: "retention", href: "/analytics" },
 ];
 const NAV_OPS = [
+  { id: "signals", label: "Signals", icon: "signals", href: "/signals" },
+  { id: "log-signals", label: "Signal logs", icon: "log", href: "/log-signals" },
+  { id: "logs", label: "Logs", icon: "log", href: "/logs" },
+  { id: "llm", label: "LLM cost", icon: "ask", href: "/llm" },
   { id: "tenants", label: "Tenants", icon: "group", href: "/tenants" },
   { id: "admin", label: "Admin", icon: "admin", href: "/admin" },
-  { id: "logs", label: "Logs", icon: "log", href: "/logs" },
-  { id: "states", label: "States", icon: "layers", href: "/states" },
-  { id: "dag", label: "DAG", icon: "branch", href: "/dag" },
-  { id: "roadmap", label: "Roadmap", icon: "roadmap", href: "/roadmap" },
+  { id: "roadmap", label: "Coverage", icon: "roadmap", href: "/roadmap" },
 ];
 const SCREENS: Record<string, string> = {
   "/": "Overview",
@@ -67,7 +65,7 @@ const SCREENS: Record<string, string> = {
   "/logs": "Logs",
   "/states": "States",
   "/dag": "Decomposition DAG",
-  "/roadmap": "Roadmap",
+  "/roadmap": "Coverage",
 };
 
 /* click-outside popover (ported from app.jsx) */
@@ -203,6 +201,9 @@ export function ConsoleShell({
   // Build an href that preserves the current query while overriding some keys.
   const withParams = (updates: Record<string, string>) => {
     const next = new URLSearchParams(params.toString());
+    if (updates.tenant && updates.tenant!==tenant) {
+      for (const key of ["fsteps","rcohort","rreturn","name","kind","trace","did","issue","generation","domain","path","lookback"]) next.delete(key);
+    }
     for (const [k, v] of Object.entries(updates)) next.set(k, v);
     return `${pathname}?${next.toString()}`;
   };
@@ -297,16 +298,6 @@ export function ConsoleShell({
               </Link>
             );
           })}
-          <div className="nav-item soon" style={{ cursor: "default" }} title="Coming soon">
-            <Icon name="funnel" size={17} className="nav-ico" />
-            Funnel
-            <span className="nav-badge">soon</span>
-          </div>
-          <div className="nav-item soon" style={{ cursor: "default" }} title="Coming soon">
-            <Icon name="retention" size={17} className="nav-ico" />
-            Retention
-            <span className="nav-badge">soon</span>
-          </div>
         </div>
 
         <div className="rail-foot">
@@ -489,6 +480,11 @@ function withParamsHref(
   href: string,
 ): string {
   void pathname;
-  const qs = params.toString();
+  const scope=new URLSearchParams();
+  for(const key of ["role","tenant","win","self","trace","did"]){
+    const v=params.get(key);
+    if(v)scope.set(key,v);
+  }
+  const qs = scope.toString();
   return qs ? `${href}?${qs}` : href;
 }

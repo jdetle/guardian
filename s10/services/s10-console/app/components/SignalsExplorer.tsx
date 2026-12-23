@@ -364,7 +364,7 @@ export function SignalsExplorer({
       <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
         <div>
           <div className="eyebrow">Explore · {redacted ? "redacted view" : "full envelopes"}</div>
-          <h1 className="page-h1">Signals Explorer</h1>
+          <h1 className="page-h1">Signals Explorer</h1><p className="muted">Filter counts reflect this sample of {rows.length} records (up to 500).</p>
           {correlation?.traceId || correlation?.distinctId ? (
             <p className="page-lede muted" style={{ marginTop: 6 }}>
               Server-filtered by{" "}

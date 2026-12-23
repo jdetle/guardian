@@ -1,3 +1,4 @@
+import { domainOf, pathOf } from "@/lib/sites";
 import { ErrorState } from "@/app/components/charts";
 import { SignalsExplorer } from "@/app/components/SignalsExplorer";
 import { attributeFiltersForCorrelation, readCorrelation } from "@/lib/correlation";
@@ -28,6 +29,8 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
       {
         fromMs: sp.fromMs,
         toMs: sp.toMs,
+        kind: one(raw.kind),
+        name: one(raw.name),
         limit: 500,
         order: "newest",
         attributeFilters: attrFilters,
@@ -54,15 +57,41 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
     );
   }
 
+  const path = one(raw.path),
+    domain = one(raw.domain),
+    size = rows.length;
+  if (!redacted && (path || domain)) {
+    rows = rows.filter((row) => {
+      const e = row.envelope;
+      const c = e?.context as Record<string, string> | undefined;
+      const attrs = e?.attributes as Record<string, string> | undefined;
+      const actual = pathOf(String(c?.pathname || c?.current_url || attrs?.pathname || e?.name || ""));
+      const ref = domainOf(String(c?.referrer || ""));
+      return (
+        (!path || path === actual) &&
+        (!domain || domain === ref || (domain === "Internal" && ref === domainOf(c?.current_url || "")))
+      );
+    });
+  }
   return (
-    <SignalsExplorer
-      rows={rows}
-      redacted={redacted}
-      winLabel={windowLabel(sp.win)}
-      scope={scope}
-      win={sp.win}
-      beta={beta}
-      correlation={corr}
-    />
+    <>
+      {!redacted && (path || domain) && (
+        <p className="panel panel-pad">
+          {rows.length} matches for {path || domain} in the newest {size} records. Older matches may exist.{" "}
+          <a href={"/analytics?" + new URLSearchParams({ tenant: sp.tenant, role: sp.role, win: sp.win })}>
+            Return to site report
+          </a>
+        </p>
+      )}
+      <SignalsExplorer
+        rows={rows}
+        redacted={redacted}
+        winLabel={windowLabel(sp.win)}
+        scope={scope}
+        win={sp.win}
+        beta={beta}
+        correlation={corr}
+      />
+    </>
   );
 }

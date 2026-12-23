@@ -18,7 +18,7 @@ export function SavedViewsMenu() {
 
   const save = () => {
     try {
-      addSavedView(label, new URLSearchParams(sp.toString()));
+      addSavedView(label, new URLSearchParams(sp.toString()),pathname);
       setLabel("");
       refresh();
     } catch {
@@ -26,8 +26,9 @@ export function SavedViewsMenu() {
     }
   };
 
-  const apply = (qs: string) => {
-    router.push(qs ? `${pathname}?${qs}` : pathname);
+  const apply = ({qs,path}:SavedView) => {
+    const dest=path&&/^\/[a-z-]*$/.test(path)?path:pathname;
+    router.push(qs ? `${dest}?${qs}` : dest);
     setOpen(false);
   };
 
@@ -59,7 +60,7 @@ export function SavedViewsMenu() {
             <ul className="saved-views-list">
               {views.map((v) => (
                 <li key={v.id} className="saved-views-item">
-                  <button type="button" className="saved-views-apply" onClick={() => apply(v.qs)}>
+                  <button type="button" className="saved-views-apply" onClick={() => apply(v)}>
                     {v.label}
                   </button>
                   <button

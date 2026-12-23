@@ -158,6 +158,51 @@ pub async fn timeseries(
     })))
 }
 
+#[derive(Deserialize)]
+pub struct SiteParams {
+    tenant_id: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    goal: String,
+}
+
+pub async fn site_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SiteParams>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    let tenant = pin_single_tenant(&principal, q.tenant_id.as_deref())?;
+    let duration = q.to_ms.saturating_sub(q.from_ms);
+    if !(1..=30 * 86_400_000).contains(&duration)
+        || q.from_ms < 0
+        || q.to_ms > 253402300799999
+        || q.goal.len() > 256
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid_report_range_or_goal"})),
+        ));
+    }
+    let step = match duration {
+        ..=3_600_000 => 60,
+        ..=86_400_000 => 3600,
+        _ => 86400,
+    };
+    let data = state
+        .store
+        .site_report(&tenant, q.from_ms, q.to_ms, &q.goal, step)
+        .await
+        .map_err(|e| {
+            tracing::error!(error=?e,"site report failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":"site_report_failed"})),
+            )
+        })?;
+    Ok(Json(json!({"data":data})))
+}
+
 // ── /v1/breakdown ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]

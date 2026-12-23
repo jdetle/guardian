@@ -1,3 +1,6 @@
+import {Telemetry} from "@/app/components/Telemetry";
+import {Probes} from "@/app/components/Probes";
+import {Suspense} from "react";
 import { EmptyState, Sparkline } from "@/app/components/charts";
 import { Chip } from "@/app/components/chips";
 import { Icon } from "@/app/components/Icon";
@@ -42,6 +45,8 @@ function reasonChip(reason: string) {
 
 export default async function AdminPage({ searchParams }: { searchParams: SearchParams }) {
   const sp = await resolveScope(await searchParams);
+  const params=await searchParams;
+  if(params.telemetry==="1") return <Telemetry searchParams={searchParams}/>;
   const operator = sp.role === "operator";
 
   const hp = await health();
@@ -69,6 +74,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
         <div>
           <div className="eyebrow">Operations · {operator ? "operator scope" : "restricted"}</div>
           <h1 className="page-h1">Admin</h1>
+          <nav className="site-nav"><a href={`/admin?telemetry=1&tenant=${encodeURIComponent(sp.tenant)}&role=${sp.role}&win=${sp.win}`}>Signal volume</a>
+          <a href="/states">Data states</a><a href="/dag">Decomposition DAG</a><a href={"/roadmap?"+new URLSearchParams({tenant:sp.tenant,win:sp.win,role:sp.role})}>Signal coverage</a></nav>
+          {operator&&<details><summary>Analytics endpoint status</summary><Suspense fallback="Checking endpoints…"><Probes sp={sp}/></Suspense></details>}
           <p className="page-lede">
             Cross-tenant operational data — counts, integrity rejections, and the PII-scrub audit.
           </p>
@@ -152,7 +160,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                       <div className="row" style={{ gap: 8 }}>
                         <span className="who-av" style={{ width: 18, height: 18 }} />
                         <span>
-                          <b style={{ fontWeight: 600 }}>{tenantName(t.tenant_id)}</b>{" "}
+                          <a href={"/analytics?"+new URLSearchParams({tenant:t.tenant_id,win:sp.win,role:sp.role})}>{tenantName(t.tenant_id)} · tracking coverage →</a>{" "}
                           <span className="mono muted" style={{ fontSize: 10.5 }}>
                             {t.tenant_id}
                           </span>

@@ -239,11 +239,11 @@ function bucketKeyToMs(key: string, bucket: "hour" | "day"): number {
  * gaps with zeros across the requested range.
  */
 export async function fetchTimeseries(
-  opts: { fromMs: number; toMs: number; bucket: "hour" | "day"; kind?: string },
+  opts: { fromMs: number; toMs: number; bucket: "hour" | "day"; kind?: string;name?:string },
   scope?: Scope,
 ): Promise<TimePoint[]> {
   const groups = await aggregateEnvelopes(
-    { fromMs: opts.fromMs, toMs: opts.toMs, kind: opts.kind, limit: 1000 },
+    { fromMs: opts.fromMs, toMs: opts.toMs, kind: opts.kind,name:opts.name, limit: 1000 },
     opts.bucket,
     scope,
   );
@@ -1075,4 +1075,19 @@ export async function signalCoverage(scope: Scope, kind: string, to_ms: number) 
   const rows = coverage(sample, window);
   if ([...rows.keys()].some(key => key !== kind)) throw Error("Unexpected kind");
   return rows.get(kind) ?? 0;
+}
+
+// Return null only for a pre-site-report Query deployment. Authorization,
+// timeout and database errors must remain visible to the report.
+export async function fetchSiteReport(scope: Scope, fromMs: number, toMs: number, goal: string) {
+  const params = new URLSearchParams({tenant_id: scope.tenant, from_ms:String(fromMs), to_ms:String(toMs), goal});
+  try {
+    const {data} = await call<{data: import("./sites").Report}>("/v1/site-report?"+params, {headers:authHeaders(scope)});
+    if (!data || !Number.isFinite(data.pages)) throw new Error("Invalid site report");
+    // SQL reports encode the trend bucket index as a number.
+    return {...data, trend:data.trend?.map(row=>({...row,key:String(row.key)})),goals:goal?data.goals:undefined};
+  } catch (e) {
+    if (e instanceof QueryResponseError && e.status === 404) return null;
+    throw e;
+  }
 }

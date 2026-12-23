@@ -12,54 +12,23 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: `test-results/screens/${name}.png`, fullPage: true });
 }
 
-test("Overview renders hero, stat tiles, and breakdowns", async ({ page }, testInfo) => {
+test("Portfolio links to the scoped traffic comparison", async ({page})=>{
   await page.goto("/?win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Overview");
-
-  // hero volume panel + a non-zero total
-  await expect(page.locator(".panel-title", { hasText: "Signal volume" })).toBeVisible();
-  await expect(page.locator(".panel-title", { hasText: "By kind" })).toBeVisible();
-  await expect(page.locator(".panel-title", { hasText: "By category" })).toBeVisible();
-
-  // stat tiles
-  await expect(page.getByText("Total signals")).toBeVisible();
-  await expect(page.getByText("Unique errors")).toBeVisible();
-
-  // operator-only ingest integrity strip (driven by mocked rejection/scrub feeds)
-  await expect(page.getByText("Ingest integrity")).toBeVisible();
-  await expect(page.getByText("trust signals")).toBeVisible();
-
-  // ingest health reflects the mock /health → OK
-  await expect(page.getByText("db · ok")).toBeVisible();
-
-  await shot(page, "overview");
-  expect(testInfo.errors).toHaveLength(0);
+  await expect(page.getByRole("heading",{name:"Your sites"})).toBeVisible();
+  await expect(page.locator(".portfolio")).toContainText("Visitor IDs");
+  await page.locator(".portfolio").getByRole("link",{name:/jdetle.com/}).click();
+  await expect(page).toHaveURL(/analytics.*tenant=rust-blog.*win=30d/);
+  await expect(page.locator("#paths")).toContainText("Page paths");
+  await expect(page.locator("#refs")).toContainText("Page referrers");
+  await expect(page.locator("#goal")).toContainText("Save on this device");
+  await shot(page,"site-report");
 });
 
-test("Overview shows the Content panel (top pages + referrers) for a single tenant", async ({
-  page,
-}, testInfo) => {
-  // Scoped to one tenant → the Content panel renders (it self-guards on "all").
-  await page.goto("/?win=30d&tenant=rust-blog");
-  await expect(page.locator("h1.page-h1")).toHaveText("Overview");
-
-  // Exact unique-visitor count (Postgres count(distinct …), no ClickHouse).
-  await expect(page.locator(".stat-label", { hasText: "Unique visitors" })).toBeVisible();
-  await expect(page.locator(".stat-label", { hasText: "Page views" })).toBeVisible();
-
-  const pages = page.locator(".panel", { hasText: "Top pages" });
-  const referrers = page.locator(".panel", { hasText: "Top referrers" });
-  await expect(pages.locator(".panel-title", { hasText: "Top pages" })).toBeVisible();
-  await expect(referrers.locator(".panel-title", { hasText: "Top referrers" })).toBeVisible();
-
-  // The pages table lists paths with a views and a unique-visitor column.
-  await expect(pages.getByText("uniq", { exact: true })).toBeVisible();
-  await expect(pages.getByText("/", { exact: false }).first()).toBeVisible();
-  // Direct traffic (empty referrer) is labelled, not blank.
-  await expect(referrers.getByText("(direct)")).toBeVisible();
-
-  await shot(page, "overview-content");
-  expect(testInfo.errors).toHaveLength(0);
+test("Admin keeps signal breakdowns and integrity separate from traffic", async ({page})=>{
+  await page.goto("/admin?telemetry=1&win=30d");
+  for(const label of ["Signal volume","Total signals","By kind","By category","Ingest integrity","db · ok"]){
+    await expect(page.getByText(label,{exact:true}).first()).toBeVisible();
+  }
 });
 
 test("Funnel renders step conversion for a single tenant", async ({ page }, testInfo) => {
@@ -114,7 +83,7 @@ test("Retention prompts to pick a tenant under the cross-tenant scope", async ({
 
 test("Analytics breakdown explorer renders rows for a single tenant", async ({ page }) => {
   await page.goto("/analytics?tenant=rust-blog&win=30d&bkind=page&bdim=context.pathname");
-  await expect(page.locator("h1.page-h1").first()).toHaveText("Product analytics");
+  await expect(page.locator("h1.page-h1").first()).toHaveText("jdetle.com");
   await expect(page.getByRole("button", { name: /run breakdown/i })).toBeVisible();
   await expect(page.locator(".panel-title", { hasText: "page by context.pathname" })).toBeVisible();
 });
@@ -325,4 +294,18 @@ test("LLM operations show reliability, cost coverage, and tenant-scoped trace li
   await expect(panel.getByRole("rowheader", { name: "v2" })).toBeVisible();
   await panel.getByRole("link", { name: "View trace generation-retry in rust-blog" }).click();
   await expect(page).toHaveURL(/\/bug\?.*tenant=rust-blog.*trace=generation-retry/);
+});
+
+test("Site goals persist across navigation and stay scoped by site", async ({page})=>{
+  await page.goto("/analytics?tenant=rust-blog&win=30d");
+  const selector=page.getByRole("combobox",{name:"Goal event"});
+  await expect(selector).toBeVisible();
+  const choice=await selector.locator("option").evaluateAll(opts=>opts.map(o=>(o as HTMLOptionElement).value).find(v=>v&&v!=="post_read"));
+  expect(choice).toBeTruthy();
+  await selector.selectOption(choice!);
+  await page.getByRole("button",{name:"Save on this device"}).click();
+  await expect(page.locator(".site-summary")).toContainText(choice!);
+  await page.goto("/?win=30d");
+  await expect(page.locator(".portfolio tr").filter({hasText:"jdetle.com"})).toContainText(choice!);
+  await expect(page.locator(".portfolio tr").filter({hasNotText:"jdetle.com"}).getByText(choice!,{exact:true})).toHaveCount(0);
 });

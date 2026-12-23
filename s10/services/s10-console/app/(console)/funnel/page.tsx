@@ -1,3 +1,5 @@
+import { isAction } from "@/lib/sites";
+import { goalFor } from "@/lib/siteGoals";
 import { EmptyState } from "@/app/components/charts";
 import { FunnelControls } from "@/app/components/FunnelControls";
 import { StatTile } from "@/app/components/screen-bits";
@@ -46,18 +48,30 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
 
   // Distinct event names for this tenant power the step datalist. Reuse the RBAC
   // aggregate path (group_by name) rather than the legacy dimensions endpoint.
+  let failed = false;
   const suggestions = singleTenant
-    ? (await aggregateEnvelopes({ ...range, kind: "event", limit: 50 }, "name", scope).catch(() => []))
+    ? (
+        await aggregateEnvelopes(
+          { ...range, kind: "event", reportOnly: true, limit: 100 },
+          "name",
+          scope,
+        ).catch(() => {
+          failed = true;
+          return [];
+        })
+      )
         .map((g) => g.key)
-        .filter(Boolean)
+        .filter(isAction)
     : [];
 
   const { windowHours } = parseFunnelParams(raw);
   let { steps } = parseFunnelParams(raw);
-  // With no explicit steps, seed from the two most common events so the screen
-  // shows a real funnel on first load rather than an empty form.
-  const seeded = steps.length < 2 && suggestions.length >= 2;
-  if (seeded) steps = suggestions.slice(0, Math.min(3, suggestions.length));
+  const goal = singleTenant ? await goalFor(sp.tenant) : "";
+  const startEvent = ["site_access_verified", "navigation.viewed", "session_start", "page_view"].find(
+    (name) => name !== goal && suggestions.includes(name),
+  );
+  const seeded = !steps.length && !!goal && !!startEvent;
+  if (seeded) steps = [startEvent!, goal];
 
   const result =
     singleTenant && steps.length >= 2
@@ -75,9 +89,8 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
           <div className="eyebrow">Funnel · {singleTenant ? tenantName(sp.tenant) : "select a tenant"}</div>
           <h1 className="page-h1">Conversion funnel</h1>
           <p className="page-lede">
-            Distinct identities reaching each ordered event, where every step must follow the
-            previous within the conversion window. Counts only — no raw events transit here. Runs on
-            Postgres at this scale; ClickHouse is the scale-out path, not a prerequisite.
+            Distinct identities reaching each ordered event, where every step must follow the previous within
+            the conversion window. Use Views to save this journey for the selected site.
           </p>
         </div>
         {result ? (
@@ -100,19 +113,17 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
         <>
           <FunnelControls steps={steps} windowHours={windowHours} suggestions={suggestions} />
 
+          {failed && <p role="alert">Event suggestions unavailable. Enter steps manually.</p>}
           {seeded ? (
             <p className="muted" style={{ fontSize: 12, margin: "0 0 14px" }}>
-              Showing a starter funnel from this tenant&apos;s most common events. Edit the steps
-              above to build your own.
+              Suggested journey from a recorded entry event to your site goal. Edit the steps above to build
+              your own.
             </p>
           ) : null}
 
           {result && result.steps.length >= 2 ? (
             <>
-              <div
-                className="grid"
-                style={{ gridTemplateColumns: "repeat(3, 1fr)", marginBottom: 14 }}
-              >
+              <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)", marginBottom: 14 }}>
                 <StatTile
                   label="Entered funnel"
                   icon="user"
@@ -133,7 +144,8 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
                   accent={overall < 0.1 ? "var(--c-terracotta)" : "var(--ok)"}
                   sub={
                     <span className="muted">
-                      within {result.windowHours >= 24 ? `${result.windowHours / 24}d` : `${result.windowHours}h`}
+                      within{" "}
+                      {result.windowHours >= 24 ? `${result.windowHours / 24}d` : `${result.windowHours}h`}
                     </span>
                   }
                 />
@@ -166,9 +178,7 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
                           {i > 0 ? (
                             <>
                               <span>{pct(s.pct_of_prev)} of previous</span>
-                              {dropped > 0 ? (
-                                <span className="drop">−{pct(dropped)} drop-off</span>
-                              ) : null}
+                              {dropped > 0 ? <span className="drop">−{pct(dropped)} drop-off</span> : null}
                             </>
                           ) : null}
                         </div>
@@ -194,13 +204,17 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
                 hint={
                   suggestions.length
                     ? "Pick two or more event names above to build a funnel."
-                    : "This tenant has no event-kind signals in the window yet."
+                    : "Choose an entry action and your intended outcome."
                 }
               />
             </div>
           ) : (
             <div className="panel panel-pad">
-              <EmptyState glyph="empty" title="Funnel query failed" hint="Try a narrower step list or window." />
+              <EmptyState
+                glyph="empty"
+                title="Funnel query failed"
+                hint="Try a narrower step list or window."
+              />
             </div>
           )}
         </>

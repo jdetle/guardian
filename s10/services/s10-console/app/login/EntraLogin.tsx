@@ -18,7 +18,9 @@ export default function LoginPage() {
       await new Promise((r) => setTimeout(r, 3000));
       const data = await pollSignIn(flowId);
       if (data.status === "ok") {
-        window.location.href = "/";
+        const destination = new URLSearchParams(location.search).get("next") || "/";
+        const target = new URL(/^\/(?![\/\\])/.test(destination)?destination:"/",location.origin);
+        window.location.href = target.origin === location.origin ? target.href : "/";
         return;
       }
       if (data.status === "error") {

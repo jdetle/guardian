@@ -929,6 +929,31 @@ impl RawStore for PostgresRawStore {
             .collect()
     }
 
+    async fn site_report(
+        &self,
+        tenant: &str,
+        from: i64,
+        to: i64,
+        goal: &str,
+        step: i64,
+    ) -> anyhow::Result<serde_json::Value> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(AGGREGATE_STATEMENT_TIMEOUT_SQL)
+            .execute(&mut *tx)
+            .await?;
+        let report = sqlx::query_scalar(include_str!("site.sql"))
+            .bind(tenant)
+            .bind(ms_to_dt(from))
+            .bind(ms_to_dt(to))
+            .bind(goal)
+            .bind(step as f64)
+            .fetch_one(&mut *tx)
+            .await
+            .context("site report")?;
+        tx.commit().await?;
+        Ok(report)
+    }
+
     async fn retention(&self, q: &RetentionQuery<'_>) -> anyhow::Result<Vec<RetentionCohort>> {
         // Granularity is resolved to a static date_trunc unit + period length;
         // caller text never reaches SQL.

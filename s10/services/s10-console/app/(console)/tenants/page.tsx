@@ -30,7 +30,7 @@ export default async function TenantsPage({ searchParams }: { searchParams: Sear
           <h1 className="page-h1">Tenants</h1>
           <p className="page-lede">
             Every tenant reporting to s10 — signal volume, first/last seen, and 14-day trend.
-            Click a row to explore that tenant&apos;s signals.
+            Click a row to open its traffic report. This inventory includes infrastructure and console activity.
           </p>
         </div>
         <span className={"role-badge role-" + sp.role}>

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import "./globals.css";
+import "./components/sites.css";
 
 export const metadata: Metadata = {
   title: "s10 console",

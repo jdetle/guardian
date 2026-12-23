@@ -5,6 +5,7 @@ import { AiOperationPanel } from "@/app/components/AiOperationPanel";
 import { LlmOperationsPanel } from "@/app/components/LlmOperationsPanel";
 import { GenerationsPanel } from "@/app/components/GenerationsPanel";
 import { LlmGroupToggle } from "@/app/components/LlmGroupToggle";
+import {goalFor} from "@/lib/siteGoals";
 import { LlmSpendChart } from "@/app/components/LlmSpendChart";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
@@ -57,7 +58,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
   const raw = await searchParams;
   const sp = resolveScope(raw);
   const scope: Scope = { role: sp.role, tenant: sp.tenant };
-  const crossTenant = sp.role === "operator";
+  const crossTenant = sp.tenant==="all";
   const winLabel = windowLabel(sp.win);
   const range = { fromMs: sp.fromMs, toMs: sp.toMs };
   // Group-by lives in the URL (`lg`) — validated against the fixed dim set so
@@ -136,6 +137,8 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
     !showSummary ? null : fetchLlmOperations({ ...range, groupBy: operationGroup }, scope).catch(() => null),
   ]);
 
+  const goal=overview&&sp.tenant!=="all"?await goalFor(sp.tenant):"";
+  const completions=goal?await aggregateEnvelopes({...range,kind:"event",name:goal},"kind",scope).then(rows=>rows[0]?.count).catch(()=>undefined):undefined;
   const totals = rollup?.totals ?? { calls: 0, total_tokens: 0, cost_usd: 0 };
   const modelBars: BarDatum[] = (rollup?.rows ?? []).map((r, i) => ({
     key: r.key || "(unknown)",
@@ -201,7 +204,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
 
       {showSummary ? (
       <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)", marginBottom: 14 }}>
-        <StatTile label="Total spend" icon="ask" value={usd(totals.cost_usd)} accent="var(--c-olive)" sub={<span className="muted">{winLabel} window</span>} />
+        <StatTile label="Total spend" icon="ask" value={usd(totals.cost_usd)} accent="var(--c-olive)" sub={<span className="muted">{goal&&completions&&rollup?usd(totals.cost_usd/completions)+" per "+goal:winLabel+" window"}</span>} />
         <StatTile label="Total tokens" icon="signals" value={nfShort(totals.total_tokens)} sub={<span className="muted">input + output</span>} />
         <StatTile label="LLM calls" icon="database" value={nf(totals.calls)} sub={<span className="muted">ai.usage events</span>} />
         <StatTile label="Eval pass rate" icon="bug" value={evals?.value ?? "—"} sub={<span className="muted">{evals?.detail}</span>} />

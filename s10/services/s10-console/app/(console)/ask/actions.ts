@@ -32,6 +32,40 @@ export async function runAsk(input: {
   const bucket = windowBucket(input.win);
 
   switch (input.templateId) {
+    case "pages": {
+      const points = await fetchTimeseries({ fromMs, toMs, bucket, kind: "page" }, scope);
+      return { chart: "area", points, bucket, label: "page records" };
+    }
+    case "reads": {
+      const points = await fetchTimeseries(
+        { ...windowRange("7d"), bucket: "day", kind: "event", name: "post_read" },
+        scope,
+      );
+      return { chart: "area", points, bucket: "day", label: "post_read events" };
+    }
+    case "site_changes": {
+      const get = (end: number) =>
+        aggregateEnvelopes(
+          { fromMs: end - (toMs - fromMs), toMs: end, kind: "page", limit: 1000 },
+          "tenant",
+          scope,
+        );
+      const [now, before] = await Promise.all([get(toMs), get(fromMs)]);
+      const keys = new Set([...now, ...before].map((x) => x.key));
+      const bars = [...keys]
+        .filter((k) => !k.startsWith("_") && k !== "s10-console")
+        .map((k) => {
+          const diff =
+            (now.find((x) => x.key === k)?.count ?? 0) - (before.find((x) => x.key === k)?.count ?? 0);
+          return {
+            key: k + (diff < 0 ? " ↓" : diff > 0 ? " ↑" : " flat"),
+            count: Math.abs(diff),
+            c: diff < 0 ? "var(--terracotta)" : "var(--olive)",
+          };
+        })
+        .sort((a, b) => b.count - a.count);
+      return { chart: "bar", bars };
+    }
     case "volume": {
       const points = await fetchTimeseries({ fromMs, toMs, bucket }, scope);
       return { chart: "area", points, bucket, label: "signals" };

@@ -127,6 +127,7 @@ export function AskConsole({
     <div className="page fade-in" style={{ maxWidth: 1180 }}>
       <div className="eyebrow">Ask · constrained query → visualization</div>
       <h1 className="page-h1">Ask</h1>
+      <nav className="site-nav">{[["Top pages","paths"],["Referring domains","refs"],["Landing pages and goal conversions","landing"]].map(([label,id])=><Link key={id} href={"/analytics?"+new URLSearchParams({...scope,win})+"#"+id}>{label} →</Link>)}</nav>
       <p className="page-lede">
         Pick a query template; s10 runs it within your role scope and auto-selects a chart from a
         fixed vocabulary based on the result shape. Free-form text never runs against the admin key —

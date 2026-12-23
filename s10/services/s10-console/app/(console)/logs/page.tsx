@@ -3,7 +3,7 @@ import Link from "next/link";
 import { EmptyState } from "@/app/components/charts";
 import { Chip } from "@/app/components/chips";
 import { Icon } from "@/app/components/Icon";
-import { ROLES, absTime, nf, relTime, resolveScope } from "@/lib/enums";
+import { ROLES, absTime, nf, relTime, windowHours, resolveScope } from "@/lib/enums";
 import { fetchAdminLogs, type AdminLogQueryId, type AdminLogRow } from "@/lib/s10";
 
 export const dynamic = "force-dynamic";
@@ -156,7 +156,7 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
     : "container_app_stdout";
   const service = one(raw.service);
   const hoursRaw = Number.parseInt(one(raw.hours) ?? "", 10);
-  const hours = HOURS_OPTS.includes(hoursRaw) ? hoursRaw : 24;
+  const hours = HOURS_OPTS.includes(hoursRaw) ? hoursRaw : Math.min(168,Math.max(1,windowHours(sp.win)));
 
   let result: { rows: AdminLogRow[]; workspace_id: string; row_count: number } = {
     rows: [],
@@ -187,7 +187,7 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
       <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
         <div>
           <div className="eyebrow">Operations · Azure Monitor</div>
-          <h1 className="page-h1">Logs</h1>
+          <h1 className="page-h1">Logs</h1><p>Azure infrastructure across services · {hours}h. For tenant application events, open <Link href={"/log-signals?"+new URLSearchParams({tenant:sp.tenant,role:sp.role,win:sp.win})}>Signal logs</Link>.</p>
           <p className="page-lede">
             Container App stdout, Activity Log errors, and traces from{" "}
             <span className="mono" style={{ fontSize: 11.5 }}>

@@ -66,5 +66,6 @@ export async function localSignIn(data: FormData): Promise<void> {
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly:true, secure:origin.startsWith("https://"), sameSite:"strict", path:"/", maxAge:28800,
   });
-  redirect("/");
+  const next=String(data.get("next")||"/");
+  redirect(/^\/(?![\/\\])/.test(next)&&!/[\u0000-\u001f]/.test(next)?next:"/");
 }
