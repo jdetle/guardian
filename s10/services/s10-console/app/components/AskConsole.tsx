@@ -221,7 +221,7 @@ export function AskConsole({
               <div className="scope-foot">
                 <span className="chip sm" style={{ ["--chip-c" as string]: "var(--c-terracotta)" }}>
                   <Icon name="admin" size={10} />
-                  {scope.role === "operator" ? "all tenants" : tenantName(scope.tenant)}
+                  {tenantName(scope.tenant)}
                 </span>
                 <span className="sf-sep">·</span>
                 <span>
