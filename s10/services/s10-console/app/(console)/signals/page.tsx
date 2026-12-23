@@ -88,7 +88,7 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
         </p>
       )}
       {one(raw.original) === "1" && (
-        <p className="site-note">Original page signals include test traffic. Earlier grouped events are stored separately.</p>
+        <p className="site-note">Original page signals include bots, automation, tests and repeat deliveries by ingestion time. Earlier grouped events are stored separately.</p>
       )}
       <SignalsExplorer
         rows={rows}

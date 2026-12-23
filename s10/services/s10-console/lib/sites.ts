@@ -34,6 +34,7 @@ export type Report = {
   currentPages?: number;
   currentIdentified?: number;
   excludedTests?: number;
+  traffic?: import("./traffic").Traffic | null;
   incomplete?: boolean;
 };
 export const defaults = new Map([

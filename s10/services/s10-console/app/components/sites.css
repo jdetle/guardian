@@ -139,3 +139,21 @@
 summary {
   cursor: pointer;
 }
+
+.traffic-quality {
+  scroll-margin-top: 75px;
+}
+.traffic-quality .site-scroll {
+  max-height: none;
+}
+.traffic-quality .tbl td:last-child {
+  min-width: 230px;
+  max-width: 440px;
+  color: var(--muted-ink);
+}
+.traffic-quality .tbl td:not(:first-child):not(:last-child) {
+  text-align: right;
+}
+.traffic-quality .tbl th:not(:first-child):not(:last-child) {
+  text-align: right;
+}

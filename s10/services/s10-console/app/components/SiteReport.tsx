@@ -1,3 +1,5 @@
+import { TrafficQuality } from "./TrafficQuality";
+import { excludedPages } from "@/lib/traffic";
 import { trackerCoverage, coveragePct, goalRate, points } from "@/lib/journeys";
 import Link from "next/link";
 import { Suspense } from "react";
@@ -27,6 +29,7 @@ function Delta({ n, p }: { n?: number; p?: number }) {
 }
 function coverage(r: Report) {
   if (r.navigation) return "Navigation only";
+  if (!r.pages && excludedPages(r.traffic)) return "Only excluded traffic";
   if (!r.pages && r.excludedTests) return "Only test traffic";
   if (!r.pages) return r.vitals ? "Vitals without pages" : "No pages recorded";
   if (!r.ids) return "Visitor IDs unavailable";
@@ -182,6 +185,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
                   "Site",
                   "Pages",
                   "Content",
+                  "Automation¹",
                   "Visitor IDs",
                   "ID coverage",
                   "Sessions",
@@ -217,7 +221,14 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
                           )}
                         </td>
                         <td>
+                          <Link href={href(s, "/analytics") + "#traffic"}>
+                            {n.traffic === undefined ? "—" : fmt(excludedPages(n.traffic))}
+                            {!!n.traffic?.suspected && <small>{fmt(n.traffic.suspected.pages)} suspected</small>}
+                          </Link>
+                        </td>
+                        <td>
                           {fmt(n.ids)}
+                          {n.traffic && <small><Link href={href(s, "/analytics") + "#traffic"}>{fmt(n.traffic.likely?.ids ?? 0)} likely human</Link></small>}
                           <Delta n={n.ids || undefined} p={comparable ? b.ids || undefined : undefined} />
                         </td>
                         <td>{coveragePct(n)}
@@ -250,7 +261,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
                         </td>
                       </>
                     ) : (
-                      <td colSpan={7}>Couldn’t load this site</td>
+                      <td colSpan={8}>Couldn’t load this site</td>
                     )}
                   </tr>
                 );
@@ -260,7 +271,9 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
         </div>
       </div>
       <p className="site-note">
-        ID coverage is the share of pages with a visitor ID. New views use the current tracker within this window. Known tests are excluded. Goal rate is the share of recorded sessions
+        ¹ Excluded bot and automation pages, including suspected activity. Open a count for details.
+        Page and visitor totals include likely human and unknown visits. Tests and repeat deliveries are excluded.
+        ID coverage is the share of pages with a visitor ID. New views use the current tracker within this window. Goal rate is the share of recorded sessions
         with a later goal. Changes are in percentage points. A dash means unavailable. Content excludes
         recognized verification, crawler, automation and unknown paths.
       </p>
@@ -441,6 +454,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
     <>
       <nav className="site-nav">
         {s.role === "operator" && <Link href={href({ ...s, tenant: "all" }, "/")}>← All sites</Link>}
+        {n.traffic && <a href="#traffic">Traffic quality</a>}
         {["perf", "alerts", "bug", "signals", "log-signals", "logs", "funnel", "retention"].map((k, i) => (
           <Link
             key={k}
@@ -476,7 +490,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
       {b && !same && (
         <p>Tracking changed between page and navigation records. Counts are not comparable.</p>
       )}
-      {!!n.excludedTests && (
+      {!n.traffic && !!n.excludedTests && (
         <p className="site-note">
           Excluded {fmt(n.excludedTests)} test page {n.excludedTests === 1 ? "view" : "views"}.{" "}
           <Link href={href(s, "/signals", { kind: "page", original: "1" })}>Inspect original signals →</Link>
@@ -497,6 +511,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
         <div>
           <small>Visitor IDs</small>
           <strong>{fmt(n.ids)}</strong>
+          {n.traffic && <a href="#traffic">{fmt(n.traffic.likely?.ids ?? 0)} likely human</a>}
           <Delta n={n.ids || undefined} p={same?.ids || undefined} />
         </div>
         <div>
@@ -594,6 +609,8 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           <small>Only the leading values were available. Unmatched records are unclassified.</small>
         )}
       </div>
+      {n.traffic && <TrafficQuality data={n.traffic} prior={b?.traffic}
+        original={href(s, "/signals", { kind: "page", original: "1" })} />}
       <Trend s={s} n={n} b={same} />
       <div className="site-grid">
         <Breakdown
