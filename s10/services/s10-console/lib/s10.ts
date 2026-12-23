@@ -857,6 +857,7 @@ export async function fetchRetention(
  * `referrer` under `context`). `identity.*` is intentionally not groupable.
  */
 export type BreakdownDim =
+  | "page_path"
   | "name"
   | "category"
   | "source"

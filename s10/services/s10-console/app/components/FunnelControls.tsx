@@ -40,8 +40,7 @@ export function FunnelControls({
     router.push(`${pathname}?${next.toString()}`);
   };
 
-  const setStep = (i: number, v: string) =>
-    setDraft((d) => d.map((s, j) => (j === i ? v : s)));
+  const setStep = (i: number, v: string) => setDraft((d) => d.map((s, j) => (j === i ? v : s)));
   const addStep = () => setDraft((d) => (d.length < MAX_STEPS ? [...d, ""] : d));
   const removeStep = (i: number) =>
     setDraft((d) => (d.length > MIN_STEPS ? d.filter((_, j) => j !== i) : d));
@@ -66,16 +65,16 @@ export function FunnelControls({
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {draft.map((step, i) => (
           <div key={i} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span
-              className="muted mono"
-              style={{ width: 22, textAlign: "right", fontSize: 12 }}
-            >
+            <span className="muted mono" style={{ width: 22, textAlign: "right", fontSize: 12 }}>
               {i + 1}
             </span>
             <input
               className="funnel-input"
               list="funnel-event-names"
-              placeholder={i === 0 ? "first event (e.g. page_view)" : "next event"}
+              aria-label={`Step ${i + 1}`}
+              pattern="[^,]+"
+              title="Use one page or event per step"
+              placeholder={i === 0 ? "page:/pricing or event" : "next page or event"}
               value={step}
               onChange={(e) => setStep(i, e.target.value)}
               style={{ flex: 1 }}
@@ -111,6 +110,7 @@ export function FunnelControls({
         </label>
         <select
           className="funnel-input"
+          aria-label="Conversion window"
           value={win}
           onChange={(e) => setWin(Number(e.target.value))}
           style={{ width: 120 }}

@@ -1,7 +1,8 @@
+import { coveragePct, goalRate, points } from "@/lib/journeys";
 import Link from "next/link";
 import { Suspense } from "react";
 import { nf, relTime, tenantName, windowLabel, type ScreenScope } from "@/lib/enums";
-import { aggregateEnvelopes, fetchMetricsAggregate, listTenants } from "@/lib/s10";
+import { breakdown, fetchMetricsAggregate, listTenants } from "@/lib/s10";
 import { change, compare, countOf, isAction, prior, report, type Report, type Row } from "@/lib/sites";
 import { goalFor } from "@/lib/siteGoals";
 import { saveGoal } from "@/app/actions/siteGoal";
@@ -78,8 +79,8 @@ function heading(s: ScreenScope) {
       </div>
       <h1 className="page-h1">{s.tenant === "all" ? "Your sites" : tenantName(s.tenant)}</h1>
       <p className="page-lede">
-        Compared with the previous {windowLabel(s.win)}. Visitor IDs can include repeat devices and automated
-        activity.
+        Compared with the previous {windowLabel(s.win)}. Visitor IDs can include repeat devices and
+        automated activity.
       </p>
     </>
   );
@@ -114,14 +115,25 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
     );
   }
   const diff = (r: (typeof rows)[number]) =>
-    r.now && r.before && !!r.now.navigation === !!r.before.navigation
-      ? r.now.pages - r.before.pages
+    r.now?.segments &&
+    r.before?.segments &&
+    !r.now.incomplete &&
+    !r.before.incomplete &&
+    !!r.now.navigation === !!r.before.navigation
+      ? countOf(r.now.segments, "Content") - countOf(r.before.segments, "Content")
       : Infinity;
   rows.sort((a, b) =>
     sort === "declines" ? diff(a) - diff(b) : (b.now?.pages ?? -1) - (a.now?.pages ?? -1),
   );
   const down = rows.filter((r) => diff(r) < 0).sort((a, b) => diff(a) - diff(b))[0];
-  const gaps = rows.filter((r) => !r.now?.ids || r.now.navigation).length;
+  const gaps = rows.filter(({ now }) => !now?.sessions || !now.ids || now.identified !== now.pages).length;
+  const swing = rows
+    .flatMap(({ s, now, before, goal }) => {
+      const a = goalRate(now),
+        b = goalRate(before);
+      return goal && a != null && b != null && a !== b ? [{ s, goal, a, b }] : [];
+    })
+    .sort((x, y) => Math.abs(y.a - y.b) - Math.abs(x.a - x.b))[0];
   return (
     <>
       <div className="site-summary">
@@ -131,7 +143,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
           {gaps} with limited audience data
         </div>
         <div>
-          <small>Largest page decline</small>
+          <small>Largest content decline</small>
           {down ? (
             <Link href={href(down.s, "/analytics")}>
               <strong>{tenantName(down.s.tenant)}</strong>
@@ -142,19 +154,15 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
           )}
         </div>
         <div>
-          <small>Availability</small>
-          <strong>
-            {checks
-              ? rows.filter((r) =>
-                  checks.some((c) =>
-                    [r.s.tenant, tenantName(r.s.tenant).replaceAll(".", "-")].includes(c.key),
-                  ),
-                ).length +
-                " / " +
-                rows.length
-              : "—"}
-          </strong>
-          sites with check samples
+          <small>Largest goal rate change</small>
+          {swing ? (
+            <Link href={href(swing.s, "/analytics") + "#goal"}>
+              <strong>{points(swing.a, swing.b)}</strong>
+              {tenantName(swing.s.tenant)} · {swing.goal} →
+            </Link>
+          ) : (
+            <strong>No measurable change</strong>
+          )}
         </div>
       </div>
       <div className="panel">
@@ -162,22 +170,30 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
           <span className="panel-title">Site performance</span>
           <div className="spacer" />
           <Link href={href(s, "/", { sort: sort === "declines" ? "volume" : "declines" })}>
-            {sort === "declines" ? "Sort by volume" : "Largest declines first"} ↓
+            {sort === "declines" ? "Sort by volume" : "Content declines first"} ↓
           </Link>
         </div>
         <div className="site-scroll portfolio">
           <table className="tbl">
             <thead>
               <tr>
-                {["Site", "Page records", "Content", "Visitor IDs", "Goal events", "Errors", "Uptime"].map(
-                  (k) => (
-                    <th key={k}>{k}</th>
-                  ),
-                )}
+                {[
+                  "Site",
+                  "Pages",
+                  "Content",
+                  "Visitor IDs",
+                  "ID coverage",
+                  "Sessions",
+                  "Goal events",
+                  "Goal rate",
+                ].map((k) => (
+                  <th key={k}>{k}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {rows.map(({ s, now: n, before: b, goal }) => {
+                const rate = goal ? goalRate(n) : undefined;
                 const comparable = n && b && !!n.navigation === !!b.navigation;
                 return (
                   <tr key={s.tenant}>
@@ -203,6 +219,16 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
                           {fmt(n.ids || undefined)}
                           <Delta n={n.ids || undefined} p={comparable ? b.ids || undefined : undefined} />
                         </td>
+                        <td>{coveragePct(n)}</td>
+                        <td>
+                          <Link href={href(s, "/analytics") + "#sessions"}>
+                            {fmt(n.sessions || undefined)}
+                          </Link>
+                          <Delta
+                            n={n.sessions || undefined}
+                            p={comparable ? b.sessions || undefined : undefined}
+                          />
+                        </td>
                         <td>
                           <Link href={href(s, "/analytics") + "#goal"}>
                             {goal ? fmt(n.goals) : "Choose goal"}
@@ -211,22 +237,18 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
                           {goal && <Delta n={n.goals} p={b?.goals} />}
                         </td>
                         <td>
-                          <Link href={href(s, "/bug")}>{fmt(n.issues)}</Link>
-                          <small>
-                            {n.issues
-                              ? n.affected
-                                ? fmt(n.affected) + " affected ID" + (n.affected === 1 ? "" : "s")
-                                : "Impact unknown"
-                              : "Excl. probes"}
-                          </small>
+                          {rate == null ? (
+                            "—"
+                          ) : (
+                            <Link href={href(s, "/analytics") + "#sessions"}>
+                              {(100 * rate).toFixed(1)}%<small>{points(rate, goalRate(b))}</small>
+                            </Link>
+                          )}
                         </td>
                       </>
                     ) : (
-                      <td colSpan={5}>Couldn’t load this site</td>
+                      <td colSpan={7}>Couldn’t load this site</td>
                     )}
-                    <td>
-                      <Status s={s} checks={checks} />
-                    </td>
                   </tr>
                 );
               })}
@@ -235,9 +257,44 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
         </div>
       </div>
       <p className="site-note">
-        Content excludes known verification, sitemap, automation and unclassified records. Navigation
-        substitutes only when no pages were recorded. A dash means unavailable. Infrastructure and console
-        telemetry remain in <Link href={href(s, "/tenants")}>Tenants</Link>.
+        ID coverage is the share of pages with a visitor ID. Goal rate is the share of recorded sessions
+        with a later goal. Changes are in percentage points. A dash means unavailable. Content excludes
+        recognized verification, crawler, automation and unknown paths.
+      </p>
+      <details className="panel panel-pad">
+        <summary>Site health · errors and uptime</summary>
+        <div className="site-scroll">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Site</th>
+                <th>Errors excluding probes</th>
+                <th>Affected IDs</th>
+                <th>Uptime</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ s, now, before }) => (
+                <tr key={s.tenant}>
+                  <td>
+                    <Link href={href(s, "/analytics")}>{tenantName(s.tenant)}</Link>
+                  </td>
+                  <td>
+                    <Link href={href(s, "/bug")}>{fmt(now?.issues)}</Link>
+                    <Delta n={now?.issues} p={before?.issues} />
+                  </td>
+                  <td>{fmt(now?.issues ? now.affected || undefined : now?.affected)}</td>
+                  <td>
+                    <Status s={s} checks={checks} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p className="site-note">
+        <Link href={href(s, "/tenants")}>Infrastructure and Console telemetry →</Link>
       </p>
     </>
   );
@@ -355,9 +412,10 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
   const [{ now: n, before: b, goal }, checks, names] = await Promise.all([
     read(s, true),
     uptime(s),
-    aggregateEnvelopes({ kind: "event", fromMs: s.fromMs, toMs: s.toMs, limit: 100 }, "name", s).catch(
-      () => [],
-    ),
+    breakdown(
+      { kind: "event", dim: "name", measure: "uniques", fromMs: s.fromMs, toMs: s.toMs, limit: 100 },
+      s,
+    ).catch(() => []),
   ]);
   if (!n) return <p role="alert">Site report unavailable. Try a shorter window or check Query health.</p>;
   const same = b && (!b.pages || !n.pages || !!n.navigation === !!b.navigation) ? b : null;
@@ -376,7 +434,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
     same && !n.incomplete && !b?.incomplete && n.paths && b?.paths
       ? moves.find((m) => m.delta && m.key !== "(unknown)")
       : null;
-  const actions = names.filter((r) => isAction(r.key));
+  const actions = names.filter((r) => r.count > 0 && isAction(r.key));
   return (
     <>
       <nav className="site-nav">
@@ -414,11 +472,13 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
         ))}
       </nav>
       {!b && <p role="alert">Prior window unavailable. Changes cannot be calculated.</p>}
-      {b && !same && <p>Tracking changed between page and navigation records. Counts are not comparable.</p>}
+      {b && !same && (
+        <p>Tracking changed between page and navigation records. Counts are not comparable.</p>
+      )}
       {!!n.legacyPages && (
         <p className="site-note">
-          Includes {fmt(n.legacyPages)} earlier page views from screen groups. These have no visitor IDs
-          or referrers. /auth/* and /(other) group private or unclassified routes.
+          Includes {fmt(n.legacyPages)} earlier page views from screen groups. These have no visitor IDs or
+          referrers. /auth/* and /(other) group private or unclassified routes.
         </p>
       )}
       <div className="site-summary">
@@ -431,6 +491,11 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           <small>Visitor IDs</small>
           <strong>{fmt(n.ids || undefined)}</strong>
           <Delta n={n.ids || undefined} p={same?.ids || undefined} />
+        </div>
+        <div>
+          <small>Sessions</small>
+          <strong>{fmt(n.sessions || undefined)}</strong>
+          <Delta n={n.sessions || undefined} p={same?.sessions || undefined} />
         </div>
         <div>
           <small>{goal || "Goal events"}</small>
@@ -450,6 +515,19 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
       </div>
       <div className="panel panel-pad">
         <b>What changed</b>
+        <p id="sessions">
+          ID coverage {coveragePct(n)} · {fmt(n.sessions || undefined)} sessions
+          {goal &&
+            (goalRate(n) == null ? (
+              " · Goal rate unavailable without session attribution"
+            ) : (
+              <>
+                {" "}
+                · {fmt(n.converted)} sessions reached {goal} ({(100 * goalRate(n)!).toFixed(1)}%,{" "}
+                {points(goalRate(n), goalRate(same))} vs prior)
+              </>
+            ))}
+        </p>
         {same?.segments && n.segments && !n.incomplete && !same.incomplete && (
           <p>
             Content records moved from <b>{nf(priorContent)}</b> to <b>{nf(content)}</b> (
@@ -480,13 +558,20 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
               : "Check verification outcomes before attributing the change to readers."}
           </p>
         )}
-        {goal && actions.some((x) => x.key === "site_access_verified") && goal !== "site_access_verified" && (
+        {goal && !!n.identifiedGoals && !!n.ids ? (
           <p>
-            <Link href={href(s, "/funnel", { fsteps: "site_access_verified," + goal })}>
-              Follow verified visitors to {goal} →
-            </Link>
+            <Link href={href(s, "/funnel")}>Explore a page-to-goal funnel →</Link>
           </p>
-        )}
+        ) : null}
+        {goal &&
+          actions.some((x) => x.key === "site_access_verified") &&
+          goal !== "site_access_verified" && (
+            <p>
+              <Link href={href(s, "/funnel", { fsteps: "site_access_verified," + goal })}>
+                Follow verified visitors to {goal} →
+              </Link>
+            </p>
+          )}
         <p>
           {coverage(n)} · {fmt(n.vitals)} web vitals events
           {n.last ? " · " + new Date(n.last).toUTCString() : ""}.
@@ -547,7 +632,8 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           limited={!!n.incomplete || !!b?.incomplete}
           link={
             !n.navigation && (s.role === "operator" || s.role === "tenant_admin")
-              ? (domain) => href(s, "/signals", { kind: "page", domain, ...(n.legacyPages ? { history: "1" } : {}) })
+              ? (domain) =>
+                  href(s, "/signals", { kind: "page", domain, ...(n.legacyPages ? { history: "1" } : {}) })
               : undefined
           }
           a={n.refs}
@@ -566,7 +652,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
             {goal && !actions.some((x) => x.key === goal) && <option value={goal}>{goal}</option>}
             {actions.map((x) => (
               <option key={x.key} value={x.key}>
-                {x.key} · {nf(x.count)}
+                {x.key} · {nf(x.count)} IDs
               </option>
             ))}
           </select>
@@ -583,8 +669,18 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
         </small>
       </div>
       <div className="site-grid">
-        <Breakdown title="Landing pages · sessions" a={n.landing} b={same?.landing} goal={goal} />
-        <Breakdown title="First referrer · sessions" a={n.acquisition} b={same?.acquisition} goal={goal} />
+        <Breakdown
+          title="Landing pages · sessions"
+          a={n.landing}
+          b={same?.landing}
+          goal={goalRate(n) != null ? goal : ""}
+        />
+        <Breakdown
+          title="First referrer · sessions"
+          a={n.acquisition}
+          b={same?.acquisition}
+          goal={goalRate(n) != null ? goal : ""}
+        />
       </div>
     </>
   );

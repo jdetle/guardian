@@ -22,6 +22,9 @@ export type Report = {
   goals?: number;
   last?: number;
   sessions?: number;
+  converted?: number;
+  sessionGoals?: number;
+  identifiedGoals?: number;
   verifyStarts?: number;
   continued?: number;
   paths?: Row[];

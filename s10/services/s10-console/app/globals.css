@@ -964,3 +964,14 @@ a.soon-tile.live:hover { border-color: var(--c-iris); transform: translateY(-1px
 a.soon-tile.live .soon-title { color: var(--ink); }
 a.soon-tile.live .soon-glyph { color: var(--c-iris); opacity: 1; }
 .soon-tag.live { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+
+.journey-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.funnel-editor { margin: 12px 0; font-size: 14px; }
+.funnel-editor summary { color: var(--mustard); cursor: pointer; }
+.funnel-step-name { overflow-wrap: anywhere; }

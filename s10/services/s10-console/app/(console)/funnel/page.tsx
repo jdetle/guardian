@@ -1,10 +1,11 @@
-import { isAction } from "@/lib/sites";
+import { journey, points } from "@/lib/journeys";
+import { isAction, prior } from "@/lib/sites";
 import { goalFor } from "@/lib/siteGoals";
 import { EmptyState } from "@/app/components/charts";
 import { FunnelControls } from "@/app/components/FunnelControls";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
-import { aggregateEnvelopes, funnel, type Scope } from "@/lib/s10";
+import { breakdown, funnel, type Scope } from "@/lib/s10";
 
 export const dynamic = "force-dynamic";
 
@@ -46,41 +47,56 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
   // scope, which has no single-tenant path — prompt them to pin a tenant.
   const singleTenant = sp.tenant && sp.tenant !== "all";
 
-  // Distinct event names for this tenant power the step datalist. Reuse the RBAC
-  // aggregate path (group_by name) rather than the legacy dimensions endpoint.
+  const { windowHours, steps: selected } = parseFunnelParams(raw);
+  const previous = prior(sp);
   let failed = false;
-  const suggestions = singleTenant
-    ? (
-        await aggregateEnvelopes(
-          { ...range, kind: "event", reportOnly: true, limit: 100 },
-          "name",
-          scope,
-        ).catch(() => {
-          failed = true;
-          return [];
-        })
-      )
-        .map((g) => g.key)
-        .filter(isAction)
-    : [];
-
-  const { windowHours } = parseFunnelParams(raw);
-  let { steps } = parseFunnelParams(raw);
-  const goal = singleTenant ? await goalFor(sp.tenant) : "";
-  const startEvent = ["site_access_verified", "session_start", "page_view"].find(
-    (name) => name !== goal && suggestions.includes(name),
-  );
-  const seeded = !steps.length && !!goal && !!startEvent;
-  if (seeded) steps = [startEvent!, goal];
-
-  const result =
+  const options = async (kind: "page" | "event") => {
+    if (!singleTenant) return [];
+    try {
+      const rows = await breakdown(
+        { ...range, kind, dim: kind === "page" ? "page_path" : "name", measure: "uniques", limit: 100 },
+        scope,
+      );
+      return rows
+        .filter(
+          ({ count, key }) =>
+            count > 0 &&
+            !key.includes(",") &&
+            (kind === "page" ? key.startsWith("/") : isAction(key) && !key.startsWith("page:/")),
+        )
+        .map(({ key }) => (kind === "page" ? "page:" + key : key));
+    } catch {
+      failed = true;
+      return [];
+    }
+  };
+  const [pages, events, goal] = await Promise.all([
+    options("page"),
+    options("event"),
+    singleTenant ? goalFor(sp.tenant) : "",
+  ]);
+  const suggestions = [...pages, ...events];
+  const first =
+    pages.find((p) => !/^page:\/(verify|robots\.txt|sitemap)/i.test(p)) ??
+    events.find((e) => e !== goal && ["site_access_verified", "session_start", "page_view"].includes(e));
+  const seeded = !selected.length && !!first && !!goal && events.includes(goal);
+  const steps = seeded ? [first!, goal] : selected;
+  const run = (fromMs: number, toMs: number) =>
     singleTenant && steps.length >= 2
-      ? await funnel({ steps, windowHours, ...range }, scope).catch(() => null)
+      ? funnel({ steps, windowHours, fromMs, toMs }, scope).catch(() => null)
       : null;
-
-  const start = result?.steps[0]?.count ?? 0;
-  const end = result?.steps[result.steps.length - 1]?.count ?? 0;
-  const overall = start > 0 ? end / start : 0;
+  const [result, before] = await Promise.all([
+    run(sp.fromMs, sp.toMs),
+    run(previous.fromMs, previous.toMs),
+  ]);
+  const { entered: start, completed: end, rate, loss } = journey(result);
+  const priorRate = journey(before).rate;
+  const overall = rate == null ? "—" : pct(rate);
+  const comparison = !before
+    ? "Prior report unavailable"
+    : priorRate == null
+      ? "No prior entrants"
+      : points(rate, priorRate) + " vs " + pct(priorRate) + " prior";
 
   return (
     <div className="page fade-in" style={{ maxWidth: 980 }}>
@@ -89,8 +105,8 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
           <div className="eyebrow">Funnel · {singleTenant ? tenantName(sp.tenant) : "select a tenant"}</div>
           <h1 className="page-h1">Conversion funnel</h1>
           <p className="page-lede">
-            Distinct identities reaching each ordered event, where every step must follow the previous within
-            the conversion window. Use Views to save this journey for the selected site.
+            Distinct visitor IDs following these steps within {windowHours} hours of entry. Compared with
+            the preceding {winLabel}.
           </p>
         </div>
         {result ? (
@@ -111,41 +127,39 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
         </div>
       ) : (
         <>
-          <FunnelControls steps={steps} windowHours={windowHours} suggestions={suggestions} />
-
-          {failed && <p role="alert">Event suggestions unavailable. Enter steps manually.</p>}
-          {seeded ? (
-            <p className="muted" style={{ fontSize: 12, margin: "0 0 14px" }}>
-              Suggested journey from a recorded entry event to your site goal. Edit the steps above to build
-              your own.
+          <details key={steps.join(",") + windowHours} open={!result || !start} className="funnel-editor">
+            <summary>
+              Edit steps · {windowHours} hours {seeded ? "· Suggested journey" : ""}
+            </summary>
+            <p>
+              Choose a recorded page or action. Use page:/pricing for an exact path. Suggestions require a
+              visitor ID. Save the journey with Views.
             </p>
-          ) : null}
-
-          {result && result.steps.length >= 2 ? (
+            <FunnelControls steps={steps} windowHours={windowHours} suggestions={suggestions} />
+          </details>
+          {failed && <p role="alert">Some suggestions are unavailable. Enter steps manually.</p>}
+          {result && start > 0 && result.steps.length >= 2 ? (
             <>
-              <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)", marginBottom: 14 }}>
-                <StatTile
-                  label="Entered funnel"
-                  icon="user"
-                  value={nfShort(start)}
-                  accent="var(--c-iris)"
-                  sub={<span className="muted">{result.steps[0].name}</span>}
-                />
+              <div className="journey-stats">
                 <StatTile
                   label="Completed"
                   icon="check"
-                  value={nfShort(end)}
-                  sub={<span className="muted">{result.steps[result.steps.length - 1].name}</span>}
+                  value={nfShort(end) + " / " + nfShort(start)}
+                  sub={<span className="muted">of entering IDs</span>}
                 />
                 <StatTile
-                  label="Overall conversion"
+                  label="Conversion"
                   icon="funnel"
-                  value={pct(overall)}
-                  accent={overall < 0.1 ? "var(--c-terracotta)" : "var(--ok)"}
+                  value={overall}
+                  sub={<span className="muted">{comparison}</span>}
+                />
+                <StatTile
+                  label="Largest step loss"
+                  icon="user"
+                  value={loss ? nf(loss.count) + " · " + pct(loss.rate) : "None"}
                   sub={
                     <span className="muted">
-                      within{" "}
-                      {result.windowHours >= 24 ? `${result.windowHours / 24}d` : `${result.windowHours}h`}
+                      {loss ? loss.from + " → " + loss.to : "All entrants completed"}
                     </span>
                   }
                 />
@@ -156,13 +170,13 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
                   <span className="panel-title">Steps</span>
                   <div className="spacer" />
                   <span className="muted" style={{ fontSize: 11 }}>
-                    {result.steps.length} steps · % of start · drop-off
+                    {result.steps.length} steps · visitor IDs
                   </span>
                 </div>
                 <div className="panel-pad">
                   {result.steps.map((s, i) => {
                     const widthPct = start > 0 ? (s.count / start) * 100 : 0;
-                    const dropped = i > 0 ? 1 - s.pct_of_prev : 0;
+                    const lost = i > 0 ? result.steps[i - 1].count - s.count : 0;
                     return (
                       <div key={`${s.name}-${i}`} className="funnel-step">
                         <div className="funnel-step-head">
@@ -174,13 +188,11 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
                           <div className="funnel-fill" style={{ width: `${widthPct}%` }} />
                         </div>
                         <div className="funnel-step-meta">
-                          <span>{pct(s.pct_of_start)} of start</span>
-                          {i > 0 ? (
-                            <>
-                              <span>{pct(s.pct_of_prev)} of previous</span>
-                              {dropped > 0 ? <span className="drop">−{pct(dropped)} drop-off</span> : null}
-                            </>
-                          ) : null}
+                          {lost > 0 && (
+                            <span className="drop">
+                              {nf(lost)} lost · {pct(1 - s.pct_of_prev)} of previous
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -192,19 +204,19 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
             <div className="panel panel-pad">
               <EmptyState
                 glyph="empty"
-                title="No identities entered this funnel"
-                hint="No identities matched the first step in this window, so there is nothing to convert. Try a wider window or different events."
+                title="No eligible IDs"
+                hint="No records with visitor IDs matched the first step. Check ID coverage, the path and the date range before interpreting conversion."
               />
             </div>
           ) : steps.length < 2 ? (
             <div className="panel panel-pad">
               <EmptyState
                 glyph="filter"
-                title="Add at least two steps"
+                title={!failed && !suggestions.length ? "No eligible IDs" : "Add at least two steps"}
                 hint={
                   suggestions.length
-                    ? "Pick two or more event names above to build a funnel."
-                    : "Choose an entry action and your intended outcome."
+                    ? "Pick two or more pages or actions above to build a funnel."
+                    : "No identified steps to suggest. Check ID coverage or enter a journey manually."
                 }
               />
             </div>
