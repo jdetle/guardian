@@ -50,3 +50,10 @@ test("the starter funnel skips automatic events", () => {
     ].filter(isAction),
   ).toEqual(["post_read", "site_access_verified"]);
 });
+
+import { navigationLabel } from "./sites";
+test("named screens remain distinct from URLs", () => {
+  expect(navigationLabel({ page: "pricing" })).toBe("pricing");
+  expect(navigationLabel({ page: "/auth?code=ignored" })).toBe("(unknown)");
+  expect(navigationLabel(null)).toBe("(unknown)");
+});

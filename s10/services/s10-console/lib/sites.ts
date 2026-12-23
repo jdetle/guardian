@@ -14,6 +14,7 @@ export type Report = {
   ids?: number;
   identified?: number;
   navigation: number;
+  labels?: Row[];
   vitals?: number;
   issues?: number;
   affected?: number;
@@ -190,5 +191,37 @@ async function legacy(s: ScreenScope, goal: string, detail: boolean): Promise<Re
 export async function report(s: ScreenScope, goal: string, detail: boolean) {
   if (s.tenant === "all") throw Error("Pick one site");
   const data = await fetchSiteReport(s, s.fromMs, s.toMs, goal);
-  return data ?? legacy(s, goal, detail);
+  const result = data ?? (await legacy(s, goal, detail));
+  // Some clients supply a named screen instead of a URL. Restrict this
+  // breakdown to navigation events. Never infer labels from unrelated events.
+  if (
+    detail &&
+    result.navigation &&
+    result.navigation <= 500 &&
+    (s.role === "operator" || s.role === "tenant_admin")
+  ) {
+    const rows = await queryEnvelopes(
+      {
+        kind: "event",
+        name: "navigation.viewed",
+        fromMs: s.fromMs,
+        toMs: s.toMs,
+        limit: 500,
+      },
+      s,
+    ).catch(() => undefined);
+    if (rows?.length === result.navigation) {
+      const labels = rows.map((r) => ({
+        key: navigationLabel(r.envelope?.attributes),
+        count: 1,
+      }));
+      if (labels.some((x) => x.key !== "(unknown)")) result.labels = group(labels, (key) => key);
+    }
+  }
+  return result;
+}
+
+export function navigationLabel(attrs: unknown) {
+  const page = (attrs as { page?: unknown } | null)?.page;
+  return typeof page === "string" && /^[a-z0-9_. -]{1,64}$/i.test(page) ? page : "(unknown)";
 }

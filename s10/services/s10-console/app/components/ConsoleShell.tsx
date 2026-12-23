@@ -202,7 +202,7 @@ export function ConsoleShell({
   const withParams = (updates: Record<string, string>) => {
     const next = new URLSearchParams(params.toString());
     if (updates.tenant && updates.tenant!==tenant) {
-      for (const key of ["fsteps","rcohort","rreturn","name","kind","trace","did","issue","generation","domain","path","lookback"]) next.delete(key);
+      for (const key of ["fsteps","rcohort","rreturn","name","kind","trace","did","issue","generation","domain","screen","path","lookback"]) next.delete(key);
     }
     for (const [k, v] of Object.entries(updates)) next.set(k, v);
     return `${pathname}?${next.toString()}`;

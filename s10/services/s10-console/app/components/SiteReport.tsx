@@ -508,6 +508,13 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           a={n.segments}
           b={same?.segments}
         />
+        <Breakdown
+          title="Navigation labels"
+          id="labels"
+          a={n.labels}
+          b={same?.labels}
+          link={(screen) => href(s, "/signals", { kind: "event", name: "navigation.viewed", screen })}
+        />
         <Breakdown title="Tracking sources" a={n.sources} b={same?.sources} />
         <Breakdown
           title="Page paths"
@@ -523,8 +530,8 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
                   })
               : undefined
           }
-          a={n.paths}
-          b={same?.paths}
+          a={n.labels && countOf(n.segments, "Unknown") === n.pages ? undefined : n.paths}
+          b={same?.labels && countOf(same.segments, "Unknown") === same.pages ? undefined : same?.paths}
         />
         <Breakdown
           title="Page referrers"

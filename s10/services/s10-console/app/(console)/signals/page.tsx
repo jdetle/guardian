@@ -1,4 +1,4 @@
-import { domainOf, pathOf } from "@/lib/sites";
+import { domainOf, pathOf, navigationLabel } from "@/lib/sites";
 import { ErrorState } from "@/app/components/charts";
 import { SignalsExplorer } from "@/app/components/SignalsExplorer";
 import { attributeFiltersForCorrelation, readCorrelation } from "@/lib/correlation";
@@ -59,8 +59,9 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
 
   const path = one(raw.path),
     domain = one(raw.domain),
+    screen = one(raw.screen),
     size = rows.length;
-  if (!redacted && (path || domain)) {
+  if (!redacted && (path || domain || screen)) {
     rows = rows.filter((row) => {
       const e = row.envelope;
       const c = e?.context as Record<string, string> | undefined;
@@ -69,15 +70,17 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
       const ref = domainOf(String(c?.referrer || ""));
       return (
         (!path || path === actual) &&
+        (!screen || screen === navigationLabel(attrs)) &&
         (!domain || domain === ref || (domain === "Internal" && ref === domainOf(c?.current_url || "")))
       );
     });
   }
   return (
     <>
-      {!redacted && (path || domain) && (
+      {!redacted && (path || domain || screen) && (
         <p className="panel panel-pad">
-          {rows.length} matches for {path || domain} in the newest {size} records. Older matches may exist.{" "}
+          {rows.length} matches for {path || domain || screen} in the newest {size} records. Older matches may
+          exist.{" "}
           <a href={"/analytics?" + new URLSearchParams({ tenant: sp.tenant, role: sp.role, win: sp.win })}>
             Return to site report
           </a>
