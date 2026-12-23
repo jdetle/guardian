@@ -20,6 +20,9 @@ use crate::store::{
 /// Longest an `aggregate_envelopes` count may run.
 const AGGREGATE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = '25s'";
 
+/// Exists only once `event_identities` holds a complete copy.
+const EVENT_IDENTITIES_READY_INDEX: &str = "idx_event_identities_tenant_ingested";
+
 /// Hard cap on distinct event names returned by `dimensions`.
 const DIMENSIONS_NAME_CAP: i64 = 200;
 
@@ -89,6 +92,53 @@ impl PostgresRawStore {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Create `event_identities`, start recording new events into it, and copy
+    /// in the events ingested in `[from_ms, to_ms)`. Retention switches to the
+    /// table once this finishes. Safe to run again after an interruption.
+    pub async fn build_event_identities(&self, from_ms: i64, to_ms: i64) -> anyhow::Result<()> {
+        // The trigger goes in first, so no event falls between it and the copy.
+        sqlx::raw_sql(include_str!("event_identities.sql"))
+            .execute(&self.pool)
+            .await
+            .context("create event_identities")?;
+        // One day at a time keeps each statement short on a small server.
+        let mut start = from_ms;
+        while start < to_ms {
+            let end = start.saturating_add(86_400_000).min(to_ms);
+            let copied = sqlx::query(
+                "INSERT INTO event_identities (tenant_id, signal_id, ingested_at, name, uid)
+                 SELECT tenant_id, signal_id, ingested_at, name, uid FROM (
+                   SELECT tenant_id, signal_id, ingested_at, envelope->>'name' AS name,
+                          event_identity_uid(envelope) AS uid
+                   FROM raw_envelopes
+                   WHERE kind = 'event' AND ingested_at >= $1 AND ingested_at < $2
+                 ) e WHERE uid IS NOT NULL
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(ms_to_dt(start))
+            .bind(ms_to_dt(end))
+            .execute(&self.pool)
+            .await
+            .context("copy event identities")?
+            .rows_affected();
+            tracing::info!(from_ms = start, copied, "event identities copied");
+            start = end;
+        }
+        // Built last: this index existing is what marks the copy as complete.
+        sqlx::query(&format!(
+            "CREATE INDEX IF NOT EXISTS {EVENT_IDENTITIES_READY_INDEX}
+             ON event_identities (tenant_id, ingested_at)"
+        ))
+        .execute(&self.pool)
+        .await
+        .context("index event_identities")?;
+        sqlx::query("ANALYZE event_identities")
+            .execute(&self.pool)
+            .await
+            .context("analyze event_identities")?;
+        Ok(())
     }
 }
 
@@ -888,34 +938,52 @@ impl RawStore for PostgresRawStore {
             other => anyhow::bail!("unsupported retention granularity: {other}"),
         };
         let periods = q.periods.clamp(1, 52);
+
+        let mut tx = self.pool.begin().await.context("retention tx begin")?;
+        sqlx::query("SET LOCAL statement_timeout = '30s'")
+            .execute(&mut *tx)
+            .await
+            .context("retention set statement_timeout")?;
+        let narrow: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(EVENT_IDENTITIES_READY_INDEX)
+            .fetch_one(&mut *tx)
+            .await
+            .context("retention source check")?;
+        // Until `build_event_identities` has run, read the raw envelopes. That
+        // gives the same answer but is slow for a busy tenant.
+        let (uid, name_col, source) = if narrow {
+            ("uid", "name", "event_identities WHERE tenant_id = ")
+        } else {
+            (
+                "coalesce('u:' || nullif(envelope->'identity'->>'distinct_id',''),
+                          'a:' || nullif(envelope->'identity'->>'anonymous_id',''))",
+                "envelope->>'name'",
+                "raw_envelopes WHERE kind='event' AND tenant_id = ",
+            )
+        };
         // Period zero is the full cohort, even for a different return event.
         // Read the bounded event window once and join on a namespaced identity.
-        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
             "WITH events AS MATERIALIZED (
-              SELECT coalesce('u:' || nullif(envelope->'identity'->>'distinct_id',''),
-                              'a:' || nullif(envelope->'identity'->>'anonymous_id','')) AS uid,
-                     envelope->>'name' AS name, date_trunc('",
-        );
-        qb.push(trunc_unit)
-            .push(
-                "', ingested_at AT TIME ZONE 'UTC') AS period
-            FROM raw_envelopes WHERE kind='event' AND tenant_id = ",
-            )
-            .push_bind(q.tenant.to_owned())
+              SELECT {uid} AS uid, {name_col} AS name,
+                     date_trunc('{trunc_unit}', ingested_at AT TIME ZONE 'UTC') AS period
+              FROM {source}"
+        ));
+        qb.push_bind(q.tenant.to_owned())
             .push(" AND ingested_at >= ")
             .push_bind(ms_to_dt(q.from_ms))
             .push(" AND ingested_at < ")
             .push_bind(ms_to_dt(q.to_ms));
         if let Some(name) = q.return_event {
-            qb.push(" AND envelope->>'name' IN (")
+            qb.push(format!(" AND {name_col} IN ("))
                 .push_bind(q.cohort_event.to_owned())
                 .push(",")
                 .push_bind(name.to_owned())
                 .push(")");
         } else {
-            qb.push(" AND (envelope->>'name' = ")
+            qb.push(format!(" AND ({name_col} = "))
                 .push_bind(q.cohort_event.to_owned())
-                .push(" OR lower(coalesce(envelope->>'name','')) <> ALL(")
+                .push(format!(" OR lower(coalesce({name_col},'')) <> ALL("))
                 .push_bind(crate::store::AUTOMATIC_EVENTS)
                 .push("))");
         }
@@ -946,11 +1014,6 @@ impl RawStore for PostgresRawStore {
         .push_bind(periods)
         .push(" GROUP BY start_at, period_index ORDER BY start_at, period_index");
 
-        let mut tx = self.pool.begin().await.context("retention tx begin")?;
-        sqlx::query("SET LOCAL statement_timeout = '30s'")
-            .execute(&mut *tx)
-            .await
-            .context("retention set statement_timeout")?;
         let rows = qb
             .build()
             .fetch_all(&mut *tx)

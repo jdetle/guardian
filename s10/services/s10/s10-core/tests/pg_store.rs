@@ -893,21 +893,30 @@ async fn reports_remove_noise_before_limits_and_preserve_raw_diagnostics() {
         (delivered[0].key.as_str(), delivered[0].count),
         ("event", 12)
     );
-    for return_event in [None, Some("buy")] {
-        let cohorts = db
-            .store
-            .retention(&RetentionQuery {
-                tenant: "acme",
-                cohort_event: "read",
-                return_event,
-                granularity: "day",
-                periods: 3,
-                from_ms: at(0),
-                to_ms: at(3000),
-            })
-            .await
-            .unwrap();
-        assert_eq!(cohorts[0].sizes, vec![3, 2, 0]);
+    // Same answer from the raw envelopes and from the narrow copy.
+    for narrow in [false, true] {
+        if narrow {
+            db.store
+                .build_event_identities(at(0), at(3000))
+                .await
+                .unwrap();
+        }
+        for return_event in [None, Some("buy")] {
+            let cohorts = db
+                .store
+                .retention(&RetentionQuery {
+                    tenant: "acme",
+                    cohort_event: "read",
+                    return_event,
+                    granularity: "day",
+                    periods: 3,
+                    from_ms: at(0),
+                    to_ms: at(3000),
+                })
+                .await
+                .unwrap();
+            assert_eq!(cohorts[0].sizes, vec![3, 2, 0], "narrow: {narrow}");
+        }
     }
     assert_eq!(
         db.store
@@ -916,5 +925,56 @@ async fn reports_remove_noise_before_limits_and_preserve_raw_diagnostics() {
             .unwrap(),
         vec![3, 2]
     );
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn event_identities_follow_the_raw_envelopes() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let pool = db.store.pool();
+    let ids = || async {
+        sqlx::query_scalar::<_, String>("SELECT signal_id FROM event_identities ORDER BY signal_id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    };
+    // Spread over three days, so the copy needs more than one batch.
+    event(&db, "old1", "a", "read", 1).await;
+    event(&db, "old2", "a", "read", 1500).await;
+    event(&db, "old3", "a", "read", 2999).await;
+    db.store
+        .build_event_identities(at(0), at(3000))
+        .await
+        .unwrap();
+    assert_eq!(ids().await, ["old1", "old2", "old3"]);
+
+    // New events arrive through the trigger. Duplicates, other kinds and
+    // events with no identity do not.
+    event(&db, "new", "b", "read", 3001).await;
+    event(&db, "new", "b", "read", 3001).await;
+    for (id, kind, env) in [
+        ("log", "log", json!({"identity": {"distinct_id": "b"}})),
+        ("nobody", "event", json!({"name": "read"})),
+        ("text", "event", json!("not an object")),
+    ] {
+        db.store
+            .insert_raw(&row("acme", id, kind, at(3002), env))
+            .await
+            .unwrap();
+    }
+    assert_eq!(ids().await, ["new", "old1", "old2", "old3"]);
+
+    // A second run changes nothing, and deleting an envelope removes its copy.
+    db.store
+        .build_event_identities(at(0), at(4000))
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM raw_envelopes WHERE signal_id = 'old1'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(ids().await, ["new", "old2", "old3"]);
     db.cleanup().await;
 }

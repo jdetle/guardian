@@ -24,6 +24,12 @@ async fn main() -> anyhow::Result<()> {
             sqlx::query(statement).execute(store.pool()).await?;
             tracing::info!("report index ready: {}", statement);
         }
+        // Retention looks back at most 90 days; copy one more for the margin.
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        store
+            .build_event_identities(now_ms - 91 * 86_400_000, now_ms)
+            .await?;
+        tracing::info!("event identities ready");
         return Ok(());
     }
     run_migrations(store.pool()).await?;
