@@ -36,17 +36,20 @@
    WHEN path ~* 'sitemap|^/robots[.]txt$' THEN 'Crawlers'
    WHEN path='(unknown)' THEN 'Unknown' ELSE 'Content' END AS segment
  FROM normalized
-), first_page AS (
- SELECT DISTINCT ON (sid) sid, t, path, domain, segment
+), activity AS (
+ SELECT sid,t,path,domain,segment,signal_id,false AS goal
  FROM pages WHERE sid IS NOT NULL AND segment NOT IN ('Automation','Crawlers')
- ORDER BY sid,t,signal_id
-), goals AS (
- SELECT sid,max(t) AS last_goal FROM records WHERE kind='event' AND name=$4 AND sid IS NOT NULL GROUP BY sid
+ UNION ALL
+ SELECT sid,t,NULL,NULL,NULL,signal_id,true FROM records
+ WHERE kind='event' AND name=$4 AND sid IS NOT NULL
+), first_activity AS (
+ SELECT DISTINCT ON (sid) sid,t,path,domain,segment,
+   coalesce(max(t) FILTER (WHERE goal) OVER visit>t,false) AS converted,
+   coalesce(max(t) FILTER (WHERE segment='Content') OVER visit>t,false) AS continued
+ FROM activity WINDOW visit AS (PARTITION BY sid)
+ ORDER BY sid,goal,t,signal_id
 ), sessions AS (
- SELECT f.*, coalesce(g.last_goal>f.t,false) AS converted,
-   coalesce(c.last_content>f.t,false) AS continued
- FROM first_page f LEFT JOIN goals g USING(sid)
- LEFT JOIN (SELECT sid,max(t) AS last_content FROM pages WHERE segment='Content' GROUP BY sid) c USING(sid)
+ SELECT * FROM first_activity WHERE segment IS NOT NULL
 ), dimensions AS (
  SELECT dim, key, count(*) AS count, NULL::bigint AS goals FROM pages
  CROSS JOIN LATERAL (VALUES ('paths',left(path,300)),('refs',domain),('segments',segment),('sources',source)) d(dim,key)

@@ -74,7 +74,7 @@
      ELSE false END AS is_test
  FROM inputs CROSS JOIN times
  WHERE observed>=lo AND observed<hi
-), facts AS MATERIALIZED (
+), facts AS NOT MATERIALIZED (
  SELECT tenant_id,signal_id,observed,ingested_at AS received,
    CASE WHEN old_path IS NOT NULL THEN 'page' ELSE kind END AS kind,
    old_path,source,source_event_id,received_via,envelope,original_session,is_test,
@@ -88,9 +88,9 @@
      CASE WHEN source='posthog' THEN concat_ws(' ',envelope#>>'{body,$raw_user_agent}',envelope#>>'{body,$browser}') END) AS agent
  FROM classified
 ), ranked AS MATERIALIZED (
- -- Sort narrow keys, never full vendor payloads. Raw signal IDs are unique
- -- per tenant, whereas a vendor insert ID survives multiple pull retries.
- SELECT tenant_id,signal_id,kind,observed,sid,uid,route,
+ -- Keep the signal and its label together. Joining the classifications
+ -- back by signal ID led to a quadratic nested loop on large exports.
+ SELECT facts.*,
    CASE WHEN is_test THEN 'test'
     WHEN insert_id IS NOT NULL AND row_number() OVER (
        PARTITION BY tenant_id,kind,coalesce('i:'||insert_id,'s:'||signal_id),is_test
@@ -124,24 +124,27 @@
     SELECT *, t-lag(t) OVER w AS prev, lead(t) OVER w-t AS following FROM waves
     WINDOW w AS (PARTITION BY tenant_id,pattern ORDER BY t)
  ) w WHERE prev<=interval '60 seconds' OR following<=interval '60 seconds'
-), suspicious AS (
- SELECT tenant_id,signal_id FROM batches JOIN repeated USING (tenant_id,batch)
-), visits AS (
- SELECT tenant_id,sid,
-   CASE WHEN bool_or(reason='bot') THEN 'bot'
-        WHEN bool_or(reason='automation') THEN 'automation'
-        WHEN bool_or(s.signal_id IS NOT NULL) THEN 'suspected'
-        WHEN count(DISTINCT route)>=2 AND max(observed)-min(observed)>=interval '3 seconds'
-          AND max(observed)-min(observed)<=interval '24 hours' THEN 'likely'
-        ELSE 'unknown' END AS label
- FROM ranked r LEFT JOIN suspicious s USING (tenant_id,signal_id)
- WHERE kind='page' AND sid IS NOT NULL AND (reason IS NULL OR reason IN ('bot','automation'))
- GROUP BY tenant_id,sid
+), tagged AS MATERIALIZED (
+ SELECT *, CASE WHEN kind='page' AND reason IS NULL AND
+      (tenant_id,signal_id) IN (SELECT tenant_id,signal_id FROM batches WHERE (tenant_id,batch) IN (SELECT * FROM repeated))
+   THEN 'suspected' ELSE reason END AS flag
+ FROM ranked
 ), scored AS NOT MATERIALIZED (
- SELECT f.*, f.observed AS ingested_at,
-    CASE WHEN r.reason IN ('test','replay') THEN r.reason WHEN v.label IN ('bot','automation','suspected') THEN v.label ELSE coalesce(r.reason,v.label,'unknown') END AS audience_class
- FROM facts f JOIN ranked r USING (tenant_id,signal_id)
- LEFT JOIN visits v ON f.tenant_id=v.tenant_id AND f.sid=v.sid AND f.kind IN ('page','event')
+ SELECT *,observed AS ingested_at,
+   CASE WHEN flag IN ('test','replay') THEN flag
+        WHEN sid IS NULL OR kind NOT IN ('page','event') THEN coalesce(flag,'unknown')
+        WHEN bool_or(kind='page' AND flag='bot') OVER visit THEN 'bot'
+        WHEN bool_or(kind='page' AND flag='automation') OVER visit THEN 'automation'
+        WHEN bool_or(flag='suspected') OVER visit THEN 'suspected'
+        WHEN flag IS NOT NULL THEN flag
+        WHEN min(route) FILTER (WHERE kind='page' AND flag IS NULL) OVER visit
+             <> max(route) FILTER (WHERE kind='page' AND flag IS NULL) OVER visit
+          AND max(observed) FILTER (WHERE kind='page' AND flag IS NULL) OVER visit
+              - min(observed) FILTER (WHERE kind='page' AND flag IS NULL) OVER visit
+              BETWEEN interval '3 seconds' AND interval '24 hours' THEN 'likely'
+        ELSE 'unknown' END AS audience_class
+ FROM tagged
+ WINDOW visit AS (PARTITION BY tenant_id,sid)
 ), traffic AS NOT MATERIALIZED (
  SELECT tenant_id,ingested_at,signal_id,source,source_event_id,received_via,old_path,is_test,kind,audience_class,
    CASE WHEN old_path IS NOT NULL THEN envelope || jsonb_build_object(

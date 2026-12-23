@@ -36,7 +36,7 @@ fn traffic_query(
         .push("::timestamptz AS end_at, ")
         .push_bind(events)
         .push("::text[] AS events), ");
-    qb.push("times AS (SELECT account, coalesce(start_at,'-infinity') AS lo, coalesce(end_at,'infinity') AS hi, events FROM bounds)");
+    qb.push("times AS NOT MATERIALIZED (SELECT account, coalesce(start_at,'-infinity') AS lo, coalesce(end_at,'infinity') AS hi, events FROM bounds)");
     qb.push(TRAFFIC);
     qb
 }
@@ -378,7 +378,7 @@ impl RawStore for PostgresRawStore {
         // `unit` is one of three fixed words, never caller text.
         let unit = time_bucket_unit(bucket);
         let sql = format!(
-            "WITH times AS (SELECT $1::text AS account,$2::timestamptz AS lo,$3::timestamptz AS hi,ARRAY[]::text[] AS events) {TRAFFIC} SELECT
+            "WITH times AS NOT MATERIALIZED (SELECT $1::text AS account,$2::timestamptz AS lo,$3::timestamptz AS hi,ARRAY[]::text[] AS events) {TRAFFIC} SELECT
                 EXTRACT(EPOCH FROM date_trunc('{unit}', ingested_at))::bigint * 1000 AS t,
                 count(*)::bigint AS c
              FROM journey_signals
@@ -1017,7 +1017,7 @@ impl RawStore for PostgresRawStore {
             .execute(&mut *tx)
             .await?;
         let report = sqlx::query_scalar(concat!(
-            "WITH times AS (SELECT $1::text AS account,$2::timestamptz AS lo,$3::timestamptz AS hi,ARRAY['navigation.viewed','web_vitals',$4]::text[] AS events)",
+            "WITH times AS NOT MATERIALIZED (SELECT $1::text AS account,$2::timestamptz AS lo,$3::timestamptz AS hi,ARRAY['navigation.viewed','web_vitals',$4]::text[] AS events)",
             include_str!("traffic.sql"),
             include_str!("site.sql")
         ))
