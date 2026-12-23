@@ -1,4 +1,4 @@
-import { domainOf, pathOf, navigationLabel, historicalPath } from "@/lib/sites";
+import { domainOf, pathOf, navigationLabel } from "@/lib/sites";
 import { ErrorState } from "@/app/components/charts";
 import { SignalsExplorer } from "@/app/components/SignalsExplorer";
 import { attributeFiltersForCorrelation, readCorrelation } from "@/lib/correlation";
@@ -30,6 +30,7 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
         fromMs: sp.fromMs,
         toMs: sp.toMs,
         kind: one(raw.kind),
+        reportOnly: one(raw.original) === "1" ? false : undefined,
         name: one(raw.name),
         limit: 500,
         order: "newest",
@@ -37,15 +38,6 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
       },
       scope,
     );
-    if (!redacted && sp.tenant === "agentdds" && one(raw.history) === "1" && one(raw.kind) === "page") {
-      const earlier = await queryEnvelopes(
-        { fromMs: sp.fromMs, toMs: sp.toMs, kind: "event", name: "navigation.viewed",
-          limit: 500, order: "newest", attributeFilters: attrFilters },
-        scope,
-      );
-      rows = rows.concat(earlier.filter((r) => historicalPath(sp.tenant, r.envelope)))
-        .sort((a, b) => b.ingested_at_ms - a.ingested_at_ms).slice(0, 500);
-    }
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -75,7 +67,7 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
       const e = row.envelope;
       const c = e?.context as Record<string, string> | undefined;
       const attrs = e?.attributes as Record<string, string> | undefined;
-      const actual = historicalPath(sp.tenant, e) ?? pathOf(String(c?.pathname || c?.current_url || attrs?.pathname || e?.name || ""));
+      const actual = pathOf(String(c?.pathname || c?.current_url || attrs?.pathname || e?.name || ""));
       const ref = domainOf(String(c?.referrer || ""));
       return (
         (!path || path === actual) &&
@@ -94,6 +86,9 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
             Return to site report
           </a>
         </p>
+      )}
+      {one(raw.original) === "1" && (
+        <p className="site-note">Original page signals include test traffic. Earlier grouped events are stored separately.</p>
       )}
       <SignalsExplorer
         rows={rows}

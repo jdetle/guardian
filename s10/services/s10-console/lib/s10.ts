@@ -134,7 +134,7 @@ function queryBody(f: QueryFilters, scope?: Scope): Record<string, unknown> {
     limit: f.limit ?? 100,
     order: f.order,
   };
-  if (f.reportOnly) body.report_only = true;
+  if (f.reportOnly ?? (f.kind === "page")) body.report_only = true;
   if (f.attributeFilters && Object.keys(f.attributeFilters).length > 0) {
     body.attribute_filters = f.attributeFilters;
   }

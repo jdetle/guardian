@@ -51,19 +51,13 @@ test("the starter funnel skips automatic events", () => {
   ).toEqual(["post_read", "site_access_verified"]);
 });
 
-import { historicalPath, navigationLabel } from "./sites";
+import { navigationLabel } from "./sites";
 test("named screens remain distinct from URLs", () => {
   expect(navigationLabel({ page: "pricing" })).toBe("pricing");
   expect(navigationLabel({ page: "/auth?code=ignored" })).toBe("(unknown)");
   expect(navigationLabel(null)).toBe("(unknown)");
 });
 
-test("the old page relay maps only trusted screen groups and never becomes a conversion", () => {
-  const old = { name: "navigation.viewed", resource: { service_name: "agentdds-web" },
-    attributes: { page: "pricing" } };
-  expect(historicalPath("agentdds", old)).toBe("/pricing");
-  expect(historicalPath("agentdds", { ...old, attributes: { page: "/private?id=secret" } })).toBe("/(other)");
-  expect(historicalPath("agentdds", { ...old, resource: {} })).toBeUndefined();
-  expect(historicalPath("other", old)).toBeUndefined();
-  expect(isAction(old.name)).toBe(false);
+test("page delivery cannot become a conversion", () => {
+  expect(isAction("navigation.viewed")).toBe(false);
 });

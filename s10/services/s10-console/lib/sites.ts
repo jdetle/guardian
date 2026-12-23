@@ -1,7 +1,4 @@
 import {
-  aggregateEnvelopes,
-  breakdown,
-  fetchIssues,
   fetchSiteReport,
   queryEnvelopes,
   type GroupCount,
@@ -34,7 +31,9 @@ export type Report = {
   trend?: Row[];
   landing?: Row[];
   acquisition?: Row[];
-  legacy?: boolean;
+  currentPages?: number;
+  currentIdentified?: number;
+  excludedTests?: number;
   incomplete?: boolean;
 };
 export const defaults = new Map([
@@ -104,116 +103,15 @@ export function change(n?: number, p?: number) {
 export const countOf = (rows: Row[] | undefined, key: string) => rows?.find((r) => r.key === key)?.count ?? 0;
 export const prior = (s: ScreenScope) => ({ ...s, fromMs: s.fromMs - (s.toMs - s.fromMs), toMs: s.fromMs });
 
-// Compatibility with older remote Query deployments. Never union two marginal
-// breakdowns: they can describe the very same page records.
-async function legacy(s: ScreenScope, goal: string, detail: boolean): Promise<Report> {
-  const { fromMs, toMs } = s,
-    range = { fromMs, toMs };
-  const agg = (kind: string, name?: string) =>
-    aggregateEnvelopes({ ...range, kind, name }, "kind", s).then((r) => countOf(r, kind));
-  const [pages, events, bugs] = await Promise.all([
-    agg("page"),
-    aggregateEnvelopes({ ...range, kind: "event", limit: 1000 }, "name", s).catch(() => undefined),
-    fetchIssues({ ...range, limit: 500 }, s).catch(() => undefined),
-  ]);
-  const navigation = pages ? 0 : countOf(events, "navigation.viewed");
-  if (!pages && !events) throw Error("Page coverage unavailable");
-  const issues = bugs?.filter((b) => !/canary|startup probe|synthetic/i.test(b.title));
-  const r: Report = {
-    pages: pages || navigation,
-    navigation,
-    legacy: true,
-    goals:
-      goal && events ? (events.length >= 1000 ? await agg("event", goal) : countOf(events, goal)) : undefined,
-    vitals: events ? countOf(events, "web_vitals") : undefined,
-    issues: issues?.reduce((sum, b) => sum + b.count, 0),
-    affected: issues?.length === 1 ? issues[0].affected_users : issues?.length === 0 ? 0 : undefined,
-  };
-  if (!r.pages) return r;
-  const dim = (dim: Parameters<typeof breakdown>[0]["dim"], measure: "events" | "uniques" = "events") =>
-    breakdown({ ...range, kind: "page", dim, limit: 100, measure }, s).catch(() => undefined);
-  const [ids, last, urls, paths, refs, sources, series] = await Promise.all([
-    pages ? dim("kind", "uniques") : undefined,
-    queryEnvelopes(
-      {
-        ...range,
-        kind: pages ? "page" : "event",
-        name: pages ? undefined : "navigation.viewed",
-        limit: 1,
-        order: "newest",
-      },
-      s,
-    ).catch(() => undefined),
-    pages ? dim("context.current_url") : undefined,
-    pages ? dim("context.pathname") : undefined,
-    detail && pages ? dim("context.referrer") : undefined,
-    detail && pages ? dim("source") : undefined,
-    detail
-      ? aggregateEnvelopes(
-          {
-            ...range,
-            kind: pages ? "page" : "event",
-            name: pages ? undefined : "navigation.viewed",
-            limit: 100,
-          },
-          s.bucket,
-          s,
-        ).catch(() => undefined)
-      : undefined,
-  ]);
-  r.ids = ids?.[0]?.count;
-  r.last = last?.[0]?.ingested_at_ms;
-  const coverage = (rows: Row[]) =>
-    rows.reduce((n, x) => n + (pathOf(x.key) === "(unknown)" ? 0 : x.count), 0);
-  const best = [paths, urls].filter((x): x is Row[] => !!x).sort((a, b) => coverage(b) - coverage(a))[0];
-  if (best) {
-    if (best.length >= 100) r.incomplete = true;
-    r.paths = group(best, pathOf);
-    const missing = pages - r.paths.reduce((sum, x) => sum + x.count, 0);
-    if (missing > 0) {
-      r.incomplete = true;
-      r.paths.push({ key: "(unknown)", count: missing });
-      r.paths = group(r.paths, (x) => x);
-    }
-    r.segments = group(r.paths, segment);
-  }
-  if (refs) {
-    r.refs = group(refs, domainOf);
-    if (refs.length === 100) r.incomplete = true;
-  }
-  r.sources = sources;
-  if (series) {
-    const step = s.bucket === "day" ? 86400000 : 3600000;
-    r.trend = series.map((row) => ({
-      key: String(Math.floor(Date.parse(row.key) / step) - Math.floor(fromMs / step)),
-      count: row.count,
-    }));
-  }
-  return r;
-}
-
-// Historical screen groups from the original AgentDDS page relay. Keep these
-// labels aligned with site.sql for drill-downs and older Query deployments.
-const screenPaths = new Map([
-  ["home", "/"], ["pricing", "/pricing"], ["privacy", "/privacy"],
-  ["auth", "/auth/*"], ["recruiting", "/account/recruiting"],
-]);
-
-export function historicalPath(tenant: string, envelope?: Record<string, unknown>) {
-  const resource = envelope?.resource as { service_name?: string } | undefined;
-  if (tenant !== "agentdds" || envelope?.name !== "navigation.viewed" ||
-      resource?.service_name !== "agentdds-web") return undefined;
-  return screenPaths.get(navigationLabel(envelope.attributes)) ?? "/(other)";
-}
-
 export async function report(s: ScreenScope, goal: string, detail: boolean) {
   if (s.tenant === "all") throw Error("Pick one site");
   const data = await fetchSiteReport(s, s.fromMs, s.toMs, goal);
-  const result = data ?? (await legacy(s, goal, detail));
+  if (!data) throw new Error("Site reports unavailable");
+  const result: Report = data;
   // Some clients supply a named screen instead of a URL. Restrict this
   // breakdown to navigation events. Never infer labels from unrelated events.
   if (
-    (detail || s.tenant === "agentdds") &&
+    detail &&
     result.navigation &&
     result.navigation <= 500 &&
     (s.role === "operator" || s.role === "tenant_admin")
@@ -229,14 +127,6 @@ export async function report(s: ScreenScope, goal: string, detail: boolean) {
       s,
     ).catch(() => undefined);
     if (rows?.length === result.navigation) {
-      const paths = rows.map((r) => historicalPath(s.tenant, r.envelope));
-      if (paths.every((path) => path !== undefined)) {
-        result.legacyPages = result.navigation;
-        result.navigation = 0;
-        result.paths = group(paths.map((key) => ({ key, count: 1 })), (key) => key);
-        result.segments = group(result.paths, segment);
-        return result;
-      }
       const labels = rows.map((r) => ({
         key: navigationLabel(r.envelope?.attributes),
         count: 1,

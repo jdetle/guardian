@@ -1,4 +1,4 @@
-import { coveragePct, goalRate, points } from "@/lib/journeys";
+import { trackerCoverage, coveragePct, goalRate, points } from "@/lib/journeys";
 import Link from "next/link";
 import { Suspense } from "react";
 import { nf, relTime, tenantName, windowLabel, type ScreenScope } from "@/lib/enums";
@@ -27,6 +27,7 @@ function Delta({ n, p }: { n?: number; p?: number }) {
 }
 function coverage(r: Report) {
   if (r.navigation) return "Navigation only";
+  if (!r.pages && r.excludedTests) return "Only test traffic";
   if (!r.pages) return r.vitals ? "Vitals without pages" : "No pages recorded";
   if (!r.ids) return "Visitor IDs unavailable";
   if (r.identified != null && r.identified < r.pages)
@@ -126,7 +127,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
     sort === "declines" ? diff(a) - diff(b) : (b.now?.pages ?? -1) - (a.now?.pages ?? -1),
   );
   const down = rows.filter((r) => diff(r) < 0).sort((a, b) => diff(a) - diff(b))[0];
-  const gaps = rows.filter(({ now }) => !now?.sessions || !now.ids || now.identified !== now.pages).length;
+  const gaps = rows.filter(({ now }) => !now?.sessions || !now.ids || (now.currentIdentified ?? now.identified) !== (now.currentPages ?? now.pages)).length;
   const swing = rows
     .flatMap(({ s, now, before, goal }) => {
       const a = goalRate(now),
@@ -216,13 +217,15 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
                           )}
                         </td>
                         <td>
-                          {fmt(n.ids || undefined)}
+                          {fmt(n.ids)}
                           <Delta n={n.ids || undefined} p={comparable ? b.ids || undefined : undefined} />
                         </td>
-                        <td>{coveragePct(n)}</td>
+                        <td>{coveragePct(n)}
+                          {trackerCoverage(n) && <small>{trackerCoverage(n)}</small>}
+                        </td>
                         <td>
                           <Link href={href(s, "/analytics") + "#sessions"}>
-                            {fmt(n.sessions || undefined)}
+                            {fmt(n.sessions)}
                           </Link>
                           <Delta
                             n={n.sessions || undefined}
@@ -257,7 +260,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
         </div>
       </div>
       <p className="site-note">
-        ID coverage is the share of pages with a visitor ID. Goal rate is the share of recorded sessions
+        ID coverage is the share of pages with a visitor ID. New views use the current tracker within this window. Known tests are excluded. Goal rate is the share of recorded sessions
         with a later goal. Changes are in percentage points. A dash means unavailable. Content excludes
         recognized verification, crawler, automation and unknown paths.
       </p>
@@ -371,9 +374,9 @@ function Breakdown({
 }
 function Trend({ s, n, b }: { s: ScreenScope; n: Report; b: Report | null }) {
   if (!n.trend?.length) return null;
-  const minute = !n.legacy && s.toMs - s.fromMs <= 3600000;
+  const minute = s.toMs - s.fromMs <= 3600000;
   const step = minute ? 60000 : s.bucket === "day" ? 86400000 : 3600000;
-  const start = n.legacy ? Math.floor(s.fromMs / step) * step : s.fromMs;
+  const start = s.fromMs;
   const bars = Array.from({ length: Math.ceil((s.toMs - start) / step) }, (_, i) => ({
     t: new Date(start + i * step).toISOString().slice(5, 16).replace("T", " "),
     a: countOf(n.trend, String(i)),
@@ -387,7 +390,6 @@ function Trend({ s, n, b }: { s: ScreenScope; n: Report; b: Report | null }) {
       </b>
       <small>
         Current in green · prior in gray · UTC · peak {nf(max)}
-        {n.legacy ? " · edge buckets may be partial" : ""}
       </small>
       <div className="traffic-bars">
         {bars.map((x) => (
@@ -449,7 +451,6 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
                 ? {
                     kind: n.navigation ? "event" : "page",
                     ...(n.navigation ? { name: "navigation.viewed" } : {}),
-                    ...(n.legacyPages ? { history: "1" } : {}),
                   }
                 : k === "retention" && goal
                   ? { rcohort: goal, rreturn: goal, rgran: "week" }
@@ -475,6 +476,12 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
       {b && !same && (
         <p>Tracking changed between page and navigation records. Counts are not comparable.</p>
       )}
+      {!!n.excludedTests && (
+        <p className="site-note">
+          Excluded {fmt(n.excludedTests)} test page {n.excludedTests === 1 ? "view" : "views"}.{" "}
+          <Link href={href(s, "/signals", { kind: "page", original: "1" })}>Inspect original signals →</Link>
+        </p>
+      )}
       {!!n.legacyPages && (
         <p className="site-note">
           Includes {fmt(n.legacyPages)} earlier page views from screen groups. These have no visitor IDs or
@@ -489,12 +496,12 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
         </div>
         <div>
           <small>Visitor IDs</small>
-          <strong>{fmt(n.ids || undefined)}</strong>
+          <strong>{fmt(n.ids)}</strong>
           <Delta n={n.ids || undefined} p={same?.ids || undefined} />
         </div>
         <div>
           <small>Sessions</small>
-          <strong>{fmt(n.sessions || undefined)}</strong>
+          <strong>{fmt(n.sessions)}</strong>
           <Delta n={n.sessions || undefined} p={same?.sessions || undefined} />
         </div>
         <div>
@@ -516,7 +523,8 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
       <div className="panel panel-pad">
         <b>What changed</b>
         <p id="sessions">
-          ID coverage {coveragePct(n)} · {fmt(n.sessions || undefined)} sessions
+          ID coverage {coveragePct(n)} overall
+          {trackerCoverage(n) && <> · Current tracker {trackerCoverage(n)}</>} · {fmt(n.sessions)} sessions
           {goal &&
             (goalRate(n) == null ? (
               " · Goal rate unavailable without session attribution"
@@ -582,12 +590,6 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
             visits.
           </small>
         )}
-        {n.legacy && (
-          <small>
-            Compatibility view · session journeys and user-agent filtering require the new Query service.
-            Paths use the better-covered URL or pathname field. URL parameters are removed.
-          </small>
-        )}
         {n.incomplete && (
           <small>Only the leading values were available. Unmatched records are unclassified.</small>
         )}
@@ -618,7 +620,6 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
                   href(s, "/signals", {
                     kind: n.navigation ? "event" : "page",
                     ...(n.navigation ? { name: "navigation.viewed" } : {}),
-                    ...(n.legacyPages ? { history: "1" } : {}),
                     path,
                   })
               : undefined
@@ -633,7 +634,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           link={
             !n.navigation && (s.role === "operator" || s.role === "tenant_admin")
               ? (domain) =>
-                  href(s, "/signals", { kind: "page", domain, ...(n.legacyPages ? { history: "1" } : {}) })
+                  href(s, "/signals", { kind: "page", domain })
               : undefined
           }
           a={n.refs}

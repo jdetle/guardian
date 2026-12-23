@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { journey, points, coveragePct, goalRate } from "./journeys";
+import { journey, points, trackerCoverage, coveragePct, goalRate } from "./journeys";
 import type { FunnelResult } from "./s10";
 
 const sample = (...counts: number[]): FunnelResult => ({
@@ -23,4 +23,12 @@ test("coverage and session goal rates never manufacture missing denominators", (
   expect(goalRate({ ...r, sessionGoals: 3 })).toBe(0.4);
   expect(goalRate({ ...r, goals: 0, converted: 0 })).toBe(0);
   expect(goalRate({ ...r, sessions: 0 })).toBeUndefined();
+});
+
+test("current coverage does not impute IDs for historical pages", () => {
+  const r = { pages: 171, identified: 3, navigation: 0, currentPages: 3, currentIdentified: 3 };
+  expect(coveragePct(r)).toBe("1.8%");
+  expect(trackerCoverage(r)).toBe("100% of 3 new views");
+  expect(trackerCoverage({ ...r, currentPages: 0, currentIdentified: 0 })).toBe("No new views");
+  expect(trackerCoverage({ ...r, pages: 3 })).toBeUndefined();
 });

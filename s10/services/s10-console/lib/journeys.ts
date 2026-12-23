@@ -21,6 +21,13 @@ export function coveragePct(r: Report) {
   return (n * 100).toFixed(n > 0 && n < 1 ? 1 : 0) + "%";
 }
 
+export function trackerCoverage(r: Report) {
+  if (r.currentPages == null || r.currentIdentified == null || r.currentPages === r.pages) return;
+  if (!r.currentPages) return "No new views";
+  return coveragePct({ ...r, pages: r.currentPages, identified: r.currentIdentified }) +
+    " of " + r.currentPages.toLocaleString("en-US") + " new views";
+}
+
 export function journey(r?: FunnelResult | null) {
   const steps = r?.steps ?? [];
   const entered = steps[0]?.count ?? 0;
