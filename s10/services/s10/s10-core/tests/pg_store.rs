@@ -1081,5 +1081,57 @@ async fn reports_site_paths_sessions_and_fallback() {
     );
     assert_eq!(mixed["ids"], 1);
     assert_eq!(mixed["sessions"], 1);
+
+    // A PostHog session may span both the original and normalized shapes.
+    for (id, kind, minute, source, payload) in [
+        (
+            "start",
+            "page",
+            1,
+            "posthog",
+            json!({"context":{"pathname":"/verify"},"body":{"$session_id":"original"}}),
+        ),
+        (
+            "continue",
+            "page",
+            2,
+            "posthog",
+            json!({"context":{"pathname":"/post"},"identity":{"session_id":"original"},"body":{"$session_id":"ignored"}}),
+        ),
+        (
+            "finish",
+            "event",
+            3,
+            "posthog",
+            json!({"name":"read","body":{"$session_id":"original"}}),
+        ),
+        (
+            "other-source",
+            "page",
+            4,
+            "own",
+            json!({"body":{"$session_id":"untrusted"}}),
+        ),
+        (
+            "bad",
+            "page",
+            4,
+            "posthog",
+            json!({"body":{"$session_id":42}}),
+        ),
+    ] {
+        let mut record = row("blog", id, kind, at(minute), payload);
+        record.source = source.into();
+        db.store.insert_raw(&record).await.unwrap();
+    }
+    let blog = db
+        .store
+        .site_report("blog", at(0), at(6), "read", 60)
+        .await
+        .unwrap();
+    assert_eq!(blog["sessions"], 1);
+    assert_eq!(blog["continued"], 1);
+    assert_eq!(blog["landing"][0]["goals"], 1);
+    assert!(!blog.to_string().contains("original"));
     db.cleanup().await;
 }

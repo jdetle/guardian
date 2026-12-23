@@ -14,7 +14,11 @@ WITH raw AS (
  SELECT ingested_at AS t, CASE WHEN old_path IS NULL THEN kind ELSE 'page' END AS kind, old_path, signal_id, envelope->>'name' AS name,
    coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),
             'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid,
-   nullif(envelope#>>'{identity,session_id}','') AS sid,
+   -- The PostHog relay retains the session in the original properties.
+   -- Prefer canonical identity when present, including on goal events.
+   coalesce(nullif(envelope#>>'{identity,session_id}',''),
+     CASE WHEN source='posthog' AND jsonb_typeof(envelope#>'{body,$session_id}')='string'
+       THEN nullif(btrim(envelope#>>'{body,$session_id}'),'') END) AS sid,
    coalesce(old_path, nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
             nullif(envelope#>>'{attributes,pathname}',''),
             CASE WHEN envelope->>'name' LIKE '/%' THEN envelope->>'name' END) AS url,
