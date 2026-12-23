@@ -872,7 +872,7 @@ struct MenuBarView: View {
         if targets.contains(where: { $0.kind == "worktree" }) {
             notes.append("Worktrees are removed with everything in them, such as .env files; their branches stay.")
         }
-        notes.append("Anything that changes before it is deleted is kept. This cannot be undone.")
+        notes.append("A worktree is kept if its unsaved or ignored files change before it is deleted. This cannot be undone.")
         alert.informativeText = notes.joined(separator: "\n\n")
         alert.addButton(withTitle: "Cancel")
         let delete = alert.addButton(withTitle: forced.isEmpty ? "Delete" : "Delete anyway")
@@ -880,7 +880,11 @@ struct MenuBarView: View {
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertSecondButtonReturn {
             selected.subtract(targets.map(\.path))
-            let ids = forced.compactMap { target in plans[target.path]?.id.map { (target.path, $0) } }
+            // Anything with something to lose goes only as it was described here.
+            let ids = targets.compactMap { target -> (String, String)? in
+                guard let plan = plans[target.path], let id = plan.id else { return nil }
+                return plan.needsForce == true || plan.loses?.isEmpty == false ? (target.path, id) : nil
+            }
             client.deleteTargets(targets, forced: Dictionary(ids, uniquingKeysWith: { first, _ in first }))
         }
     }

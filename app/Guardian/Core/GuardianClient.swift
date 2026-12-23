@@ -298,8 +298,8 @@ final class GuardianClient: ObservableObject {
 
     /// Delete scanned targets with `guardian disk delete`. The CLI re-checks each one first
     /// (nothing git tracks, no uncommitted work in a worktree) and keeps what fails. Those in
-    /// `forced` (path to plan id) are deleted with what they hold, if they are still as they
-    /// were when that plan was made. Call only after the person has confirmed.
+    /// `forced` (path to plan id) are deleted with what they hold, if that is still as it
+    /// was when that plan was made. Call only after the person has confirmed.
     func deleteTargets(_ targets: [DiskTarget], forced: [String: String] = [:]) {
         let chosen = DiskTarget.withoutNested(targets)
         guard deletingPaths.isEmpty, !chosen.isEmpty else { return }

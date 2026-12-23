@@ -4689,6 +4689,60 @@ mod tests {
         s.file("code/wt/new.txt", 50);
         assert!(force_delete(&wt, &s.0, &[], &id).unwrap_err().contains("changed"));
         assert!(wt.join("new.txt").exists());
+        // The same for a file in a new folder, which git lists only by the folder, and for
+        // an ignored one, which an ordinary delete would take too.
+        s.file("code/wt/dir/a.rs", 5);
+        let id = plan_force(&wt, &s.0, &[]).unwrap().id;
+        s.file("code/wt/dir/a.rs", 50);
+        assert!(force_delete(&wt, &s.0, &[], &id).is_err());
+        fs::remove_dir_all(wt.join("dir")).unwrap();
+        fs::remove_file(wt.join("new.txt")).unwrap();
+        s.file("code/app/.git/info/exclude", 0);
+        fs::write(s.path("code/app/.git/info/exclude"), ".env\n").unwrap();
+        s.file("code/wt/.env", 5);
+        let plan = plan_force(&wt, &s.0, &[]).unwrap();
+        assert!(!plan.needs_force && plan.loses[0].contains(".env"), "{plan:?}");
+        s.file("code/wt/.env", 50);
+        assert!(force_delete(&wt, &s.0, &[], &plan.id).is_err());
+    }
+
+    #[test]
+    fn a_forced_delete_keeps_source_in_a_folder_named_like_build_output() {
+        let s = Scratch::new("force-source");
+        repo_with_worktree(&s);
+        // A repository of its own, called node_modules.
+        s.file("code/app/package.json", 5);
+        s.git("code/app/node_modules", &["init", "-q"]);
+        assert!(plan_force(&s.path("code/app/node_modules"), &s.0, &[]).is_err());
+        fs::remove_dir_all(s.path("code/app/node_modules")).unwrap();
+        // Files git tracks.
+        s.file("code/app/node_modules/kept.js", 5);
+        s.git("code/app", &["add", "-f", "."]);
+        assert!(plan_force(&s.path("code/app/node_modules"), &s.0, &[]).is_err());
+        s.git("code/app", &["rm", "-rq", "--cached", "node_modules"]);
+        // A package cloned into it: named, and deleted only when forced.
+        s.git("code/app/node_modules/pkg", &["init", "-q"]);
+        s.file("code/app/node_modules/pkg/fix.js", 5);
+        let (plan, done) = force(&s, "code/app/node_modules");
+        assert!(plan.needs_force && plan.loses[0].contains("pkg: 1 uncommitted"), "{plan:?}");
+        done.unwrap();
+    }
+
+    #[test]
+    fn a_forced_delete_says_a_worktree_has_submodules() {
+        let s = Scratch::new("force-sub");
+        repo_with_worktree(&s);
+        s.file("code/lib/l.txt", 5);
+        s.git("code/lib", &["init", "-q"]);
+        s.git("code/lib", &["add", "."]);
+        s.git("code/lib", &["commit", "-qm", "l"]);
+        let lib = s.path("code/lib");
+        s.git("code/wt", &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib.to_str().unwrap(), "sub"]);
+        s.git("code/wt", &["commit", "-qm", "sub"]);
+        let (plan, done) = force(&s, "code/wt");
+        assert!(plan.needs_force && plan.loses[0].contains("submodules"), "{plan:?}");
+        done.unwrap();
+        assert!(!s.path("code/wt").exists());
     }
 
     #[test]
@@ -4716,7 +4770,7 @@ mod tests {
         s.git("tmp/run-XyZ789", &["init", "-q"]);
         let (plan, done) = force(&s, "tmp/run-*");
         assert!(plan.loses.iter().any(|l| l.contains("git checkout") && l.contains("run-XyZ789")), "{:?}", plan.loses);
-        assert!(plan.loses.iter().any(|l| l.contains("2 of 2 changed")), "{:?}", plan.loses);
+        assert!(plan.loses.iter().any(|l| l.contains("2 of 2 changed in the last day")), "{:?}", plan.loses);
         done.unwrap();
         assert!(!s.path("tmp/run-AbC123").exists() && !s.path("tmp/run-XyZ789").exists());
         for kept in ["tmp/run-short/f", "tmp/other/f", "tmp/run-Lnk456", "code/outside/f"] {

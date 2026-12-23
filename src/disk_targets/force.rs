@@ -59,13 +59,84 @@ fn hashed(parts: impl Hash) -> String {
 /// What `path` may never be: the home folder, or anything that holds it.
 fn holds_home(path: &Path, home: &Path) -> bool {
     let real_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    home.starts_with(path) || real_home.starts_with(path)
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    home.starts_with(path) || real_home.starts_with(&real)
+}
+
+/// The names, sizes and times of a file, or of everything in a folder, up to a good many.
+fn fingerprint(path: &Path, max_depth: usize) -> Vec<(PathBuf, u64, i64, i64)> {
+    let mut seen = Vec::new();
+    let mut stack = vec![(path.to_path_buf(), 0)];
+    while let Some((next, depth)) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&next) else {
+            continue;
+        };
+        if m.is_dir() && depth < max_depth {
+            let mut inside: Vec<PathBuf> =
+                fs::read_dir(&next).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            inside.sort();
+            stack.extend(inside.into_iter().map(|p| (p, depth + 1)));
+        }
+        seen.push((next, m.len(), m.mtime(), m.mtime_nsec()));
+        if seen.len() >= 20_000 {
+            break;
+        }
+    }
+    seen
+}
+
+/// Whether the worktree has submodules checked out. Their repositories go with it, and git
+/// removes such a worktree only when forced.
+fn has_submodules(worktree: &Path) -> bool {
+    git(worktree, &["ls-files", "-s", "-z"]).is_some_and(|files| {
+        files
+            .split('\0')
+            .filter(|l| l.starts_with("160000 "))
+            .filter_map(|l| l.split_once('\t'))
+            .any(|(_, rel)| fs::symlink_metadata(worktree.join(rel).join(".git")).is_ok())
+    })
+}
+
+/// True for a linked worktree whose repository is still there.
+fn is_live_worktree(dir: &Path) -> bool {
+    fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_file())
+        && git(dir, &["rev-parse", "--git-dir"]).is_some()
+}
+
+/// What goes with a git checkout, for the line that names it.
+fn checkout_loses(dir: &Path) -> String {
+    let count = |args: &[&str]| git(dir, args).and_then(|s| s.trim().parse::<u64>().ok());
+    let mut parts = Vec::new();
+    match git(dir, &["status", "--porcelain", "-z", "--untracked-files=normal"]) {
+        Some(status) => match save::parse_status(&status).len() {
+            0 => {}
+            n => parts.push(format!("{n} uncommitted or untracked")),
+        },
+        None => parts.push("git could not say what is unsaved".to_string()),
+    }
+    if let Some(n) = count(&["rev-list", "--count", "--branches", "--not", "--remotes"]).filter(|n| *n > 0) {
+        parts.push(format!("{n} commit{} on no remote", if n == 1 { "" } else { "s" }));
+    }
+    if fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_dir()) {
+        let others = linked_worktrees(dir).len();
+        if others > 0 {
+            parts.push(format!("the repository of {others} other worktree{}", if others == 1 { "" } else { "s" }));
+        }
+    }
+    if parts.is_empty() {
+        "nothing unsaved found".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// Everything removing this worktree would lose, not only the first thing that keeps it.
 fn worktree_loses(wt: &Linked) -> (Vec<String>, String) {
     let mut loses = Vec::new();
-    let mut seen: Vec<(String, u64, i64, i64)> = Vec::new();
+    let mut seen = Vec::new();
+    if has_submodules(&wt.path) {
+        loses.push("its submodules, with any commits or stashes in them that were not pushed".to_string());
+    }
     if wt.locked {
         loses.push("it is locked with git worktree lock".to_string());
     }
@@ -99,13 +170,12 @@ fn worktree_loses(wt: &Linked) -> (Vec<String>, String) {
             for c in &changes {
                 let rel = c.path.trim_end_matches('/');
                 let full = wt.path.join(rel);
-                // An edit to a file already listed changes its size or time, not the listing.
-                if let Ok(m) = fs::symlink_metadata(&full) {
-                    if !c.ignored {
-                        seen.push((c.path.clone(), m.len(), m.mtime(), m.mtime_nsec()));
-                    }
-                }
                 let regenerates = c.ignored && ignored_path_regenerates(&wt.path, rel);
+                // An edit to a file already listed, or inside a folder that is, does not
+                // change the listing.
+                if !regenerates {
+                    seen.extend(fingerprint(&full, usize::MAX));
+                }
                 if c.ignored && !regenerates {
                     kept_nowhere.push(rel);
                 }
@@ -181,8 +251,10 @@ fn temp_entries(path: &Path, home: &Path, roots: &[PathBuf]) -> Option<Vec<PathB
                 let name = p.file_name().map_or(&[][..], |n| n.as_bytes());
                 name.starts_with(prefix) && random_ending(name).is_some_and(|at| at <= prefix.len())
             })
-            // A linked worktree is listed as one, on a line of its own.
-            .filter(|p| !fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file()))
+            // A linked worktree is listed as one, on a line of its own, and what holds one
+            // is not listed as temp files.
+            .filter(|p| !is_live_worktree(p))
+            .filter(|p| !matches!(nested_checkout(p, 6, false), Nested::Checkout(inner) if is_live_worktree(&inner)))
             .collect()
     };
     found.retain(|p| !holds_home(p, home));
@@ -190,8 +262,8 @@ fn temp_entries(path: &Path, home: &Path, roots: &[PathBuf]) -> Option<Vec<PathB
     Some(found)
 }
 
-/// True when anything in `path` was modified in the last day. Gives up, saying no, after
-/// looking at a good many: it is a warning, not a check.
+/// True when anything in `path` was modified in the last day, or when there is too much in
+/// it to tell.
 fn modified_today(path: &Path) -> bool {
     let recent = |m: &fs::Metadata| {
         m.modified()
@@ -204,7 +276,7 @@ fn modified_today(path: &Path) -> bool {
     while let Some(next) = stack.pop() {
         looked += 1;
         if looked > 20_000 {
-            return false;
+            return true;
         }
         let Ok(meta) = fs::symlink_metadata(&next) else {
             continue;
@@ -232,7 +304,12 @@ fn docker_running() -> bool {
 
 fn decide(path: &Path, home: &Path, roots: &[PathBuf]) -> Result<Decided, String> {
     let decided = |how: How, loses: Vec<String>| {
-        let id = hashed((path, format!("{how:?}"), &loses));
+        // What is at the top of it: enough to notice something put there since.
+        let top: Vec<_> = match &how {
+            How::Entries(entries) => entries.iter().map(|p| fingerprint(p, 1)).collect(),
+            _ => vec![fingerprint(path, 1)],
+        };
+        let id = hashed((path, format!("{how:?}"), &loses, top));
         Ok(Decided { how, loses, id })
     };
     if !path.is_absolute() {
@@ -263,7 +340,8 @@ fn decide(path: &Path, home: &Path, roots: &[PathBuf]) -> Result<Decided, String
         }
         let (loses, id) = worktree_loses(&linked);
         let how = match plan_delete(path, home) {
-            Ok(_) => How::Ordinary,
+            Ok(_) if !has_submodules(path) => How::Ordinary,
+            Ok(_) => How::Worktree { main },
             Err(_) => How::Worktree { main },
         };
         return Ok(Decided { how, loses, id });
@@ -273,11 +351,12 @@ fn decide(path: &Path, home: &Path, roots: &[PathBuf]) -> Result<Decided, String
         return decided(How::Ordinary, Vec::new());
     }
 
-    if let Some((rel, _, cost, ..)) = KNOWN.iter().find(|(rel, ..)| home.join(rel) == path) {
+    if let Some((rel, ..)) = KNOWN.iter().find(|(rel, ..)| home.join(rel) == path) {
         let loses = CACHE_LOSES
             .iter()
             .find(|(known, _)| known == rel)
-            .map_or_else(|| format!("nothing for good: {cost}"), |(_, text)| text.to_string());
+            .map_or("the whole cache, which is downloaded or built again when it is next needed", |(_, text)| text)
+            .to_string();
         let how = match *rel {
             ".Trash" => How::Commands(&[&[
                 "/usr/bin/osascript",
@@ -317,40 +396,60 @@ fn decide(path: &Path, home: &Path, roots: &[PathBuf]) -> Result<Decided, String
         let recent = entries.iter().filter(|p| modified_today(p)).count();
         if recent > 0 {
             loses.push(if entries.len() == 1 {
-                "it changed in the last day, so something still running may be using it".to_string()
+                "anything still using it: it changed in the last day, or is too large to tell".to_string()
             } else {
-                format!("{recent} of {} changed in the last day, so something still running may be using them", entries.len())
+                format!("anything still using them: {recent} of {} changed in the last day, or are too large to tell", entries.len())
             });
         }
         for entry in entries.iter().filter(|p| p.is_dir()) {
-            let checkout = if fs::symlink_metadata(entry.join(".git")).is_ok() {
-                Some(entry.clone())
-            } else if let Nested::Checkout(inner) = nested_checkout(entry, 6, false) {
-                Some(inner)
-            } else {
-                None
+            let shown = |p: &Path| {
+                p.strip_prefix(path.parent().unwrap_or(path)).unwrap_or(p).display().to_string()
             };
-            if let Some(inner) = checkout {
-                loses.push(format!(
-                    "a git checkout, with any work in it saved nowhere else: {}",
-                    inner.strip_prefix(path.parent().unwrap_or(path)).unwrap_or(&inner).display()
-                ));
+            let checkout = if fs::symlink_metadata(entry.join(".git")).is_ok() {
+                Nested::Checkout(entry.clone())
+            } else {
+                nested_checkout(entry, 6, true)
+            };
+            match checkout {
+                Nested::None => {}
+                Nested::Checkout(inner) => {
+                    loses.push(format!("a git checkout, {}: {}", shown(&inner), checkout_loses(&inner)))
+                }
+                Nested::TooLarge => loses.push(format!(
+                    "any git checkout in {}, which is too large to search for one",
+                    shown(entry)
+                )),
             }
         }
         return decided(How::Entries(entries), loses);
     }
 
-    // A build or dependency folder an ordinary delete keeps.
+    // A build or dependency folder kept because of what is, or may be, inside it. One that
+    // is a checkout itself, or that git tracks files in, is source and is always kept; so is
+    // one git cannot answer for.
     let why = plan_delete(path, home).err().unwrap_or_default();
     let real = guard_path(path, home)?;
-    let known = path
-        .parent()
-        .zip(path.file_name().and_then(|n| n.to_str()))
-        .is_some_and(|(parent, name)| classify_project_dir(parent, name).is_some());
-    if !known {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return Err(why);
+    };
+    if classify_project_dir(parent, name).is_none() || fs::symlink_metadata(path.join(".git")).is_ok() {
         return Err(why);
     }
-    decided(How::Entries(vec![real]), vec![format!("what kept it until now: {why}")])
+    let in_checkout = parent
+        .ancestors()
+        .any(|dir| fs::symlink_metadata(dir.join(".git")).is_ok());
+    if in_checkout && !git(parent, &["ls-files", "--", name]).is_some_and(|t| t.trim().is_empty()) {
+        return Err("git tracks files inside it, or could not say".to_string());
+    }
+    let lost = match nested_checkout(path, 6, true) {
+        Nested::Checkout(inner) => format!(
+            "a git checkout, {}: {}",
+            inner.strip_prefix(path).unwrap_or(&inner).display(),
+            checkout_loses(&inner)
+        ),
+        _ => "any git checkout inside it, which is too large to search for one".to_string(),
+    };
+    decided(How::Entries(vec![real]), vec![lost])
 }
 
 /// Remove a file, or a folder and what is in it. Go keeps its module cache read-only, which
