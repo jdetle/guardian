@@ -391,6 +391,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
                 ? {
                     kind: n.navigation ? "event" : "page",
                     ...(n.navigation ? { name: "navigation.viewed" } : {}),
+                    ...(n.legacyPages ? { history: "1" } : {}),
                   }
                 : k === "retention" && goal
                   ? { rcohort: goal, rreturn: goal, rgran: "week" }
@@ -414,6 +415,12 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
       </nav>
       {!b && <p role="alert">Prior window unavailable. Changes cannot be calculated.</p>}
       {b && !same && <p>Tracking changed between page and navigation records. Counts are not comparable.</p>}
+      {!!n.legacyPages && (
+        <p className="site-note">
+          Includes {fmt(n.legacyPages)} earlier page views from screen groups. These have no visitor IDs
+          or referrers. /auth/* and /(other) group private or unclassified routes.
+        </p>
+      )}
       <div className="site-summary">
         <div>
           <small>{n.navigation ? "Navigation events" : "Page records"}</small>
@@ -526,6 +533,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
                   href(s, "/signals", {
                     kind: n.navigation ? "event" : "page",
                     ...(n.navigation ? { name: "navigation.viewed" } : {}),
+                    ...(n.legacyPages ? { history: "1" } : {}),
                     path,
                   })
               : undefined
@@ -539,7 +547,7 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           limited={!!n.incomplete || !!b?.incomplete}
           link={
             !n.navigation && (s.role === "operator" || s.role === "tenant_admin")
-              ? (domain) => href(s, "/signals", { kind: "page", domain })
+              ? (domain) => href(s, "/signals", { kind: "page", domain, ...(n.legacyPages ? { history: "1" } : {}) })
               : undefined
           }
           a={n.refs}

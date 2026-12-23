@@ -1048,5 +1048,38 @@ async fn reports_site_paths_sessions_and_fallback() {
     assert_eq!(other["navigation"], 1);
     assert_eq!(other["ids"], 0);
     assert_eq!(other["paths"][0]["key"], "/other");
+
+    for (id, kind, data) in [
+        (
+            "old",
+            "event",
+            json!({"name":"navigation.viewed","resource":{"service_name":"agentdds-web"},"attributes":{"page":"pricing"}}),
+        ),
+        (
+            "new",
+            "page",
+            json!({"name":"$pageview","context":{"pathname":"/pricing"},"identity":{"anonymous_id":"anon","session_id":"visit"}}),
+        ),
+        ("unrelated", "event", json!({"name":"navigation.viewed"})),
+    ] {
+        db.store
+            .insert_raw(&row("agentdds", id, kind, at(2), data))
+            .await
+            .unwrap();
+    }
+    let mixed = db
+        .store
+        .site_report("agentdds", at(0), at(6), "", 60)
+        .await
+        .unwrap();
+    assert_eq!(mixed["pages"], 2);
+    assert_eq!(mixed["legacyPages"], 1);
+    assert_eq!(mixed["navigation"], 0);
+    assert_eq!(
+        mixed["paths"],
+        json!([{"key":"/pricing","count":2,"goals":null}])
+    );
+    assert_eq!(mixed["ids"], 1);
+    assert_eq!(mixed["sessions"], 1);
     db.cleanup().await;
 }

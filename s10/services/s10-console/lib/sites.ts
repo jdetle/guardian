@@ -14,6 +14,7 @@ export type Report = {
   ids?: number;
   identified?: number;
   navigation: number;
+  legacyPages?: number;
   labels?: Row[];
   vitals?: number;
   issues?: number;
@@ -39,7 +40,7 @@ export const defaults = new Map([
 ]);
 export const isAction = (s: string) =>
   !!s &&
-  !/^(?:\$|posthog\.|synthetic\.|uptime\.|alert\.|flag\.|catalogue\.|app\.|server\.|service\.|claude\.|ai\.usage|web_vitals|page[._]?leave)/i.test(
+  !/^(?:\$|posthog\.|synthetic\.|uptime\.|alert\.|flag\.|catalogue\.|app\.|server\.|service\.|claude\.|ai\.usage|web_vitals|navigation\.viewed|page[._]?leave)/i.test(
     s,
   );
 
@@ -188,6 +189,20 @@ async function legacy(s: ScreenScope, goal: string, detail: boolean): Promise<Re
   return r;
 }
 
+// Historical screen groups from the original AgentDDS page relay. Keep these
+// labels aligned with site.sql for drill-downs and older Query deployments.
+const screenPaths = new Map([
+  ["home", "/"], ["pricing", "/pricing"], ["privacy", "/privacy"],
+  ["auth", "/auth/*"], ["recruiting", "/account/recruiting"],
+]);
+
+export function historicalPath(tenant: string, envelope?: Record<string, unknown>) {
+  const resource = envelope?.resource as { service_name?: string } | undefined;
+  if (tenant !== "agentdds" || envelope?.name !== "navigation.viewed" ||
+      resource?.service_name !== "agentdds-web") return undefined;
+  return screenPaths.get(navigationLabel(envelope.attributes)) ?? "/(other)";
+}
+
 export async function report(s: ScreenScope, goal: string, detail: boolean) {
   if (s.tenant === "all") throw Error("Pick one site");
   const data = await fetchSiteReport(s, s.fromMs, s.toMs, goal);
@@ -195,7 +210,7 @@ export async function report(s: ScreenScope, goal: string, detail: boolean) {
   // Some clients supply a named screen instead of a URL. Restrict this
   // breakdown to navigation events. Never infer labels from unrelated events.
   if (
-    detail &&
+    (detail || s.tenant === "agentdds") &&
     result.navigation &&
     result.navigation <= 500 &&
     (s.role === "operator" || s.role === "tenant_admin")
@@ -211,6 +226,14 @@ export async function report(s: ScreenScope, goal: string, detail: boolean) {
       s,
     ).catch(() => undefined);
     if (rows?.length === result.navigation) {
+      const paths = rows.map((r) => historicalPath(s.tenant, r.envelope));
+      if (paths.every((path) => path !== undefined)) {
+        result.legacyPages = result.navigation;
+        result.navigation = 0;
+        result.paths = group(paths.map((key) => ({ key, count: 1 })), (key) => key);
+        result.segments = group(result.paths, segment);
+        return result;
+      }
       const labels = rows.map((r) => ({
         key: navigationLabel(r.envelope?.attributes),
         count: 1,

@@ -67,7 +67,7 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
   const { windowHours } = parseFunnelParams(raw);
   let { steps } = parseFunnelParams(raw);
   const goal = singleTenant ? await goalFor(sp.tenant) : "";
-  const startEvent = ["site_access_verified", "navigation.viewed", "session_start", "page_view"].find(
+  const startEvent = ["site_access_verified", "session_start", "page_view"].find(
     (name) => name !== goal && suggestions.includes(name),
   );
   const seeded = !steps.length && !!goal && !!startEvent;

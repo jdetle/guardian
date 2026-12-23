@@ -1,10 +1,21 @@
 -- One tenant, half-open ingestion window. No session or user keys leave this query.
-WITH records AS MATERIALIZED (
- SELECT ingested_at AS t, kind, signal_id, envelope->>'name' AS name,
+-- The old AgentDDS relay emitted exactly one grouped navigation per page.
+-- Preserve these views when a window spans the switch to native page records.
+WITH raw AS (
+ SELECT *, CASE WHEN tenant_id='agentdds' AND kind='event'
+   AND envelope->>'name'='navigation.viewed' AND envelope#>>'{resource,service_name}'='agentdds-web'
+   THEN CASE envelope#>>'{attributes,page}'
+     WHEN 'home' THEN '/' WHEN 'pricing' THEN '/pricing' WHEN 'privacy' THEN '/privacy'
+     WHEN 'auth' THEN '/auth/*' WHEN 'recruiting' THEN '/account/recruiting' ELSE '/(other)' END
+   END AS old_path
+ FROM raw_envelopes WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
+ AND (kind IN ('page','bug') OR (kind='event' AND envelope->>'name' IN ('navigation.viewed','web_vitals',$4)))
+), records AS MATERIALIZED (
+ SELECT ingested_at AS t, CASE WHEN old_path IS NULL THEN kind ELSE 'page' END AS kind, old_path, signal_id, envelope->>'name' AS name,
    coalesce('u:' || nullif(envelope#>>'{identity,distinct_id}',''),
             'a:' || nullif(envelope#>>'{identity,anonymous_id}','')) AS uid,
    nullif(envelope#>>'{identity,session_id}','') AS sid,
-   coalesce(nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
+   coalesce(old_path, nullif(envelope#>>'{context,pathname}',''), nullif(envelope#>>'{context,current_url}',''),
             nullif(envelope#>>'{attributes,pathname}',''),
             CASE WHEN envelope->>'name' LIKE '/%' THEN envelope->>'name' END) AS url,
    envelope#>>'{context,referrer}' AS ref,
@@ -12,8 +23,7 @@ WITH records AS MATERIALIZED (
    coalesce(envelope#>>'{context,user_agent}','') ~* '(bot|crawler|spider|headless|synthetic)' AS robot,
    coalesce(envelope#>>'{bug,message}', '') || ' ' || coalesce(envelope->>'name','') AS title,
    coalesce(source,'own') AS source
- FROM raw_envelopes WHERE tenant_id=$1 AND ingested_at >= $2 AND ingested_at < $3
- AND (kind IN ('page','bug') OR (kind='event' AND envelope->>'name' IN ('navigation.viewed','web_vitals',$4)))
+ FROM raw
 ), normalized AS (
  SELECT *, CASE WHEN url ~* '^(https?://[^/]+)?/' OR url ~* '^https?://'
    THEN coalesce(nullif(regexp_replace(regexp_replace(url,'[?#].*$',''),'(?i)^https?://[^/]*',''),''),'/')
@@ -56,6 +66,7 @@ WITH records AS MATERIALIZED (
 SELECT jsonb_build_object(
  'pages',count(*),'ids',count(DISTINCT uid),'identified',count(uid),
  'last',floor(extract(epoch FROM max(t))*1000),
+ 'legacyPages',count(old_path),
  'navigation',count(*) FILTER (WHERE kind='event'),
  'sessions',(SELECT count(*) FROM sessions),
  'verifyStarts',(SELECT count(*) FROM sessions WHERE segment='Verification'),
