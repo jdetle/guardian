@@ -155,7 +155,17 @@ struct SystemDashboard: View {
     @ViewBuilder
     private var notices: some View {
         if client.isStale {
-            notice("Restart the daemon to bring the numbers back.", command: "bash scripts/install.sh")
+            VStack(alignment: .leading, spacing: 6) {
+                Label("guardiand is not reporting, so these numbers are old and the prompt gates are off.",
+                      systemImage: "info.circle")
+                DaemonRestartSteps()
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DashboardPalette.card)
+            .overlay { Rectangle().strokeBorder(DashboardPalette.hairline) }
         } else {
             if let problem = state.configProblems.first {
                 notice("Config problem: \(problem)", command: "~/.guardian/guardian config check")
