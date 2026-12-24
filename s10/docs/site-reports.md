@@ -31,3 +31,9 @@ The Console requires the site report endpoint. Page samples and aggregates reque
 Mark verification pages and events with attributes.traffic_type set to test or synthetic. The reserved /__ci-smoke-test page, synthetic.* signals and the individual December release checks in traffic.sql are excluded from audience metrics. The excludedTests counter counts excluded pages. No raw signals are deleted.
 
 Overall coverage divides identified pages by all included pages. Current coverage uses currentIdentified and currentPages in the same window. AgentDDS grouped screens and views before optional visit counts launched on Automate Ethically and Lovelace are outside that denominator. Anonymous views after launch still count. Zero eligible views has no percentage. No identifier is inferred from timing, IP or browser characteristics.
+
+## Jacquard review activity
+
+The original `lovelace` tenant and the `jacquard` tenant each default to `review_evidence_opened` unless the viewer picked a goal. Their data stays separate. The review panel follows `review_guide_opened`, `review_evidence_opened`, then `review_note_copied` within 24 hours of the first event. These mean a guide appeared, a reader followed a link, and a clipboard write succeeded. No draft, path, repository or PR number belongs in the events.
+
+The funnel uses linked visitor IDs. It can span different PRs and sessions. Unlinked counts cannot establish a sequence. Missing coverage, missing query results and zero completed journeys have different meanings. None of these events proves that a person understood the code.
