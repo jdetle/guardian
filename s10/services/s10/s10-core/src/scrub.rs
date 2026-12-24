@@ -136,6 +136,16 @@ pub fn scrub_envelope(
     };
 
     if let Some(bug) = env.bug.as_mut() {
+        for frame in &mut bug.frames {
+            for text in [frame.path.as_mut(), frame.function.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                let (out, hits) = scrub_with_audit(text);
+                *text = out;
+                merge(hits);
+            }
+        }
         if let Some(stack) = bug.stack.as_mut() {
             let (out, hits) = scrub_with_audit(stack);
             *stack = out;
@@ -209,6 +219,21 @@ mod tests {
     fn baked_in_rules_compile() {
         let r = compile_rules(DEFAULT_RULES_YAML).expect("baked-in rules compile");
         assert!(!r.is_empty(), "baked-in ruleset is empty");
+    }
+
+    #[test]
+    fn frames_are_scrubbed_like_the_stack() {
+        let mut env: s10_schema::envelope::SignalEnvelope =
+            serde_json::from_value(serde_json::json!({
+                "kind": "bug", "signal_id": s10_schema::ulid::Ulid::generate(),
+                "occurred_at": "2026-10-01T00:00:00Z",
+                "bug": { "frames": [{ "path": "/home/ada@example.com/a.py", "function": "f" }] },
+            }))
+            .unwrap();
+        assert!(!scrub_envelope(&mut env).is_empty());
+        let frame = &env.bug.unwrap().frames[0];
+        assert!(!frame.path.as_deref().unwrap().contains("ada@"));
+        assert_eq!(frame.function.as_deref(), Some("f"));
     }
 
     #[test]

@@ -407,6 +407,7 @@ pub async fn bug_report(
                 .and_then(|c| c.get("stack"))
                 .and_then(|s| s.as_str())
                 .map(String::from),
+            frames: vec![],
             breadcrumbs: vec![],
             release: None,
         }),
