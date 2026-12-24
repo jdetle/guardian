@@ -8,6 +8,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::HashMap;
 
+use crate::architecture::{OutboundCalls, Snapshot, SNAPSHOT_NAME};
 use crate::raw_row::{RawEnvelopeRejectionRow, RawEnvelopeRow, ScrubEventRow};
 use crate::store::{
     AlertStateRow, BreakdownMeasure, BugRow, DimensionsResult, EnvelopeQuery, EnvelopeRow, GroupBy,
@@ -1269,6 +1270,76 @@ impl RawStore for PostgresRawStore {
             .into_iter()
             .map(|(_, issue, _)| issue)
             .collect())
+    }
+
+    async fn architecture(
+        &self,
+        tenant: &str,
+        since_ms: i64,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<(Vec<Snapshot>, Vec<OutboundCalls>)> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
+        let bodies: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT DISTINCT ON (envelope->'body'->>'provider') envelope->'body' \
+             FROM raw_envelopes \
+             WHERE tenant_id = $1 AND kind = 'raw' AND ingested_at >= $2 \
+               AND envelope->>'name' = $3 AND envelope->'body'->>'provider' <> '' \
+             ORDER BY envelope->'body'->>'provider', ingested_at DESC LIMIT 100",
+        )
+        .bind(tenant)
+        .bind(ms_to_dt(since_ms))
+        .bind(SNAPSHOT_NAME)
+        .fetch_all(&mut *tx)
+        .await
+        .context("architecture snapshots")?;
+        // `server.address` is the current OpenTelemetry name, `net.peer.name` the
+        // one before it.
+        let calls: Vec<PgRow> = sqlx::query(
+            "SELECT service, host, count(*) AS calls, count(*) FILTER (WHERE failed) AS errors \
+             FROM (SELECT envelope->'resource'->>'service_name' AS service, \
+                          lower(coalesce(nullif(envelope->'attributes'->>'server.address', ''), \
+                                         envelope->'attributes'->>'net.peer.name')) AS host, \
+                          coalesce(envelope->'span'->>'status' = 'error', false) AS failed \
+                   FROM raw_envelopes \
+                   WHERE tenant_id = $1 AND kind = 'span' AND ingested_at >= $2 AND ingested_at < $3 \
+                     AND envelope->'span'->>'kind' = 'client') s \
+             WHERE service <> '' AND host LIKE '%.%' AND host ~ '[a-z]' \
+             GROUP BY service, host ORDER BY calls DESC, service, host LIMIT 500",
+        )
+        .bind(tenant)
+        .bind(ms_to_dt(from_ms))
+        .bind(ms_to_dt(to_ms))
+        .fetch_all(&mut *tx)
+        .await
+        .context("outbound calls")?;
+        tx.commit().await?;
+
+        let snapshots = bodies
+            .into_iter()
+            .filter_map(|body| match serde_json::from_value(body) {
+                Ok(snapshot) => Some(snapshot),
+                Err(e) => {
+                    tracing::warn!(error = %e, "unreadable architecture snapshot");
+                    None
+                }
+            })
+            .collect();
+        let calls = calls
+            .iter()
+            .map(|r| {
+                Ok(OutboundCalls {
+                    service: r.try_get("service")?,
+                    host: r.try_get("host")?,
+                    calls: r.try_get("calls")?,
+                    errors: r.try_get("errors")?,
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok((snapshots, calls))
     }
 
     async fn tenant_daily_volume(

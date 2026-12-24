@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 pub mod audit;
+pub mod cloudflare;
 pub mod meta;
 pub mod mixpanel;
 pub mod plausible;

@@ -1384,3 +1384,72 @@ async fn separates_automation_replays_and_uncertain_visits() {
     assert_eq!(single["traffic"]["unknown"]["pages"], 5);
     db.cleanup().await;
 }
+
+#[tokio::test]
+async fn the_architecture_uses_the_newest_snapshot_and_our_own_calls() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let snapshot = |id: &str, tenant: &str, minutes: i64, name: &str| {
+        let body = json!({ "provider": "cloudflare", "captured_ms": at(minutes),
+            "nodes": [{ "id": format!("domain:{name}"), "kind": "domain", "name": name }] });
+        let env = json!({ "kind": "raw", "name": "architecture.snapshot", "body": body });
+        row(tenant, id, "raw", at(minutes), env)
+    };
+    let span = |id: &str, kind: &str, status: &str, attributes: serde_json::Value| {
+        let env = json!({ "kind": "span", "name": "GET", "resource": { "service_name": "web" },
+            "span": { "start_time": 1, "end_time": 2, "kind": kind, "status": status }, "attributes": attributes });
+        row("acme", id, "span", at(5), env)
+    };
+    let mut broken = snapshot("s4", "acme", 9, "x");
+    broken.envelope = json!({ "kind": "raw", "name": "architecture.snapshot",
+        "body": { "provider": "broken", "nodes": 5 } })
+    .to_string();
+    for r in [
+        snapshot("s1", "acme", 1, "old.example"),
+        snapshot("s2", "acme", 2, "new.example"),
+        snapshot("s3", "rival", 3, "theirs.example"),
+        broken,
+        span(
+            "a",
+            "client",
+            "ok",
+            json!({ "server.address": "API.stripe.com" }),
+        ),
+        span(
+            "b",
+            "client",
+            "error",
+            json!({ "net.peer.name": "api.stripe.com" }),
+        ),
+        span(
+            "c",
+            "server",
+            "ok",
+            json!({ "server.address": "us.example" }),
+        ),
+        // Addresses and local names say nothing about who we depend on.
+        span("d", "client", "ok", json!({ "server.address": "10.0.0.7" })),
+        span(
+            "e",
+            "client",
+            "ok",
+            json!({ "server.address": "localhost" }),
+        ),
+    ] {
+        db.store.insert_raw(&r).await.unwrap();
+    }
+    let (snapshots, calls) = db
+        .store
+        .architecture("acme", at(0), at(0), at(60))
+        .await
+        .unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].nodes[0].name, "new.example");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (calls[0].host.as_str(), calls[0].calls, calls[0].errors),
+        ("api.stripe.com", 2, 1)
+    );
+    db.cleanup().await;
+}
