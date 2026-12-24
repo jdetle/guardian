@@ -6,7 +6,8 @@ import { trackerCoverage, coveragePct, goalRate, points } from "@/lib/journeys";
 import Link from "next/link";
 import { Suspense } from "react";
 import { nf, relTime, tenantName, windowLabel, type ScreenScope } from "@/lib/enums";
-import { breakdown, fetchMetricsAggregate, listTenants } from "@/lib/s10";
+import { jacquardSites, reviewAdvice, reviewLabels, reviewSteps } from "@/lib/jacquard";
+import { funnel, breakdown, fetchMetricsAggregate, listTenants } from "@/lib/s10";
 import { change, compare, countOf, isAction, prior, report, type Report, type Row } from "@/lib/sites";
 import { goalFor } from "@/lib/siteGoals";
 import { saveGoal } from "@/app/actions/siteGoal";
@@ -425,6 +426,24 @@ function Trend({ s, n, b }: { s: ScreenScope; n: Report; b: Report | null }) {
     </div>
   );
 }
+async function ReviewJourney({ s }: { s: ScreenScope }) {
+  const result = await funnel(
+    { steps: reviewSteps, windowHours: 24, fromMs: s.fromMs, toMs: s.toMs },
+    { tenant: s.tenant, role: s.role, includeSelf: s.includeSelf },
+  ).catch(() => null);
+  return (
+    <section className="panel panel-pad" aria-label="Jacquard review journey">
+      <b>Jacquard · Do readers follow the evidence?</b>
+      <p>Linked visitor IDs reaching each step in order within 24 hours. Steps can span PRs. Copying a draft says nothing about approval or understanding.</p>
+      {result && <ol>{result.steps.map((step, i) => (
+        <li key={step.name}><strong>{nf(step.count)}</strong> {reviewLabels[i]}</li>
+      ))}</ol>}
+      <p>{reviewAdvice(result)}</p>
+      <Link href={href(s, "/funnel", { fsteps: reviewSteps.join(","), fwin: "24" })}>Compare with the previous period →</Link>
+    </section>
+  );
+}
+
 async function Detail({ scope: s }: { scope: ScreenScope }) {
   const [{ now: n, before: b, goal }, checks, names] = await Promise.all([
     read(s, true),
@@ -537,6 +556,11 @@ async function Detail({ scope: s }: { scope: ScreenScope }) {
           <Status s={s} checks={checks} />
         </div>
       </div>
+      {jacquardSites.includes(s.tenant) && (
+        <Suspense fallback={<p role="status">Checking review activity…</p>}>
+          <ReviewJourney s={s} />
+        </Suspense>
+      )}
       <div className="panel panel-pad">
         <b>What changed</b>
         <p id="sessions">
