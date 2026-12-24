@@ -20,7 +20,7 @@ export function PickSite({ title, hint }: { title: string; hint: string }) {
     <div className="panel empty">
       <Icon name="globe" size={26} />
       <h2 className="e-title" style={{ margin: 0 }}>{title}</h2>
-      <div>{tenants.length ? hint : "The list of sites is not available. Reload to try again."}</div>
+      <div>{tenants.length ? hint : "No site has sent anything yet, or the list did not load."}</div>
       <div className="pick">
         {tenants.map((t) => (
           <Link key={t.id} className="ctl" href={screenHref(params, pathname, { tenant: t.id })}>
@@ -28,6 +28,11 @@ export function PickSite({ title, hint }: { title: string; hint: string }) {
             {t.name}
           </Link>
         ))}
+        {tenants.length ? null : (
+          <Link className="ctl" href={screenHref(params, "/", { tenant: "all" }) + "#guide"}>
+            Connect your first site
+          </Link>
+        )}
       </div>
     </div>
   );

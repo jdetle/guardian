@@ -4,6 +4,7 @@ import { TrafficQuality } from "./TrafficQuality";
 import { excludedPages } from "@/lib/traffic";
 import { trackerCoverage, coveragePct, goalRate, points } from "@/lib/journeys";
 import Link from "next/link";
+import { FeedGuide } from "@/app/components/Guide";
 import { Suspense } from "react";
 import { nf, relTime, tenantName, windowLabel, type ScreenScope } from "@/lib/enums";
 import { jacquardSites, reviewAdvice, reviewLabels, reviewSteps } from "@/lib/jacquard";
@@ -114,7 +115,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
   const [tenants, checks] = await Promise.all([listTenants(s).catch(() => null), uptime(s)]);
   if (!tenants) return <p role="alert">Site list unavailable. Retry or select a site.</p>;
   const sites = tenants.filter((t) => !t.tenant_id.startsWith("_") && t.tenant_id !== "s10-console");
-  if (!sites.length) return <p>No sites reporting yet.</p>;
+  if (!sites.length) return <FeedGuide scope={s} first />;
   const rows: Awaited<ReturnType<typeof read>>[] = [];
   for (let i = 0; i < sites.length; i += 2) {
     rows.push(
@@ -141,8 +142,11 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
       return goal && a != null && b != null && a !== b ? [{ s, goal, a, b }] : [];
     })
     .sort((x, y) => Math.abs(y.a - y.b) - Math.abs(x.a - x.b))[0];
+  // With no page view anywhere, the three comparisons are all blank. Say what to do instead.
+  const quiet = rows.every((r) => r.now && !r.now.pages);
   return (
     <>
+      {quiet ? <FeedGuide scope={s} /> : (
       <div className="site-summary">
         <div>
           <small>Sites</small>
@@ -172,6 +176,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
           )}
         </div>
       </div>
+      )}
       <div className="panel">
         <div className="panel-head">
           <span className="panel-title">Site performance</span>
@@ -315,6 +320,7 @@ async function Portfolio({ scope: s, sort }: { scope: ScreenScope; sort?: string
       <p className="site-note">
         <Link href={href(s, "/tenants")}>Infrastructure and Console telemetry →</Link>
       </p>
+      {quiet ? null : <FeedGuide scope={s} />}
     </>
   );
 }

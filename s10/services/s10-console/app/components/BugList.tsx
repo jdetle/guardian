@@ -13,7 +13,7 @@
 import { Ago } from "@/app/components/Ago";
 import { PageHead } from "@/app/components/PageHead";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 
 import { setIssueStateAction } from "@/app/(console)/bug/actions";
 import { Chip, IdPill } from "@/app/components/chips";
@@ -64,6 +64,7 @@ export function BugList({
   tenant,
   role,
   canAct,
+  start,
 }: {
   issues: BugIssue[];
   redacted: boolean;
@@ -73,6 +74,8 @@ export function BugList({
   role?: RoleKey;
   /** Show Open/Resolve/Ignore actions (single-tenant + non-viewer). */
   canAct?: boolean;
+  /** Shown when this window holds no errors at all: how to send some. */
+  start?: ReactNode;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -184,7 +187,12 @@ export function BugList({
                 ? "No open issues in this window"
                 : "No bug signals in this window"
             }
-            hint="Widen the time window, switch tenant scope, or change the verdict filter. Bugs are grouped by fingerprint; click a row for the full crash context."
+            hint={
+              issues.length
+                ? "Pick another state above to see the rest."
+                : "Nothing broke, or nothing reports errors yet. Try a longer window in the top bar."
+            }
+            action={issues.length ? undefined : start}
             glyph="bug"
           />
         ) : (

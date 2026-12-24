@@ -3,6 +3,7 @@ import { PickSite } from "@/app/components/PickSite";
 import {FlagMetrics} from "@/app/components/FlagMetrics";
 import { DataTable, EmptyState } from "@/app/components/charts";
 import { LatencyChart } from "@/app/components/LatencyChart";
+import { StartFeed } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
 import { fetchMetricsAggregate, type MetricsRow, type Scope } from "@/lib/s10";
@@ -140,7 +141,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
           <EmptyState
             glyph="empty"
             title={buckets===null?"Request data unavailable":"No http.server.request spans in this window"}
-            hint="Instrument the service with the s10 HTTP layer (constant span name, templated http.route) and spans appear here."
+            action={buckets === null ? undefined : <StartFeed id="requests" />}
           />
         </div>
       ) : (
