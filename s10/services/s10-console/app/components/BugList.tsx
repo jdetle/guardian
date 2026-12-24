@@ -10,6 +10,8 @@
    ============================================================================ */
 "use client";
 
+import { Ago } from "@/app/components/Ago";
+import { PageHead } from "@/app/components/PageHead";
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 
@@ -17,7 +19,7 @@ import { setIssueStateAction } from "@/app/(console)/bug/actions";
 import { Chip, IdPill } from "@/app/components/chips";
 import { EmptyState } from "@/app/components/charts";
 import { Icon } from "@/app/components/Icon";
-import { absTime, nf, relTime, tenantName, type RoleKey } from "@/lib/enums";
+import { nf, tenantName, type RoleKey } from "@/lib/enums";
 
 export type BugIssue = {
   /** Stable, unique grouping key — (tenant, fingerprint) on the grouped
@@ -149,12 +151,9 @@ export function BugList({
   };
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
-      <div className="row" style={{ gap: 10, marginBottom: 4 }}>
-        <div className="eyebrow">Bug context</div>
-      </div>
-      <h1 className="page-h1">Bugs</h1>
-      <div className="row wrap muted" style={{ gap: 10, margin: "8px 0 16px", fontSize: 12 }}>
+    <div className="page fade-in">
+      <PageHead title="Bugs">Errors grouped into issues. Open one for its stack, its trace and what came before it.</PageHead>
+      <div className="row wrap muted" style={{ gap: 10, margin: "0 0 14px", fontSize: 12 }}>
         <span>
           {nf(visible.length)} {visible.length === 1 ? "issue" : "issues"}
         </span>
@@ -170,7 +169,7 @@ export function BugList({
                 key={f}
                 type="button"
                 className={`ctl${filter === f ? " primary" : ""}`}
-                style={{ fontSize: 11 }}
+                style={{ fontSize: 12 }}
                 onClick={() => setFilter(f)}
               >
                 {f}
@@ -206,7 +205,7 @@ export function BugList({
                   <SortTh k="count" label="count" width={90} />
                   {redacted ? null : <SortTh k="users" label="users" width={90} />}
                   <SortTh k="last" label="last seen" width={120} />
-                  <th style={{ width: 230 }}>signal_id</th>
+                  <th style={{ width: 230 }}>record</th>
                   {canAct ? <th style={{ width: 190 }}>verdict</th> : null}
                 </tr>
               </thead>
@@ -216,6 +215,7 @@ export function BugList({
                   const status = issue.status ?? "open";
                   return (
                     <tr
+                      className="go"
                       key={issue.groupKey ?? issue.fingerprint ?? issue.signalId ?? `${issue.lastSeen}-${i}`}
                       onClick={() => href && router.push(href)}
                       style={{ cursor: href ? "pointer" : "default" }}
@@ -230,7 +230,7 @@ export function BugList({
                         </div>
                         <div
                           className="muted mono row"
-                          style={{ gap: 6, fontSize: 10.5, marginTop: 2, alignItems: "center" }}
+                          style={{ gap: 6, fontSize: 12, marginTop: 2, alignItems: "center" }}
                         >
                           {/canary|startup probe|synthetic/i.test(issue.message)&&<span className="chip sm ghost">Synthetic check</span>}
                           {crossTenant && issue.tenant ? (
@@ -262,14 +262,14 @@ export function BugList({
                           {typeof issue.usersAffected === "number" ? nf(issue.usersAffected) : "—"}
                         </td>
                       )}
-                      <td className="nowrap muted mono" style={{ fontSize: 11 }} title={absTime(issue.lastSeen)}>
-                        {relTime(issue.lastSeen)}
+                      <td className="nowrap muted mono" style={{ fontSize: 12 }}>
+                        <Ago ms={issue.lastSeen} />
                       </td>
                       <td>
                         {issue.signalId ? (
                           <IdPill value={issue.signalId} redacted={redacted} copyable={false} max={180} />
                         ) : (
-                          <span className="muted mono" style={{ fontSize: 11 }}>
+                          <span className="muted mono" style={{ fontSize: 12 }}>
                             —
                           </span>
                         )}
@@ -281,7 +281,7 @@ export function BugList({
                               <button
                                 type="button"
                                 className="ctl"
-                                style={{ fontSize: 10.5 }}
+                                style={{ fontSize: 12 }}
                                 disabled={pending || !issue.fingerprint}
                                 onClick={() => act(issue.fingerprint, "resolved")}
                               >
@@ -292,7 +292,7 @@ export function BugList({
                               <button
                                 type="button"
                                 className="ctl"
-                                style={{ fontSize: 10.5 }}
+                                style={{ fontSize: 12 }}
                                 disabled={pending || !issue.fingerprint}
                                 onClick={() => act(issue.fingerprint, "ignored")}
                               >
@@ -303,7 +303,7 @@ export function BugList({
                               <button
                                 type="button"
                                 className="ctl"
-                                style={{ fontSize: 10.5 }}
+                                style={{ fontSize: 12 }}
                                 disabled={pending || !issue.fingerprint}
                                 onClick={() => act(issue.fingerprint, "open")}
                               >

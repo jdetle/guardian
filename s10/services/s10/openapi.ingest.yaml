@@ -202,7 +202,7 @@ paths:
       operationId: otlpTraces
       tags: [ingest]
       summary: OTLP HTTP traces
-      description: OpenTelemetry HTTP/protobuf or HTTP/JSON. Lands as `kind=span` envelopes.
+      description: OpenTelemetry HTTP/protobuf or HTTP/JSON. Each export is kept whole and unscrubbed as one `kind=otlp` row, and its valid spans land as `kind=span` envelopes.
       requestBody:
         required: true
         content:
@@ -215,6 +215,7 @@ paths:
         "400": { description: Malformed export }
         "413": { description: Body or span count exceeds the limit }
         "415": { description: Expected application/json or application/x-protobuf }
+        "503": { description: The export could not be stored. Send it again. }
         "401": { $ref: '#/components/responses/Unauthorized' }
 
   /v1/metrics:

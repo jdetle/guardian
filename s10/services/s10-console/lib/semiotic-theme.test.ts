@@ -50,12 +50,21 @@ describe("S10_DARK_THEME", () => {
   });
 });
 
+describe("one palette", () => {
+  test("globals.css and the chart theme hold the same chart hues", async () => {
+    const css = await Bun.file(new URL("../app/globals.css", import.meta.url)).text();
+    for (const [name, hex] of Object.entries(S10_CHART_COLORS)) {
+      expect(css).toMatch(new RegExp(`--c-${name}:\\s*${hex};`));
+    }
+  });
+});
+
 describe("semioticThemeCSS", () => {
   test("serializes the theme to --semiotic-* custom properties", () => {
     const css = semioticThemeCSS(":root");
     expect(css).toContain(":root");
-    expect(css).toContain("--semiotic-text: #f2ead8");
-    expect(css).toContain("--semiotic-primary: #e0c579");
+    expect(css).toContain("--semiotic-text: #e9ebf0");
+    expect(css).toContain("--semiotic-primary: #4472e0");
   });
 
   // SEMIOTIC-TRACKER SEM-002: themes bundle is "use client"-bannered, so the

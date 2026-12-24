@@ -40,9 +40,15 @@ pub struct WalWriter {
 
 impl WalWriter {
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
-        let pod_id = std::env::var("POD_NAME")
+        let host = std::env::var("POD_NAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| format!("pod-{}", std::process::id()));
+        // A random suffix per writer. On some hosts (e.g. AWS Fargate) every
+        // task can have the same hostname-less process id, and two tasks
+        // appending to one file on a shared volume would mangle each other's
+        // lines.
+        let suffix = s10_schema::ulid::Ulid::generate().to_string()[20..].to_lowercase();
+        let pod_id = format!("{host}-{suffix}");
         Self {
             base_dir: base_dir.into(),
             pod_id,
@@ -314,6 +320,16 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         wal.append("acme", b"{}").await.unwrap(); // over a second old: new one
         assert_eq!(files_and_line_counts(dir.path()).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn two_writers_on_one_volume_never_share_a_file() {
+        let dir = TempDir::new().unwrap();
+        let a = WalWriter::new(dir.path());
+        let b = WalWriter::new(dir.path());
+        let pa = a.append("acme", b"{}").await.unwrap();
+        let pb = b.append("acme", b"{}").await.unwrap();
+        assert_ne!(pa, pb);
     }
 
     #[test]

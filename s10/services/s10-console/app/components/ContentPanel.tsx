@@ -61,7 +61,7 @@ export async function ContentPanel({
     refByHost.set(label, (refByHost.get(label) ?? 0) + g.count);
   }
   const refBars: BarDatum[] = [...refByHost.entries()]
-    .map(([key, count]) => ({ key, count, c: "var(--c-mustard)" }))
+    .map(([key, count]) => ({ key, count, c: "var(--c-olive)" }))
     .sort((a, b) => b.count - a.count);
 
   return (
@@ -72,7 +72,6 @@ export async function ContentPanel({
           label="Unique visitors"
           icon="user"
           value={nfShort(totalUniquesN)}
-          accent="var(--c-iris)"
           sub={<span className="muted">distinct identities · page views</span>}
         />
         <StatTile
@@ -88,7 +87,7 @@ export async function ContentPanel({
           <div className="panel-head">
             <span className="panel-title">Top pages</span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               views · unique visitors
             </span>
           </div>
@@ -100,7 +99,7 @@ export async function ContentPanel({
                   style={{
                     display: "grid",
                     gridTemplateColumns: "1fr 64px 64px",
-                    fontSize: 10,
+                    fontSize: 12,
                     textTransform: "uppercase",
                     letterSpacing: "0.04em",
                   }}
@@ -150,7 +149,7 @@ export async function ContentPanel({
           <div className="panel-head">
             <span className="panel-title">Top referrers</span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               page views · by source site
             </span>
           </div>

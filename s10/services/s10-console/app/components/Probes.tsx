@@ -48,19 +48,19 @@ export async function Probes({ sp }: { sp: ScreenScope }) {
                 </div>
                 <div className="panel-pad">
                   <p style={{ fontSize: 13, margin: "0 0 10px" }}>{tile.description}</p>
-                  <p className="muted" style={{ fontSize: 11, margin: 0 }}>
+                  <p className="muted" style={{ fontSize: 12, margin: 0 }}>
                     <Icon name="info" size={11} /> {tile.platformNote}
                   </p>
                   {probe?.detail ? (
                     <pre
                       className="mono muted"
-                      style={{ fontSize: 10, marginTop: 10, whiteSpace: "pre-wrap" }}
+                      style={{ fontSize: 12, marginTop: 10, whiteSpace: "pre-wrap" }}
                     >
                       {probe.detail}
                     </pre>
                   ) : null}
                   {isLive ? (
-                    <p className="muted" style={{ fontSize: 11, marginTop: 10 }}>
+                    <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>
                       Probe tenant: {tenantName(sp.tenant === "all" ? "rust-blog" : sp.tenant)}
                     </p>
                   ) : null}

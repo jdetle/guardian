@@ -6,7 +6,7 @@
 }
 .sites a,
 .site-nav a {
-  color: var(--mustard);
+  color: var(--accent-ink);
   text-decoration: none;
 }
 .sites a:hover,
@@ -33,7 +33,7 @@
   gap: 14px;
 }
 .site-summary {
-  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
   margin: 16px 0;
 }
 .site-summary > div {
@@ -56,7 +56,7 @@
 }
 .site-summary > div > a[href="#goal"] {
   font-size: 12px !important;
-  color: var(--mustard) !important;
+  color: var(--accent-ink) !important;
 }
 .site-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr));
@@ -73,7 +73,7 @@
 .sites .tbl th {
   position: sticky;
   top: 0;
-  background: var(--paper);
+  background: var(--surface-1);
   white-space: nowrap;
 }
 .sites .tbl td:first-child {
@@ -81,10 +81,10 @@
   max-width: 280px;
 }
 .sites .rise {
-  color: var(--olive);
+  color: var(--ok);
 }
 .sites .fall {
-  color: var(--terracotta);
+  color: var(--bad);
 }
 .site-nav {
   display: flex;
@@ -105,7 +105,7 @@
   cursor: pointer;
 }
 .site-nav button {
-  color: var(--mustard);
+  color: var(--accent-ink);
 }
 .traffic-bars {
   display: flex;
@@ -127,11 +127,11 @@
 }
 .traffic-bars i {
   flex: 1;
-  background: #637381;
+  background: var(--c-neutral);
   border-radius: 3px 3px 0 0;
 }
 .traffic-bars i:last-child {
-  background: var(--olive);
+  background: var(--c-olive);
 }
 .site-scroll.portfolio {
   max-height: none;
@@ -179,26 +179,6 @@ summary {
 .guide b, .guide-start b { color: var(--ink); font-weight: 600; }
 .guide-start { max-width: 560px; width: 100%; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); text-align: left; }
 .guide-start p { margin: 0 0 8px; }
-.guide-apps { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; margin-top: 8px; }
-.guide-apps a { text-decoration: none; }
 .copy-cmd { min-width: 0; }
 .copy-cmd pre { margin: 0 0 8px; padding: 10px 12px; max-height: 190px; overflow: auto; background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--radius-xs); font: 11.5px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .guide-key { grid-template-columns: minmax(0, 1fr); } }
-
-/* ── Narrow screens: the rail is a strip on top, so the page gets the width ── */
-@media (max-width: 760px) {
-  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .rail { flex-direction: row; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
-  .rail > * { flex: none; }
-  .rail-brand { border-bottom: 0; padding: 8px 6px 8px 14px; }
-  .rail-brand > :last-child, .rail-section-label { display: none; }
-  .rail-section { display: flex; padding: 6px 2px; }
-  .nav-item { min-height: 44px; white-space: nowrap; }
-  .rail-foot { margin: 0; border: 0; padding: 0 14px 0 4px; }
-  .rail-foot .who { display: none; }
-  .rail-foot form { margin: 0; }
-  .rail-signout { padding-inline: 12px; height: 36px; }
-  .topbar { flex-wrap: wrap; padding-inline: 14px; }
-  .topbar .crumb { flex-basis: 100%; }
-  .page { padding-inline: 14px; }
-}

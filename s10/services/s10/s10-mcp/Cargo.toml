@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+subtle = "2.6"
 chrono.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -14,9 +15,12 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-rmcp = { version = "1.7", features = [
+rmcp = { version = "3.5.1", features = [
     "server",
     "macros",
     "transport-streamable-http-server",
     "transport-streamable-http-server-session",
 ] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

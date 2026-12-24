@@ -1,9 +1,10 @@
+import { PageHead } from "@/app/components/PageHead";
+import { PickSite } from "@/app/components/PickSite";
 import { journey, points } from "@/lib/journeys";
 import { isAction, prior } from "@/lib/sites";
 import { goalFor } from "@/lib/siteGoals";
 import { EmptyState } from "@/app/components/charts";
 import { FunnelControls } from "@/app/components/FunnelControls";
-import { PickApp } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
 import { breakdown, funnel, type Scope } from "@/lib/s10";
@@ -100,26 +101,16 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
       : points(rate, priorRate) + " vs " + pct(priorRate) + " prior";
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 980 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Funnel · {singleTenant ? tenantName(sp.tenant) : "select a tenant"}</div>
-          <h1 className="page-h1">Conversion funnel</h1>
-          <p className="page-lede">
-            Distinct visitor IDs following these steps within {windowHours} hours of entry. Compared with
-            the preceding {winLabel}.
-          </p>
-        </div>
-        {result ? (
-          <span className="chip" style={{ ["--chip-c" as string]: "var(--ok)" }}>
-            <span className="chip-dot" />
-            live · {winLabel}
-          </span>
-        ) : null}
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Funnel"
+        how={<>It counts distinct visitor IDs that take these steps in order, within {windowHours} hours of the first one, and compares them with the {winLabel} before.</>}
+      >
+        {singleTenant ? `Where people on ${tenantName(sp.tenant)} stop on the way to a goal.` : "Where people stop on the way to a goal."}
+      </PageHead>
 
       {!singleTenant ? (
-        <PickApp scope={sp} path="/funnel" title="Pick a tenant to build a funnel" />
+        <PickSite title="Which site?" hint="A funnel follows the people of one site." />
       ) : (
         <>
           <details key={steps.join(",") + windowHours} open={!result || !start} className="funnel-editor">
@@ -164,7 +155,7 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
                 <div className="panel-head">
                   <span className="panel-title">Steps</span>
                   <div className="spacer" />
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
                     {result.steps.length} steps · visitor IDs
                   </span>
                 </div>

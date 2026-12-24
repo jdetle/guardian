@@ -40,9 +40,9 @@ function SpanNode({ node, depth, timings }: { node: TreeNode; depth: number; tim
           <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, overflowWrap: "anywhere" }}>{node.name || node.kind}</span>
           {node.warning && <span className="muted">{node.warning}</span>}
           {node.service ? <span className="muted">{node.service}</span> : null}
-          {node.span_kind ? <span className="muted" style={{ fontSize: 11 }}>{node.span_kind}</span> : null}
+          {node.span_kind ? <span className="muted" style={{ fontSize: 12 }}>{node.span_kind}</span> : null}
         </div>
-        <div className="mono" style={{ width: 200, flexShrink: 0, fontSize: 11 }}>
+        <div className="mono" style={{ width: 200, flexShrink: 0, fontSize: 12 }}>
           {timing.label}
           {timing.left != null && (
             <div aria-hidden="true" style={{ position: "relative", background: "var(--hairline)", height: 5, marginTop: 3 }}>
@@ -70,9 +70,9 @@ export function TraceTree({ traceId, nodes }: { traceId: string; nodes: TraceNod
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head">
         <span className="panel-title">Trace</span>
-        <span className="muted mono" style={{ fontSize: 11, marginLeft: 6 }}>{traceId.slice(0, 16)}…</span>
+        <span className="muted mono" style={{ fontSize: 12, marginLeft: 6 }}>{traceId.slice(0, 16)}…</span>
         <div className="spacer" />
-        <span className="muted" style={{ fontSize: 11 }}>{nodes.length} spans</span>
+        <span className="muted" style={{ fontSize: 12 }}>{nodes.length} spans</span>
       </div>
       <div className="panel-pad" style={{ overflowX: "auto" }}>
         {forest.length > 0 && <p className="muted">Start relative to earliest timed span · duration</p>}

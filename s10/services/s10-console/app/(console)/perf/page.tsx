@@ -1,7 +1,9 @@
+import { PageHead } from "@/app/components/PageHead";
+import { PickSite } from "@/app/components/PickSite";
 import {FlagMetrics} from "@/app/components/FlagMetrics";
 import { DataTable, EmptyState } from "@/app/components/charts";
 import { LatencyChart } from "@/app/components/LatencyChart";
-import { PickApp, StartFeed } from "@/app/components/Guide";
+import { StartFeed } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
 import { fetchMetricsAggregate, type MetricsRow, type Scope } from "@/lib/s10";
@@ -122,31 +124,18 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
     ]);
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 1100 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">
-            Performance · {singleTenant ? tenantName(sp.tenant) : "select a tenant"}
-          </div>
-          <h1 className="page-h1">Request performance</h1>
-          <p className="page-lede">
-            Latency percentiles and error rates from <code>http.server.request</code> spans across{" "}
-            {winLabel}. Duration is <code>span.end_time − span.start_time</code> (ms); routes are
-            templated by the emitter so cardinality stays flat. Aggregates only.
-          </p>
-        </div>
-        {routes ? (
-          <span className="chip" style={{ ["--chip-c" as string]: "var(--ok)" }}>
-            <span className="chip-dot" />
-            live · {winLabel}
-          </span>
-        ) : null}
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Performance"
+        how={<>Request times come from <code>http.server.request</code> spans, from start to end. Routes are templates, so one row covers every address of the same shape. p95 is the time that 95 of 100 requests beat.</>}
+      >
+        {singleTenant ? `Slow and failing requests on ${tenantName(sp.tenant)}, last ${winLabel}.` : "Slow and failing requests, and page speed."}
+      </PageHead>
 
       {singleTenant && [routes,buckets,lcp,inp,cls,ttfb,fcp].includes(null)&&<p role="alert">Some performance queries failed. Coverage is incomplete.</p>}
       {singleTenant && <FlagMetrics scope={scope} range={range}/>}
       {!singleTenant ? (
-        <PickApp scope={sp} path="/perf" title="Pick a tenant to see performance" />
+        <PickSite title="Which site?" hint="Request times are read one site at a time." />
       ) : (routes ?? []).length === 0 && (buckets ?? []).length === 0 && vitalRows.length === 0 ? (
         <div className="panel panel-pad">
           <EmptyState
@@ -168,7 +157,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
               label="Error rate"
               icon="alert"
               value={totalReqs?pctStr(errRate):"—"}
-              accent={errRate > 0.01 ? "var(--c-clay)" : "var(--ok)"}
+              accent={errRate > 0.01 ? "var(--bad)" : undefined}
               sub={<span className="muted">{totalReqs?nf(totalErrs)+" 5xx spans":"No eligible requests"}</span>}
             />
             <StatTile
@@ -181,7 +170,6 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
               label="Slowest p95"
               icon="clock"
               value={slowest ? ms(slowest.p95) : "—"}
-              accent="var(--c-mustard)"
               sub={<span className="muted mono">{slowest?.key ?? "no routes"}</span>}
             />
           </div>
@@ -190,7 +178,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
             <div className="panel-head">
               <span className="panel-title">Latency over time</span>
               <div className="spacer" />
-              <span className="muted" style={{ fontSize: 11 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
                 p50 / p95 / p99 per {bucket}
               </span>
             </div>
@@ -207,7 +195,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
             <div className="panel-head">
               <span className="panel-title">By route</span>
               <div className="spacer" />
-              <span className="muted" style={{ fontSize: 11 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
                 {routeRows.length} routes · sorted by traffic
               </span>
             </div>
@@ -229,7 +217,7 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
             <div className="panel-head">
               <span className="panel-title">Pageload vitals by page</span>
               <div className="spacer" />
-              <span className="muted" style={{ fontSize: 11 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
                 web_vitals events · CLS unitless, the rest ms · "· N%" = coverage
               </span>
             </div>

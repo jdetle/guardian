@@ -87,7 +87,6 @@ const TREE_FIXTURE: { name: string; value?: number; children: { name: string; va
 export function StatesGallery() {
   return (
     <div className="page fade-in">
-      <div className="eyebrow">Reference</div>
       <h1 className="page-h1">Data-surface states</h1>
       <p className="page-lede">
         Every data surface in the console is designed for these states. Shown here once as a

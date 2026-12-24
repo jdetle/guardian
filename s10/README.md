@@ -47,7 +47,7 @@ The browser and Node SDKs share one in-flight batch per client and back off afte
 | Integration | Available | Limit |
 |---|---|---|
 | Native envelopes | Ingest and read-back by signal ID | HTTP 202 may include individual rejections |
-| OTLP/HTTP | JSON and protobuf traces | Metrics and logs are stored raw |
+| OTLP/HTTP | JSON and protobuf traces | Traces are also stored whole. Metrics and logs are stored raw only |
 | Sentry | Error envelopes and issue grouping | No release storage or source-map resolution |
 | Browser replay | [Opt-in masked capture](packages/s10-web/README.md#session-replay) | No console player |
 
@@ -137,10 +137,13 @@ and inventory spans, with a 50 ms child, even though their trace IDs match.
 Repeated exports reuse the same signal IDs. The first stored span wins.
 
 `POST /v1/traces` accepts OTLP/HTTP JSON and protobuf. Use a maximum of 4,096
-spans per request. The initial projection keeps service, version, environment,
+spans per request. Each export is also stored whole and unscrubbed, in encoded
+form, even when it cannot be decoded. It can hold prompt text, so remove
+anything you do not want stored before you send it. The same export sent twice
+is stored once. The queryable spans keep only service, version, environment,
 trace and parent IDs, scrubbed span name, kind, status and millisecond timing.
-Do not put sensitive text in names. Arbitrary attributes, links, status text and
-events are omitted. Invalid spans are counted in OTLP partial success. Old
+Do not put sensitive text in names. The spans omit arbitrary attributes, links,
+status text and events. Invalid spans are counted in OTLP partial success. Old
 encoded trace blobs are not backfilled. See the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/).
 
 ## Pilot task — investigate a recovered retry

@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import { EmptyState } from "@/app/components/charts";
 import { Icon } from "@/app/components/Icon";
 import { TenantsTable } from "@/app/components/TenantsTable";
@@ -23,27 +24,16 @@ export default async function TenantsPage({ searchParams }: { searchParams: Sear
   const sparks = operator ? await fetchTenantSparks(tenants) : [];
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Explore · {operator ? "operator scope" : "restricted"}</div>
-          <h1 className="page-h1">Tenants</h1>
-          <p className="page-lede">
-            Every tenant reporting to s10 — signal volume, first/last seen, and 14-day trend.
-            Click a row to open its traffic report. This inventory includes infrastructure and console activity.
-          </p>
-        </div>
-        <span className={"role-badge role-" + sp.role}>
-          <span className="role-dot" />
-          {ROLES[sp.role].label}
-        </span>
-      </div>
+    <div className="page fade-in">
+      <PageHead title="Tenants">
+        Everything that reports to s10, with infrastructure and this console. Choose one to open its traffic.
+      </PageHead>
 
       <div className="panel" style={{ overflow: "hidden" }}>
         <div className="panel-head">
           <span className="panel-title">Tenants</span>
           {operator ? (
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               {tenants.length} tenants
             </span>
           ) : (

@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import { EmptyState, ErrorState } from "@/app/components/charts";
 import { StartFeed } from "@/app/components/Guide";
 import { Chip } from "@/app/components/chips";
@@ -27,7 +28,7 @@ function LogRow({ log }: { log: LogSignal }) {
   return (
     <div className="log-row" style={{ borderBottom: "1px solid var(--line)", padding: "10px 14px" }}>
       <div className="row" style={{ gap: 10, alignItems: "baseline" }}>
-        <span className="muted mono nowrap" style={{ fontSize: 11 }} title={absTime(time)}>
+        <span className="muted mono nowrap" style={{ fontSize: 12 }} title={absTime(time)}>
           {relTime(time)}
         </span>
         {log.severity ? <Chip type="severity" value={log.severity} size="sm" /> : null}
@@ -41,7 +42,7 @@ function LogRow({ log }: { log: LogSignal }) {
       </div>
       {detail ? (
         <details style={{ marginTop: 6 }}>
-          <summary className="muted" style={{ cursor: "pointer", fontSize: 11 }}>
+          <summary className="muted" style={{ cursor: "pointer", fontSize: 12 }}>
             <Icon name="layers" size={11} /> details
           </summary>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
@@ -51,7 +52,7 @@ function LogRow({ log }: { log: LogSignal }) {
                 <pre
                   className="mono"
                   style={{
-                    fontSize: 11,
+                    fontSize: 12,
                     whiteSpace: "pre-wrap",
                     wordBreak: "break-word",
                     margin: 0,
@@ -121,29 +122,13 @@ export default async function LogSignalsPage({ searchParams }: { searchParams: S
   }
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1200 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Explore · your log-kind signals</div>
-          <h1 className="page-h1">Signal logs</h1>
-          <p className="page-lede">
-            The actual content of the{" "}
-            <span className="mono" style={{ fontSize: 11.5 }}>
-              kind:&quot;log&quot;
-            </span>{" "}
-            signals you ingest — message, severity, body, stack, and structured body. Readable in
-            full for the tenant&apos;s owner and the operator. (Container / infra logs live under{" "}
-            <span className="mono" style={{ fontSize: 11.5 }}>
-              Logs
-            </span>
-            .)
-          </p>
-        </div>
-        <span className={"role-badge role-" + sp.role}>
-          <span className="role-dot" />
-          {ROLES[sp.role].label}
-        </span>
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="App logs"
+        how={<>These are the signals with <code>kind:&quot;log&quot;</code>: the message, the severity, the body and the stack. The owner of a site and an operator read them in full.</>}
+      >
+        The log lines your apps send. For containers and the platform, open Server logs.
+      </PageHead>
 
       <div className="panel" style={{ overflow: "hidden" }}>
         <div className="panel-head">
@@ -151,7 +136,7 @@ export default async function LogSignalsPage({ searchParams }: { searchParams: S
             {crossTenant ? "All tenants" : tenantName(sp.tenant)}
           </span>
           <div className="spacer" />
-          <span className="muted mono" style={{ fontSize: 11 }}>
+          <span className="muted mono" style={{ fontSize: 12 }}>
             {nf(logs.length)} log{logs.length === 1 ? "" : "s"} · window {windowLabel(sp.win)}
           </span>
         </div>

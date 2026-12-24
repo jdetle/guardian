@@ -6,11 +6,10 @@
 import Link from "next/link";
 
 import { CopyCommand } from "@/app/components/CopyCommand";
-import { EmptyState } from "@/app/components/charts";
-import { nf, tenantName, windowLabel, type ScreenScope } from "@/lib/enums";
+import { nf, windowLabel, type ScreenScope } from "@/lib/enums";
 import { s10PublicIngestUrl } from "@/lib/env";
 import { FEEDS, exampleCommand, feed, type Feed, type FeedId } from "@/lib/firstSignals";
-import { aggregateEnvelopes, listTenants } from "@/lib/s10";
+import { aggregateEnvelopes } from "@/lib/s10";
 
 function href(s: ScreenScope, path: string, extra: Record<string, string> = {}) {
   const [route, hash] = path.split("#");
@@ -121,41 +120,6 @@ export async function FeedGuide({ scope: s, first = false }: { scope: ScreenScop
         </p>
       ) : null}
     </section>
-  );
-}
-
-/** Some screens read one app at a time. Offer the apps instead of a dead end. */
-export async function PickApp({ scope: s, path, title }: { scope: ScreenScope; path: string; title: string }) {
-  const tenants = await listTenants(s).catch(() => null);
-  const apps = tenants?.filter((t) => !t.tenant_id.startsWith("_")).sort((a, b) => b.count - a.count);
-  return (
-    <div className="panel panel-pad">
-      <EmptyState
-        glyph="filter"
-        title={title}
-        hint={
-          apps?.length
-            ? "This screen reads one app at a time."
-            : apps
-              ? "No app has sent anything yet."
-              : "Could not list your apps. Choose one in the top bar."
-        }
-        action={
-          apps?.length ? (
-            <div className="guide-apps">
-              {apps.slice(0, 12).map((t) => (
-                <Link key={t.tenant_id} className="ctl" href={href({ ...s, tenant: t.tenant_id }, path)}>
-                  {tenantName(t.tenant_id)}
-                </Link>
-              ))}
-              {apps.length > 12 ? <span className="muted">More in the top bar</span> : null}
-            </div>
-          ) : apps ? (
-            <Link href={href({ ...s, tenant: "all" }, "/#guide")}>Connect your first app →</Link>
-          ) : undefined
-        }
-      />
-    </div>
   );
 }
 

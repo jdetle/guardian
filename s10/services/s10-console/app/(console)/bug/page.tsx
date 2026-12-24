@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import { headers } from "next/headers";
 
 import { StartFeed } from "@/app/components/Guide";
@@ -277,10 +278,7 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
   if (error) {
     return (
       <div className="page fade-in">
-        <div className="row" style={{ gap: 10, marginBottom: 4 }}>
-          <div className="eyebrow">Bug context</div>
-        </div>
-        <h1 className="page-h1">Bugs</h1>
+        <PageHead title="Bugs" />
         <div className="panel">
           <ErrorState message={error} />
         </div>

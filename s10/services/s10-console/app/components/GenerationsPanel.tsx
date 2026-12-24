@@ -55,7 +55,7 @@ export function GenerationsPanel({
       <div className="panel-head">
         <span className="panel-title">Generations</span>
         <div className="spacer" />
-        <span className="muted" style={{ fontSize: 11 }}>
+        <span className="muted" style={{ fontSize: 12 }}>
           {rows.length} rows · text scrubbed at ingest, hidden for viewers
         </span>
       </div>
@@ -106,7 +106,7 @@ export function GenerationsPanel({
               </summary>
               <div style={{ padding: "8px 4px 2px", fontSize: 12 }}>
                 <div className="row" style={{ gap: 14, flexWrap: "wrap", marginBottom: 6 }}>
-                  <span className="muted mono" style={{ fontSize: 11 }}>
+                  <span className="muted mono" style={{ fontSize: 12 }}>
                     {g.provider || "?"} · {nf(g.input_tokens)} in → {nf(g.output_tokens)} out
                     {g.cost_source === "measured" ? " · measured cost" : ""}
                     {g.cost_source === "estimated" ? " · estimated cost" : ""}
@@ -119,27 +119,27 @@ export function GenerationsPanel({
                     <a href={`/llm?${detailParams}`}>View AI operation</a>
                   )}
                   {g.release ? (
-                    <a href={`/llm?${releaseParams}`} style={{ fontSize: 11 }}>
+                    <a href={`/llm?${releaseParams}`} style={{ fontSize: 12 }}>
                       release {g.release}
                     </a>
                   ) : null}
-                  <span className="muted mono" style={{ fontSize: 11 }}>{g.signal_id}</span>
+                  <span className="muted mono" style={{ fontSize: 12 }}>{g.signal_id}</span>
                   {traceHref ? (
-                    <a href={traceHref} style={{ fontSize: 11 }}>
+                    <a href={traceHref} style={{ fontSize: 12 }}>
                       view trace {g.trace_id?.slice(0, 12)}…
                     </a>
                   ) : null}
                 </div>
                 {g.text_redacted ? (
-                  <p className="muted" style={{ fontSize: 11, margin: 0 }}>
+                  <p className="muted" style={{ fontSize: 12, margin: 0 }}>
                     Prompt/completion text is hidden for this role — operator and tenant_admin
                     reads include the scrubbed text.
                   </p>
                 ) : (
                   <>
-                    <div className="muted" style={{ fontSize: 11 }}>prompt</div>
+                    <div className="muted" style={{ fontSize: 12 }}>prompt</div>
                     <pre style={PRE_STYLE}>{g.prompt || "(none recorded)"}</pre>
-                    <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>completion</div>
+                    <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>completion</div>
                     <pre style={PRE_STYLE}>{g.completion || "(none recorded)"}</pre>
                   </>
                 )}

@@ -186,7 +186,7 @@ pub async fn site_report(
     }
     let step = match duration {
         ..=3_600_000 => 60,
-        ..=86_400_000 => 3600,
+        3_600_001..=86_400_000 => 3600,
         _ => 86400,
     };
     let data = state
@@ -2971,6 +2971,82 @@ pub async fn upload_release_file() -> StatusCode {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+#[derive(Deserialize)]
+pub struct BugOccurrenceParams {
+    tenant_id: Option<String>,
+}
+
+pub async fn bug_occurrence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(signal_id): Path<String>,
+    Query(q): Query<BugOccurrenceParams>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    let mut query = AdminQueryBody {
+        tenant_id: q.tenant_id,
+        ..Default::default()
+    }
+    .to_envelope_query();
+    scope_query(&principal, &mut query)?;
+    let tenant = query.tenant_id.as_deref();
+    let env = state
+        .store
+        .get_envelope(tenant, &signal_id)
+        .await
+        .map_err(db_error)?;
+    // As in the direct envelope lookup: a viewer's 404 must not confirm that
+    // another person's signal exists.
+    let env =
+        env.filter(|env| env["kind"] == "bug" && rbac::can_see_full_envelope(&principal, env));
+    let env = env.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))))?;
+    let row = EnvelopeRow {
+        tenant_id: env["tenant_id"]
+            .as_str()
+            .or(tenant)
+            .unwrap_or_default()
+            .to_owned(),
+        signal_id,
+        kind: "bug".into(),
+        ingested_at_ms: env["ingested_at"]
+            .as_str()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|date| date.timestamp_millis())
+            .unwrap_or_default(),
+        envelope: env.to_string(),
+    };
+    let row = rbac::redact_rows(&principal, vec![row]).pop();
+    Ok(Json(json!({"row": row})))
+}
+
+pub async fn tenant_daily_volume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    if principal.role != Role::Operator || principal.tenant.is_some() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "operator_required"})),
+        ));
+    }
+    let end = Utc::now().timestamp_millis();
+    let start = end - 14 * 86_400_000;
+    let rows = state
+        .store
+        .tenant_daily_volume(start, end)
+        .await
+        .map_err(db_error)?;
+    let mut series = HashMap::<String, Vec<i64>>::new();
+    for (tenant, day, count) in rows {
+        let index = (day - start.div_euclid(86_400_000)) as usize;
+        if index < 15 {
+            series.entry(tenant).or_insert_with(|| vec![0; 15])[index] = count;
+        }
+    }
+    Ok(Json(json!({"series": series})))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3426,80 +3502,4 @@ mod tests {
         let (status, _) = pin_single_tenant(&admin, Some("other")).unwrap_err();
         assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
     }
-}
-
-#[derive(Deserialize)]
-pub struct BugOccurrenceParams {
-    tenant_id: Option<String>,
-}
-
-pub async fn bug_occurrence(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(signal_id): Path<String>,
-    Query(q): Query<BugOccurrenceParams>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let principal = resolve(&headers, &state.config)?;
-    let mut query = AdminQueryBody {
-        tenant_id: q.tenant_id,
-        ..Default::default()
-    }
-    .to_envelope_query();
-    scope_query(&principal, &mut query)?;
-    let tenant = query.tenant_id.as_deref();
-    let env = state
-        .store
-        .get_envelope(tenant, &signal_id)
-        .await
-        .map_err(db_error)?;
-    // As in the direct envelope lookup: a viewer's 404 must not confirm that
-    // another person's signal exists.
-    let env =
-        env.filter(|env| env["kind"] == "bug" && rbac::can_see_full_envelope(&principal, env));
-    let env = env.ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))))?;
-    let row = EnvelopeRow {
-        tenant_id: env["tenant_id"]
-            .as_str()
-            .or(tenant)
-            .unwrap_or_default()
-            .to_owned(),
-        signal_id,
-        kind: "bug".into(),
-        ingested_at_ms: env["ingested_at"]
-            .as_str()
-            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-            .map(|date| date.timestamp_millis())
-            .unwrap_or_default(),
-        envelope: env.to_string(),
-    };
-    let row = rbac::redact_rows(&principal, vec![row]).pop();
-    Ok(Json(json!({"row": row})))
-}
-
-pub async fn tenant_daily_volume(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let principal = resolve(&headers, &state.config)?;
-    if principal.role != Role::Operator || principal.tenant.is_some() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "operator_required"})),
-        ));
-    }
-    let end = Utc::now().timestamp_millis();
-    let start = end - 14 * 86_400_000;
-    let rows = state
-        .store
-        .tenant_daily_volume(start, end)
-        .await
-        .map_err(db_error)?;
-    let mut series = HashMap::<String, Vec<i64>>::new();
-    for (tenant, day, count) in rows {
-        let index = (day - start.div_euclid(86_400_000)) as usize;
-        if index < 15 {
-            series.entry(tenant).or_insert_with(|| vec![0; 15])[index] = count;
-        }
-    }
-    Ok(Json(json!({"series": series})))
 }

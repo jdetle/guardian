@@ -1,8 +1,9 @@
+import { PageHead } from "@/app/components/PageHead";
+import { PickSite } from "@/app/components/PickSite";
 import { goalFor } from "@/lib/siteGoals";
 import { isAction } from "@/lib/sites";
 import { EmptyState, Heatmap } from "@/app/components/charts";
 import { RetentionControls } from "@/app/components/RetentionControls";
-import { PickApp } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName } from "@/lib/enums";
 import { aggregateEnvelopes, fetchRetention, type RetentionMatrix, type Scope } from "@/lib/s10";
@@ -108,29 +109,16 @@ export default async function RetentionPage({ searchParams }: { searchParams: Se
   const p1Rate = p1.length > 0 ? p1.reduce((acc, c) => acc + c.sizes[1] / c.sizes[0], 0) / p1.length : 0;
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 1100 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">
-            Retention · {singleTenant ? tenantName(sp.tenant) : "select a tenant"}
-          </div>
-          <h1 className="page-h1">Cohort retention</h1>
-          <p className="page-lede">
-            Identities bucketed by the period of their first <code>{cohortEvent || "cohort"}</code> event;
-            each cell is the share still active <em>n</em> periods later. Counts only — no raw events transit
-            here. {days}-day lookback. A dash means the period has not ended.
-          </p>
-        </div>
-        {matrix ? (
-          <span className="chip" style={{ ["--chip-c" as string]: "var(--ok)" }}>
-            <span className="chip-dot" />
-            live · {granularity}
-          </span>
-        ) : null}
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Retention"
+        how={<>People are grouped by the period of their first <code>{cohortEvent || "chosen"}</code> event. Each cell is the share who were active again that many periods later, looking back {days} days. A dash means the period has not ended.</>}
+      >
+        {singleTenant ? `How many people come back to ${tenantName(sp.tenant)}.` : "How many people come back."}
+      </PageHead>
 
       {!singleTenant ? (
-        <PickApp scope={sp} path="/retention" title="Pick a tenant to build cohorts" />
+        <PickSite title="Which site?" hint="Retention follows the people of one site." />
       ) : (
         <>
           <RetentionControls
@@ -183,15 +171,14 @@ export default async function RetentionPage({ searchParams }: { searchParams: Se
                   label="Identities"
                   icon="user"
                   value={nfShort(totalCohortIdentities)}
-                  accent="var(--c-iris)"
                   sub={<span className="muted">entered a cohort</span>}
                 />
                 <StatTile
-                  label={`Period-1 return`}
+                  label="Back after one period"
                   icon="check"
                   value={p1.length ? (p1Rate * 100).toFixed(1) : "—"}
                   unit={p1.length ? "%" : ""}
-                  accent={p1Rate < 0.1 ? "var(--c-terracotta)" : "var(--ok)"}
+                  accent={p1Rate < 0.1 ? "var(--warn)" : undefined}
                   sub={<span className="muted">avg across cohorts</span>}
                 />
               </div>
@@ -202,7 +189,7 @@ export default async function RetentionPage({ searchParams }: { searchParams: Se
                     {cohortEvent} → {chosenReturn === "any" ? "any activity" : chosenReturn}
                   </span>
                   <div className="spacer" />
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
                     % of cohort active per period · row label shows cohort size
                   </span>
                 </div>

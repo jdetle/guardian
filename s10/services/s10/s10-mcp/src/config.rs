@@ -22,6 +22,14 @@ pub struct McpConfig {
     /// and `switch_mode` can only move to an equal or lower role. Defaults to
     /// `operator`; set `S10_MCP_MAX_ROLE` lower if the key is tenant-scoped.
     pub max_role: Mode,
+    /// Bearer keys a caller must present to use `/mcp` (`S10_MCP_INBOUND_KEYS`,
+    /// comma-separated). Empty = no check; see `inbound_auth`.
+    pub inbound_keys: Vec<String>,
+    /// `S10_MCP_STATELESS=1`: answer every request on its own, with plain
+    /// JSON and no MCP session. Use it behind a gateway or load balancer that
+    /// can send each request to a different task. The trade-off: `switch_mode`
+    /// can't carry over to the next call, so every call runs at `max_role`.
+    pub stateless: bool,
 }
 
 impl McpConfig {
@@ -48,6 +56,19 @@ impl McpConfig {
                         .collect()
                 })
                 .unwrap_or_default(),
+            inbound_keys: env::var("S10_MCP_INBOUND_KEYS")
+                .ok()
+                .map(|s| {
+                    s.split(',')
+                        .map(|k| k.trim().to_string())
+                        .filter(|k| !k.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            stateless: matches!(
+                env::var("S10_MCP_STATELESS").as_deref().map(str::trim),
+                Ok("1") | Ok("true")
+            ),
             max_role: match env::var("S10_MCP_MAX_ROLE") {
                 Ok(raw) => match Mode::parse(&raw) {
                     Some(m) => m,

@@ -1,3 +1,4 @@
+import { jacquardSites, reviewSteps } from "./jacquard";
 import {
   fetchSiteReport,
   queryEnvelopes,
@@ -37,7 +38,8 @@ export type Report = {
   traffic?: import("./traffic").Traffic | null;
   incomplete?: boolean;
 };
-export const defaults = new Map([
+export const defaults = new Map<string, string>([
+  ...jacquardSites.map((site): [string, string] => [site, reviewSteps[1]]),
   ["rust-blog", "post_read"],
   ["automate-ethically", "guide.voice_ready"],
 ]);

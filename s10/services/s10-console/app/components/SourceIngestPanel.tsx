@@ -57,7 +57,7 @@ export async function SourceIngestPanel({
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="panel-head">
         <span className="panel-title">Source ingest</span>
-        <span className="muted" style={{ fontSize: 11 }}>
+        <span className="muted" style={{ fontSize: 12 }}>
           `source.ingest_events_total` · _internal
         </span>
       </div>
@@ -71,7 +71,7 @@ export async function SourceIngestPanel({
                 <div className="ingest-tile-stat">
                   <span className={degraded ? "warn" : "ok"}>{nf(counts.ok)}</span>
                   {counts.other > 0 ? (
-                    <span className="muted" style={{ fontSize: 10 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
                       +{nf(counts.other)} non-ok
                     </span>
                   ) : null}

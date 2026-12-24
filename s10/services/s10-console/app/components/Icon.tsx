@@ -22,6 +22,7 @@ export const I_PATHS: Record<string, string> = {
   chevron: '<path d="M9 6l6 6-6 6"/>',
   chevdown: '<path d="M6 9l6 6 6-6"/>',
   caret: '<path d="M6 9l6 6 6-6"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   shield: '<path d="M12 3l8 4v5c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V7z"/>',
