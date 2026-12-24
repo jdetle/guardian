@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import { ReusePreview } from "@/app/components/ReusePreview";
 import { Investigation } from "@/app/components/Investigation";
 import { BarChart, DataTable, EmptyState, ErrorState, type BarDatum } from "@/app/components/charts";
@@ -172,23 +173,12 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
 
   return (
     <div className="page fade-in">
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">LLM · {crossTenant ? "all tenants" : tenantName(sp.tenant)}</div>
-          <h1 className="page-h1">LLM cost</h1>
-          <p className="page-lede">
-            Spend, tokens, and eval outcomes from <code>ai.usage</code> events and{" "}
-            <code>ai.generation</code> spans across {winLabel}. Costs without a recorded{" "}
-            <code>cost_usd</code> are estimated from <code>pricing.yaml</code>. The overview is
-            aggregates-only; the generations tab carries scrubbed prompt/completion text,
-            role-gated server-side.
-          </p>
-        </div>
-        <span className="chip" style={{ ["--chip-c" as string]: "var(--ok)" }}>
-          <span className="chip-dot" />
-          live · {winLabel}
-        </span>
-      </div>
+      <PageHead
+        title="AI cost"
+        how={<>Spend, tokens and results come from <code>ai.usage</code> events and <code>ai.generation</code> spans. A call with no recorded cost gets an estimate from the price list. Prompts and answers are on the generations tab, with personal data removed, for roles that may read them.</>}
+      >
+        What every model call cost, and whether it worked, for {crossTenant ? "all tenants" : tenantName(sp.tenant)}, last {winLabel}.
+      </PageHead>
 
       <div className="row" style={{ gap: 6, marginBottom: 14 }}>
         <a className={`ctl${tab === "overview" ? " primary" : ""}`} href={tabHref("overview")}>
@@ -204,7 +194,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
 
       {showSummary ? (
       <div className="grid" style={{ gridTemplateColumns: "repeat(4, 1fr)", marginBottom: 14 }}>
-        <StatTile label="Total spend" icon="ask" value={usd(totals.cost_usd)} accent="var(--c-olive)" sub={<span className="muted">{goal&&completions&&rollup?usd(totals.cost_usd/completions)+" per "+goal:winLabel+" window"}</span>} />
+        <StatTile label="Total spend" icon="ask" value={usd(totals.cost_usd)} sub={<span className="muted">{goal&&completions&&rollup?usd(totals.cost_usd/completions)+" per "+goal:winLabel+" window"}</span>} />
         <StatTile label="Total tokens" icon="signals" value={nfShort(totals.total_tokens)} sub={<span className="muted">input + output</span>} />
         <StatTile label="LLM calls" icon="database" value={nf(totals.calls)} sub={<span className="muted">ai.usage events</span>} />
         <StatTile label="Eval pass rate" icon="bug" value={evals?.value ?? "—"} sub={<span className="muted">{evals?.detail}</span>} />
@@ -252,7 +242,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
         <div className="panel-head">
           <span className="panel-title">Daily spend</span>
           <div className="spacer" />
-          <span className="muted" style={{ fontSize: 11 }}>{spendPoints.length} days · USD</span>
+          <span className="muted" style={{ fontSize: 12 }}>{spendPoints.length} days · USD</span>
         </div>
         <div className="panel-pad">
           {spendPoints.length ? (
@@ -278,7 +268,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
           <div className="panel-head">
             <span className="panel-title">Evals by name</span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>{evalBars.length} suites</span>
+            <span className="muted" style={{ fontSize: 12 }}>{evalBars.length} suites</span>
           </div>
           <div className="panel-pad">
             {evalBars.length ? <BarChart data={evalBars} /> : <EmptyState title="No eval signals yet" glyph="empty" />}
@@ -290,7 +280,7 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
         <div className="panel-head">
           <span className="panel-title">Recent LLM calls</span>
           <div className="spacer" />
-          <span className="muted" style={{ fontSize: 11 }}>{usageRows.length} rows · model / provider / tokens / cost only</span>
+          <span className="muted" style={{ fontSize: 12 }}>{usageRows.length} rows · model / provider / tokens / cost only</span>
         </div>
         <div className="panel-pad">
           {usageRows.length ? (

@@ -32,7 +32,7 @@ export function LlmGroupToggle({ active }: { active: string }) {
           key={o.key}
           type="button"
           className={`ctl${active === o.key ? " primary" : ""}`}
-          style={{ fontSize: 11 }}
+          style={{ fontSize: 12 }}
           onClick={() => set(o.key)}
         >
           {o.label}

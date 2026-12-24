@@ -99,7 +99,7 @@ export function IdPill({
           className="dim"
           style={{
             fontFamily: "var(--font-ui)",
-            fontSize: 10,
+            fontSize: 12,
             letterSpacing: "0.08em",
             textTransform: "uppercase",
           }}

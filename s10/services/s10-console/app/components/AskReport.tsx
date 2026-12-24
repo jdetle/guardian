@@ -129,7 +129,7 @@ export function AskReport({
 
       {report.trace.length > 0 ? (
         <details>
-          <summary className="muted" style={{ fontSize: 11, cursor: "pointer" }}>
+          <summary className="muted" style={{ fontSize: 12, cursor: "pointer" }}>
             tool trace · {report.trace.length} call{report.trace.length === 1 ? "" : "s"}
           </summary>
           <table className="tbl" style={{ marginTop: 6 }}>
@@ -144,11 +144,11 @@ export function AskReport({
             <tbody>
               {report.trace.map((t, i) => (
                 <tr key={i}>
-                  <td className="mono" style={{ fontSize: 11 }}>{t.name}</td>
-                  <td className="mono muted" style={{ fontSize: 10.5, maxWidth: 260, wordBreak: "break-all" }}>
+                  <td className="mono" style={{ fontSize: 12 }}>{t.name}</td>
+                  <td className="mono muted" style={{ fontSize: 12, maxWidth: 260, wordBreak: "break-all" }}>
                     {JSON.stringify(t.input).slice(0, 160)}
                   </td>
-                  <td className="mono muted" style={{ fontSize: 10.5, maxWidth: 360, wordBreak: "break-all" }}>
+                  <td className="mono muted" style={{ fontSize: 12, maxWidth: 360, wordBreak: "break-all" }}>
                     {t.result_preview}
                   </td>
                   <td className="num">{t.ms}</td>

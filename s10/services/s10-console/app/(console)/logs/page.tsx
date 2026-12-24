@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import Link from "next/link";
 
 import { EmptyState } from "@/app/components/charts";
@@ -58,8 +59,8 @@ function LogTable({ queryId, rows }: { queryId: AdminLogQueryId; rows: AdminLogR
         <tbody>
           {rows.map((r, i) => (
             <tr key={i}>
-              <td className="muted mono nowrap" style={{ fontSize: 11 }}>{fmtTime(r.time)}</td>
-              <td className="mono" style={{ fontSize: 11.5 }}>{valueAsString(r.caller) || "—"}</td>
+              <td className="muted mono nowrap" style={{ fontSize: 12 }}>{fmtTime(r.time)}</td>
+              <td className="mono" style={{ fontSize: 12 }}>{valueAsString(r.caller) || "—"}</td>
               <td>{valueAsString(r.operation) || "—"}</td>
               <td>
                 <span
@@ -70,7 +71,7 @@ function LogTable({ queryId, rows }: { queryId: AdminLogQueryId; rows: AdminLogR
                   {valueAsString(r.status)}
                 </span>
               </td>
-              <td className="mono" style={{ fontSize: 10.5, wordBreak: "break-all" }}>
+              <td className="mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
                 {valueAsString(r.resource_id)}
               </td>
             </tr>
@@ -94,9 +95,9 @@ function LogTable({ queryId, rows }: { queryId: AdminLogQueryId; rows: AdminLogR
         <tbody>
           {rows.map((r, i) => (
             <tr key={i}>
-              <td className="muted mono nowrap" style={{ fontSize: 11 }}>{fmtTime(r.time)}</td>
-              <td className="mono" style={{ fontSize: 11.5 }}>{valueAsString(r.service) || "—"}</td>
-              <td className="mono" style={{ fontSize: 11 }}>{valueAsString(r.severity)}</td>
+              <td className="muted mono nowrap" style={{ fontSize: 12 }}>{fmtTime(r.time)}</td>
+              <td className="mono" style={{ fontSize: 12 }}>{valueAsString(r.service) || "—"}</td>
+              <td className="mono" style={{ fontSize: 12 }}>{valueAsString(r.severity)}</td>
               <td style={{ whiteSpace: "pre-wrap" }}>{valueAsString(r.message)}</td>
             </tr>
           ))}
@@ -118,9 +119,9 @@ function LogTable({ queryId, rows }: { queryId: AdminLogQueryId; rows: AdminLogR
       <tbody>
         {rows.map((r, i) => (
           <tr key={i}>
-            <td className="muted mono nowrap" style={{ fontSize: 11 }}>{fmtTime(r.time)}</td>
-            <td className="mono" style={{ fontSize: 11.5 }}>{valueAsString(r.service) || "—"}</td>
-            <td style={{ whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
+            <td className="muted mono nowrap" style={{ fontSize: 12 }}>{fmtTime(r.time)}</td>
+            <td className="mono" style={{ fontSize: 12 }}>{valueAsString(r.service) || "—"}</td>
+            <td style={{ whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: 12 }}>
               {valueAsString(r.message)}
             </td>
           </tr>
@@ -183,24 +184,13 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
   }
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Operations · Azure Monitor</div>
-          <h1 className="page-h1">Logs</h1><p>Azure infrastructure across services · {hours}h. For tenant application events, open <Link href={"/log-signals?"+new URLSearchParams({tenant:sp.tenant,role:sp.role,win:sp.win})}>Signal logs</Link>.</p>
-          <p className="page-lede">
-            Container App stdout, Activity Log errors, and traces from{" "}
-            <span className="mono" style={{ fontSize: 11.5 }}>
-              log-platform
-            </span>{" "}
-            — scrubbed at the boundary, role-gated to operator and tenant admin.
-          </p>
-        </div>
-        <span className={"role-badge role-" + sp.role}>
-          <span className="role-dot" />
-          {ROLES[sp.role].label}
-        </span>
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Server logs"
+        how={<>These come from Azure Monitor: container output, platform errors and traces. Personal data is removed before they reach this page.</>}
+      >
+        What the containers and the platform wrote, last {hours}h. For lines your apps send, open <Link href={"/log-signals?"+new URLSearchParams({tenant:sp.tenant,role:sp.role,win:sp.win})}>App logs</Link>.
+      </PageHead>
 
       {!operatorOrAdmin ? (
         <div className="panel">
@@ -217,7 +207,7 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
             <div className="panel-head">
               <span className="panel-title">Source</span>
               <div className="spacer" />
-              <span className="muted" style={{ fontSize: 11 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
                 {QUERIES.length} curated queries
               </span>
             </div>
@@ -252,14 +242,14 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
             <div className="panel-head">
               <span className="panel-title">Filters</span>
               <div className="spacer" />
-              <span className="muted" style={{ fontSize: 11 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
                 {nf(result.row_count)} row{result.row_count === 1 ? "" : "s"} in the last {hours}h
               </span>
             </div>
             <div className="panel-pad" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {/* service filter */}
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                <span className="muted" style={{ fontSize: 11, marginRight: 4 }}>
+                <span className="muted" style={{ fontSize: 12, marginRight: 4 }}>
                   service:
                 </span>
                 <Link
@@ -292,7 +282,7 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
                         ["--chip-c" as string]: active ? "var(--c-slate)" : "var(--line)",
                         textDecoration: "none",
                         fontFamily: "var(--font-mono)",
-                        fontSize: 11,
+                        fontSize: 12,
                       }}
                     >
                       <span className="chip-dot" />
@@ -307,7 +297,7 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
 
               {/* hours selector */}
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <span className="muted" style={{ fontSize: 11, marginRight: 4 }}>
+                <span className="muted" style={{ fontSize: 12, marginRight: 4 }}>
                   window:
                 </span>
                 {HOURS_OPTS.map((h) => {
@@ -344,7 +334,7 @@ export default async function LogsPage({ searchParams }: { searchParams: SearchP
               </span>
               <div className="spacer" />
               {result.workspace_id ? (
-                <span className="muted mono" style={{ fontSize: 10.5 }}>
+                <span className="muted mono" style={{ fontSize: 12 }}>
                   ws · {result.workspace_id.slice(0, 8)}…
                 </span>
               ) : null}

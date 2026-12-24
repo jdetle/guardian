@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import Link from "next/link";
 import { summarizeAlerts } from "@/lib/alert-summary";
 import { EmptyState } from "@/app/components/charts";
@@ -25,9 +26,9 @@ function str(v: unknown): string {
 }
 
 const SEV_COLOR: Record<string, string> = {
-  critical: "var(--c-clay)",
-  warning: "var(--c-mustard)",
-  info: "var(--c-slate)",
+  critical: "var(--bad)",
+  warning: "var(--warn)",
+  info: "var(--sev-info)",
 };
 
 export default async function AlertsPage({ searchParams }: { searchParams: SearchParams }) {
@@ -99,26 +100,19 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
   });
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 1100 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Alerts · {crossTenant ? "all tenants" : tenantName(sp.tenant)}</div>
-          <h1 className="page-h1">Alerts</h1>
-          <p className="page-lede">
-            Rule states written by the <code>s10-sentinel</code> cron job — rules live in{" "}
-            <code>services/s10/alerts/rules.yaml</code>, notifications fan out to the configured
-            webhooks, and every transition lands back in s10 as an <code>alert.fired</code> /{" "}
-            <code>alert.resolved</code> event.
-          </p>
-        </div>
-        <span
-          className="chip"
-          style={{ ["--chip-c" as string]: summary.kind === "clear" ? "var(--ok)" : "var(--c-clay)" }}
-        >
-          <span className="chip-dot" />
-          {status}
-        </span>
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Alerts"
+        how={<>A job checks each rule in <code>services/s10/alerts/rules.yaml</code> every 5 minutes. A change sends a message and is kept in s10 as an <code>alert.fired</code> or <code>alert.resolved</code> event.</>}
+        side={
+          <span className="chip" style={{ ["--chip-c" as string]: summary.kind === "clear" ? "var(--ok)" : "var(--bad)" }}>
+            <span className="chip-dot" />
+            {status}
+          </span>
+        }
+      >
+        Which rules are firing, and which sites answer, for {crossTenant ? "all tenants" : tenantName(sp.tenant)}.
+      </PageHead>
 
       <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)", marginBottom: 14 }}>
         <StatTile
@@ -131,7 +125,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
           label="Firing"
           icon="bug"
           value={summary.kind === "firing" || summary.kind === "clear" ? nf(firing) : "—"}
-          accent={summary.kind === "clear" ? "var(--ok)" : "var(--c-clay)"}
+          accent={summary.kind === "clear" ? undefined : "var(--bad)"}
           sub={<span className="muted">{summary.kind === "unavailable" || summary.kind === "stale" ? "No current evaluation" : "Rule states"}</span>}
         />
         <StatTile
@@ -146,7 +140,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
         <div className="panel-head">
           <span className="panel-title">Rule states</span>
           <div className="spacer" />
-          <span className="muted" style={{ fontSize: 11 }}>
+          <span className="muted" style={{ fontSize: 12 }}>
             {nf(states.length)} rules · firing first
           </span>
         </div>
@@ -186,7 +180,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
                     </td>
                     <td className="cell-summary">
                       <div style={{ fontSize: 12.5 }}>{a.title || a.rule_id}</div>
-                      <div className="muted mono" style={{ fontSize: 10.5, marginTop: 2 }}>
+                      <div className="muted mono" style={{ fontSize: 12, marginTop: 2 }}>
                         {a.rule_id}
                       </div>
                     </td>
@@ -202,15 +196,15 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
                       {a.last_value.toFixed(a.last_value < 10 ? 3 : 1)} {a.comparison}{" "}
                       {a.threshold}
                     </td>
-                    <td className="mono muted" style={{ fontSize: 11 }}>
+                    <td className="mono muted" style={{ fontSize: 12 }}>
                       {a.tenant_id}
                     </td>
-                    <td className="nowrap muted mono" style={{ fontSize: 11 }} title={absTime(a.since_ms)}>
+                    <td className="nowrap muted mono" style={{ fontSize: 12 }} title={absTime(a.since_ms)}>
                       {relTime(a.since_ms)}
                     </td>
                     <td>
                       {a.runbook_url ? (
-                        <a href={a.runbook_url} target="_blank" rel="noreferrer" style={{ fontSize: 11 }}>
+                        <a href={a.runbook_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
                           {a.runbook_url.includes("/llm?tab=generations") ? "cohort" : "runbook"} ↗
                         </a>
                       ) : (
@@ -234,7 +228,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
           <div className="panel-head">
             <span className="panel-title">Firing history</span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               alert.fired events · {winLabel}
             </span>
           </div>
@@ -254,12 +248,12 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
                 <tbody>
                   {historyRows.map((h, i) => (
                     <tr key={`${h.ruleId}-${h.at}-${i}`}>
-                      <td className="nowrap muted mono" style={{ fontSize: 11 }} title={absTime(h.at)}>
+                      <td className="nowrap muted mono" style={{ fontSize: 12 }} title={absTime(h.at)}>
                         {relTime(h.at)}
                       </td>
                       <td className="cell-summary">
                         <div style={{ fontSize: 12.5 }}>{h.title || h.ruleId}</div>
-                        <div className="muted mono" style={{ fontSize: 10.5 }}>{h.ruleId}</div>
+                        <div className="muted mono" style={{ fontSize: 12 }}>{h.ruleId}</div>
                       </td>
                       <td>
                         <span
@@ -272,7 +266,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Searc
                       <td>
                           <Link href={"/logs?"+new URLSearchParams({role:sp.role,tenant:sp.tenant,win:sp.win,query_id:"container_app_errors"})}>Azure errors ↗</Link>{" "}
                         {h.runbook ? (
-                          <a href={h.runbook} target="_blank" rel="noreferrer" style={{ fontSize: 11 }}>
+                          <a href={h.runbook} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
                             {h.runbook.includes("/llm?tab=generations") ? "cohort" : "runbook"} ↗
                           </a>
                         ) : (

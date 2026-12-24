@@ -38,14 +38,14 @@ export function AgentHandoff({ brief }: { brief: string }) {
     <section className="panel" aria-label="Hand to your agent" style={{ marginBottom: 14, overflow: "hidden" }}>
       <div className="panel-head">
         <h2 className="panel-title">Hand to your agent</h2>
-        <span className="muted" style={{ fontSize: 11 }}>
+        <span className="muted" style={{ fontSize: 12 }}>
           A brief for Claude Code, Codex or Cursor, built from this page
         </span>
         <div className="spacer" />
-        <span role="status" aria-live="polite" className="muted" style={{ fontSize: 11 }}>
+        <span role="status" aria-live="polite" className="muted" style={{ fontSize: 12 }}>
           {STATUS[state]}
         </span>
-        <button type="button" className="ctl primary" style={{ fontSize: 11 }} onClick={hand}>
+        <button type="button" className="ctl primary" style={{ fontSize: 12 }} onClick={hand}>
           <Icon name={state === "copied" ? "check" : "copy"} size={11} />
           Copy brief for your agent
         </button>

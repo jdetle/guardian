@@ -1,26 +1,23 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { cookies } from "next/headers";
 
 import "./globals.css";
 import "./components/sites.css";
 
 export const metadata: Metadata = {
   title: "s10 console",
-  description: "Admin + user console for the s10 analytics substrate.",
+  description: "Every signal from every site, and what needs you now.",
 };
+export const viewport: Viewport = { colorScheme: "light dark" };
 
 export const dynamic = "force-dynamic";
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+/** The server reads the chosen theme from a cookie, so the first paint and the
+ *  first client render agree. With no cookie, CSS follows the device. */
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const chosen = (await cookies()).get("s10_theme")?.value;
   return (
-    <html lang="en">
-      <head>{process.env.S10_AUTH_MODE !== "local" && <>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&display=swap"
-          rel="stylesheet"
-        />
-      </>}</head>
+    <html lang="en" data-theme={chosen === "light" || chosen === "dark" ? chosen : undefined}>
       <body>{children}</body>
     </html>
   );

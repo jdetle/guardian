@@ -1,116 +1,86 @@
-/* ============================================================================
-   s10 Console — shell: nav rail, topbar, and the role / tenant / time-window
-   switchers. State lives in the URL (?role=&tenant=&win=) so server components
-   can read it and fetch live data. Ported from the design bundle's app.jsx.
-   ============================================================================ */
+/* The frame around every screen: the rail, the top bar, the finder and the
+   keys. The site, the time range and the role live in the address, so the
+   server reads them and a link carries them. */
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import {
-  cloneElement,
-  useEffect,
-  useRef,
-  useState,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useRef, useState, useTransition, type ReactNode } from "react";
 
-import { CorrelationBar } from "@/app/components/CorrelationBar";
-import { SavedViewsMenu } from "@/app/components/SavedViewsMenu";
-import { Icon } from "@/app/components/Icon";
-import {
-  ROLES,
-  WINDOWS,
-  tenantName as displayTenant,
-  type RoleKey,
-} from "@/lib/enums";
 import { signOut } from "@/app/actions/auth";
+import { CorrelationBar } from "@/app/components/CorrelationBar";
+import { Finder, KeySheet } from "@/app/components/Finder";
+import { Icon } from "@/app/components/Icon";
+import { Tenants, type TenantLite } from "@/app/components/PickSite";
+import { SavedViewsMenu } from "@/app/components/SavedViewsMenu";
+import { ROLES, WINDOWS, tenantName as displayTenant, type RoleKey } from "@/lib/enums";
+import type { Found } from "@/lib/finder";
+import { GROUPS, SCREENS, isLocked, screenHref } from "@/lib/nav";
 
-type TenantLite = { id: string; name: string; last?: string };
+/** Filters that belong to one site. They mean nothing for the next one. */
+const SITE_FILTERS = ["fsteps", "rcohort", "rreturn", "name", "kind", "trace", "did", "issue", "generation", "domain", "screen", "path", "lookback"];
+const THEMES = [["", "Match this device"], ["light", "Light"], ["dark", "Dark"]] as const;
 
-const NAV = [
-  { id: "overview", label: "Overview", icon: "overview", href: "/" },
-  { id: "analytics", label: "Analytics", icon: "retention", href: "/analytics" },
-  { id: "funnel", label: "Funnel", icon: "funnel", href: "/funnel" },
-  { id: "retention", label: "Retention", icon: "retention", href: "/retention" },
-  { id: "perf", label: "Performance", icon: "clock", href: "/perf" },
-  { id: "alerts", label: "Alerts", icon: "alert", href: "/alerts" },
-  { id: "bug", label: "Bug context", icon: "bug", href: "/bug" },
-  { id: "ask", label: "Ask", icon: "ask", href: "/ask" },
-];
-const NAV_OPS = [
-  { id: "signals", label: "Signals", icon: "signals", href: "/signals" },
-  { id: "log-signals", label: "Signal logs", icon: "log", href: "/log-signals" },
-  { id: "logs", label: "Logs", icon: "log", href: "/logs" },
-  { id: "llm", label: "LLM cost", icon: "ask", href: "/llm" },
-  { id: "tenants", label: "Tenants", icon: "group", href: "/tenants" },
-  { id: "admin", label: "Admin", icon: "admin", href: "/admin" },
-  { id: "roadmap", label: "Coverage", icon: "roadmap", href: "/roadmap" },
-];
-const SCREENS: Record<string, string> = {
-  "/": "Overview",
-  "/signals": "Signals Explorer",
-  "/llm": "LLM cost",
-  "/funnel": "Funnel",
-  "/retention": "Retention",
-  "/perf": "Performance",
-  "/alerts": "Alerts",
-  "/log-signals": "Signal logs",
-  "/bug": "Bug context",
-  "/ask": "Ask",
-  "/analytics": "Analytics",
-  "/tenants": "Tenants",
-  "/admin": "Admin",
-  "/logs": "Logs",
-  "/states": "States",
-  "/dag": "Decomposition DAG",
-  "/roadmap": "Coverage",
-};
-
-/* click-outside popover (ported from app.jsx) */
-function Popover({
+function Menu({
+  label,
+  className,
   trigger,
+  up,
   children,
-  align = "right",
-  width = 240,
 }: {
-  trigger: ReactElement<{ onClick?: () => void }>;
+  label: string;
+  className: string;
+  trigger: ReactNode;
+  up?: boolean;
   children: ReactNode;
-  align?: "left" | "right";
-  width?: number;
 }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
   useEffect(() => {
     if (!open) return;
-    const h = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    const panel = host.current?.querySelector<HTMLElement>('[role="menu"]');
+    (panel?.querySelector<HTMLElement>('[aria-checked="true"]') ?? panel?.querySelector<HTMLElement>("button"))?.focus();
+    const away = (e: PointerEvent) => {
+      if (!host.current?.contains(e.target as Node)) setOpen(false);
     };
-    document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
   }, [open]);
   return (
-    <div ref={ref} style={{ position: "relative" }}>
-      {cloneElement(trigger, { onClick: () => setOpen((o) => !o) })}
+    <div
+      ref={host}
+      className="pop-host"
+      onKeyDown={(e) => {
+        if (!open) return;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          setOpen(false);
+          button.current?.focus();
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const items = [...(host.current?.querySelectorAll<HTMLElement>('[role="menu"] button') ?? [])];
+          const at = items.indexOf(document.activeElement as HTMLElement);
+          items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+        }
+      }}
+    >
+      <button
+        ref={button}
+        type="button"
+        className={className}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        {trigger}
+      </button>
       {open ? (
-        <div
-          style={{
-            position: "absolute",
-            top: "calc(100% + 6px)",
-            [align]: 0,
-            zIndex: 60,
-            width,
-            background: "rgba(7,18,28,0.98)",
-            border: "1px solid var(--line-strong)",
-            borderRadius: "var(--radius-md)",
-            boxShadow: "var(--shadow-pop)",
-            padding: 6,
-            backdropFilter: "blur(8px)",
-            animation: "fade 120ms ease",
-          }}
-          onClick={() => setOpen(false)}
-        >
+        <div id={id} className={"pop" + (up ? " up" : "")} role="menu" aria-label={label} onClick={() => setOpen(false)}>
           {children}
         </div>
       ) : null}
@@ -118,373 +88,254 @@ function Popover({
   );
 }
 
-function MenuItem({
-  active,
-  icon,
-  children,
-  sub,
-  onClick,
-  dot,
-}: {
-  active?: boolean;
-  icon?: string;
-  children: ReactNode;
-  sub?: ReactNode;
-  onClick?: () => void;
+function MenuItem({ on, dot, sub, onClick, children }: {
+  on: boolean;
   dot?: string;
+  sub?: string;
+  onClick: () => void;
+  children: ReactNode;
 }) {
   return (
-    <div
-      onClick={onClick}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 9,
-        padding: "7px 9px",
-        borderRadius: 7,
-        cursor: "pointer",
-        background: active ? "var(--surface-3)" : "transparent",
-        color: active ? "var(--ink)" : "var(--muted-ink)",
-      }}
-      onMouseEnter={(e) => {
-        if (!active) e.currentTarget.style.background = "var(--surface-2)";
-      }}
-      onMouseLeave={(e) => {
-        if (!active) e.currentTarget.style.background = "transparent";
-      }}
-    >
-      {dot ? (
-        <span style={{ width: 8, height: 8, borderRadius: 999, background: dot, flex: "none" }} />
-      ) : null}
-      {icon ? <Icon name={icon} size={14} /> : null}
-      <span style={{ flex: 1 }}>
+    <button type="button" className="pop-item" role="menuitemradio" aria-checked={on} onClick={onClick}>
+      {dot ? <span className="dot" style={{ ["--dot" as string]: dot }} /> : null}
+      <span>
         {children}
-        {sub ? (
-          <span
-            style={{
-              display: "block",
-              fontSize: 10.5,
-              color: "var(--muted-ink)",
-              letterSpacing: "0.04em",
-            }}
-          >
-            {sub}
-          </span>
-        ) : null}
+        {sub ? <small>{sub}</small> : null}
       </span>
-      {active ? <Icon name="check" size={13} style={{ color: "var(--mustard)" }} /> : null}
-    </div>
+      {on ? <Icon name="check" size={15} /> : null}
+    </button>
   );
+}
+
+/** Says that a pressed link is on its way. */
+function LinkWait() {
+  const { pending } = useLinkStatus();
+  return <span className={"nav-wait" + (pending ? " on" : "")} aria-hidden />;
 }
 
 export function ConsoleShell({
   user,
   tenants,
   bugCount,
+  theme: savedTheme,
   children,
 }: {
   user: { name: string };
   tenants: TenantLite[];
   bugCount: number | null;
+  theme: string;
   children: ReactNode;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
+  const [waiting, startWaiting] = useTransition();
+  const [sheet, setSheet] = useState<"find" | "keys" | null>(null);
+  const [railOpen, setRailOpen] = useState(false);
+  const [theme, setTheme] = useState(savedTheme);
 
   const role = (params.get("role") as RoleKey) || "operator";
   const tenant = params.get("tenant") || "all";
   const win = params.get("win") || "24h";
   const selfOn = params.get("self") === "1";
   const roleMeta = ROLES[role] || ROLES.operator;
+  const activeHref = "/" + (pathname.split("/")[1] || "");
 
-  // Build an href that preserves the current query while overriding some keys.
-  const withParams = (updates: Record<string, string>) => {
+  const open = (href: string) => startWaiting(() => router.push(href));
+  const go = (updates: Record<string, string>) => {
     const next = new URLSearchParams(params.toString());
-    if (updates.tenant && updates.tenant!==tenant) {
-      for (const key of ["fsteps","rcohort","rreturn","name","kind","trace","did","issue","generation","domain","screen","path","lookback"]) next.delete(key);
-    }
+    if (updates.tenant && updates.tenant !== tenant) for (const key of SITE_FILTERS) next.delete(key);
     for (const [k, v] of Object.entries(updates)) next.set(k, v);
-    return `${pathname}?${next.toString()}`;
+    open(`${pathname}?${next}`);
+  };
+  // Only an operator can read every site at once.
+  const setRole = (next: RoleKey) =>
+    go({ role: next, ...(next !== "operator" && tenant === "all" ? { tenant: tenants[0]?.id || "all" } : {}) });
+  const pickTheme = (next: string) => {
+    setTheme(next);
+    document.cookie = `s10_theme=${next}; path=/; max-age=${next ? 31_536_000 : 0}; samesite=lax`;
+    if (next) document.documentElement.dataset.theme = next;
+    else delete document.documentElement.dataset.theme;
+  };
+  const pick = ({ act }: Found) => {
+    setSheet(null);
+    if (act.kind === "scope") go(act.set);
+    else open(screenHref(params, act.href, act.kind === "open" ? act.set : {}));
   };
 
-  const go = (updates: Record<string, string>) => router.push(withParams(updates));
-
-  // non-operator roles are single-tenant; force off "all".
-  const setRole = (next: RoleKey) => {
-    const updates: Record<string, string> = { role: next };
-    if (next !== "operator" && tenant === "all") {
-      updates.tenant = tenants[0]?.id || "all";
-    }
-    go(updates);
-  };
-  const setTenant = (next: string) => go({ tenant: next });
-  const setWin = (next: string) => go({ win: next });
-  const toggleSelf = () => go({ self: selfOn ? "0" : "1" });
-
-  const activeHref = pathname === "/" ? "/" : "/" + (pathname.split("/")[1] || "");
-  const screenName = SCREENS[activeHref] || "Console";
-  const tenantLabel = displayTenant(tenant);
+  // The handler always sees the current screen, and the listener is added once.
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  const gAt = useRef(0);
+  useEffect(() => {
+    onKey.current = (e) => {
+      const busy = document.querySelector("dialog[open]");
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        if (busy) return;
+        e.preventDefault();
+        setSheet("find");
+        return;
+      }
+      const target = e.target as HTMLElement;
+      if (busy || e.metaKey || e.ctrlKey || e.altKey || e.repeat || target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      const afterG = e.timeStamp - gAt.current < 1200;
+      gAt.current = 0;
+      if (afterG) {
+        const screen = SCREENS.find((s) => s.key === e.key);
+        if (screen && !isLocked(screen, role)) {
+          e.preventDefault();
+          open(screenHref(params, screen.href));
+        }
+        return;
+      }
+      const at = WINDOWS.findIndex((w) => w.key === win);
+      if (e.key === "g") gAt.current = e.timeStamp;
+      else if (e.key === "/") { e.preventDefault(); setSheet("find"); }
+      else if (e.key === "?") setSheet("keys");
+      else if (e.key === "[" && at > 0) go({ win: WINDOWS[at - 1].key });
+      else if (e.key === "]" && at < WINDOWS.length - 1) go({ win: WINDOWS[at + 1].key });
+      else if (e.key === "Escape") setRailOpen(false);
+    };
+  });
+  useEffect(() => {
+    const listen = (e: KeyboardEvent) => onKey.current(e);
+    document.addEventListener("keydown", listen);
+    return () => document.removeEventListener("keydown", listen);
+  }, []);
 
   return (
-    <div className="app">
-      {/* nav rail */}
-      <nav className="rail">
-        <Link href={withParamsHref(pathname, params, "/")} className="rail-brand">
-          <div className="rail-mark">s10</div>
-          <div>
-            <div className="rail-name">s10 Console</div>
-            <div className="rail-sub">telemetry</div>
-          </div>
-        </Link>
-
-        <div className="rail-section">
-          <div className="rail-section-label">Explore</div>
-          {NAV.map((n) => (
-            <Link
-              key={n.id}
-              href={withParamsHref(pathname, params, n.href)}
-              className={"nav-item" + (activeHref === n.href ? " active" : "")}
-            >
-              <Icon name={n.icon} size={17} className="nav-ico" />
-              {n.label}
-              {n.id === "bug" && bugCount != null ? (
-                <span
-                  className="nav-badge"
-                  style={{ color: "var(--c-clay)", borderColor: "rgba(200,90,60,0.3)" }}
-                >
-                  {bugCount}
-                </span>
-              ) : null}
-            </Link>
+    <Tenants.Provider value={tenants}>
+      <div className="app">
+        <a className="skip" href="#main">Skip to the screen</a>
+        <nav className="rail" aria-label="Screens" data-open={railOpen} onClick={(e) => { if ((e.target as HTMLElement).closest("a")) setRailOpen(false); }}>
+          <Link href={screenHref(params, "/")} className="rail-brand">
+            <span className="rail-mark" aria-hidden>s10</span>
+            <span className="rail-name">s10 Console</span>
+          </Link>
+          {GROUPS.map((group) => (
+            <div className="rail-section" key={group.label}>
+              <div className="rail-section-label">{group.label}</div>
+              {group.screens.map((s) =>
+                isLocked(s, role) ? (
+                  <div key={s.href} className="nav-item locked" title={`${s.label} needs the Operator or Tenant Admin role`}>
+                    <Icon name={s.icon} size={17} className="nav-ico" />
+                    {s.label}
+                    <span className="nav-badge"><Icon name="lock" size={12} /></span>
+                  </div>
+                ) : (
+                  <Link
+                    key={s.href}
+                    href={screenHref(params, s.href)}
+                    className={"nav-item" + (activeHref === s.href ? " active" : "")}
+                    aria-current={activeHref === s.href ? "page" : undefined}
+                  >
+                    <Icon name={s.icon} size={17} className="nav-ico" />
+                    {s.label}
+                    <LinkWait />
+                    {s.href === "/bug" && bugCount ? (
+                      <span className="nav-badge" style={{ marginLeft: 0 }} title={`${bugCount} bug records in the last 24 hours`}>{bugCount.toLocaleString("en-US")}</span>
+                    ) : null}
+                  </Link>
+                ),
+              )}
+            </div>
           ))}
-        </div>
-
-        <div className="rail-section">
-          <div className="rail-section-label">Operate</div>
-          {NAV_OPS.map((n) => {
-            const restrictedToOpAdmin =
-              n.id === "admin" || n.id === "logs" || n.id === "tenants";
-            const locked =
-              restrictedToOpAdmin && (role === "query_key" || role === "viewer");
-            if (locked) {
-              const title =
-                n.id === "logs"
-                  ? "Logs requires Operator or Tenant Admin"
-                  : "Admin is unavailable for query keys / viewers";
-              return (
-                <div key={n.id} className="nav-item locked" title={title}>
-                  <Icon name={n.icon} size={17} className="nav-ico" />
-                  {n.label}
-                  <span className="nav-badge">
-                    <Icon name="lock" size={10} />
+          <div className="rail-foot">
+            <Menu
+              up
+              label="Account and view"
+              className="who"
+              trigger={
+                <>
+                  <span className="who-av" aria-hidden>{user.name.trim().charAt(0).toUpperCase() || "?"}</span>
+                  <span style={{ minWidth: 0, flex: 1 }}>
+                    <span className="who-name" style={{ display: "block" }}>{user.name}</span>
+                    <span className="who-meta">{roleMeta.label}</span>
                   </span>
-                </div>
-              );
-            }
-            return (
-              <Link
-                key={n.id}
-                href={withParamsHref(pathname, params, n.href)}
-                className={"nav-item" + (activeHref === n.href ? " active" : "")}
-              >
-                <Icon name={n.icon} size={17} className="nav-ico" />
-                {n.label}
-                {restrictedToOpAdmin && role !== "operator" ? (
-                  <span className="nav-badge">
-                    <Icon name="lock" size={10} />
-                  </span>
-                ) : null}
-              </Link>
-            );
-          })}
-        </div>
-
-        <div className="rail-foot">
-          <div className="who">
-            <span className="who-av" />
-            <div style={{ minWidth: 0 }}>
-              <div className="who-name">{user.name}</div>
-              <div className="who-meta mono">{roleMeta.label}</div>
-            </div>
+                  <Icon name="chevdown" size={14} />
+                </>
+              }
+            >
+              <div className="pop-label">See the console as</div>
+              {(Object.entries(ROLES) as [RoleKey, { label: string; cap: string }][]).map(([k, v]) => (
+                <MenuItem key={k} on={role === k} sub={v.cap} onClick={() => setRole(k)}>{v.label}</MenuItem>
+              ))}
+              <div className="pop-label">Colors</div>
+              {THEMES.map(([k, label]) => (
+                <MenuItem key={k} on={theme === k} onClick={() => pickTheme(k)}>{label}</MenuItem>
+              ))}
+              <div className="pop-label">Data</div>
+              <MenuItem on={selfOn} sub="The console also reports to s10" onClick={() => go({ self: selfOn ? "0" : "1" })}>Include the console’s own data</MenuItem>
+              <form action={signOut} style={{ borderTop: "1px solid var(--line)", marginTop: 4, paddingTop: 4 }}>
+                {/* The menu closes on a press, so this press must not reach it. */}
+                <button className="pop-item" type="submit" onClick={(e) => e.stopPropagation()}>
+                  <Icon name="external" size={15} /><span>Sign out</span>
+                </button>
+              </form>
+            </Menu>
           </div>
-          <form action={signOut}>
-            <button className="rail-signout" type="submit" title="Sign out">
-              <Icon name="external" size={13} /> Sign out
+        </nav>
+        {railOpen ? <button type="button" className="rail-scrim" aria-label="Close the list of screens" onClick={() => setRailOpen(false)} /> : null}
+
+        <div className="col">
+          <header className="topbar">
+            <button type="button" className="ctl ctl-icon menu-btn" aria-label="Screens" aria-expanded={railOpen} onClick={() => setRailOpen(true)}>
+              <Icon name="menu" size={18} />
             </button>
-          </form>
-        </div>
-      </nav>
-
-      {/* main column */}
-      <div className="col">
-        <header className="topbar">
-          <div className="crumb">
-            <span className="crumb-dim">Console</span> / {screenName}
-          </div>
-          <div className="spacer" />
-
-          <SavedViewsMenu />
-
-          {/* tenant switcher */}
-          <Popover
-            align="right"
-            width={250}
-            trigger={
-              <button className="ctl" title="Tenant">
-                <Icon name="admin" size={14} />
-                <span>{tenantLabel}</span>
-                <Icon name="chevdown" size={13} />
-              </button>
-            }
-          >
-            <div
-              style={{
-                padding: "4px 9px 6px",
-                fontSize: 10,
-                letterSpacing: "0.14em",
-                textTransform: "uppercase",
-                color: "var(--muted-ink)",
-              }}
+            <button type="button" className="find" onClick={() => setSheet("find")}>
+              <Icon name="search" size={15} />
+              <span>Find a screen, site or id</span>
+              <kbd className="kbd">/</kbd>
+            </button>
+            <div className="spacer" />
+            <SavedViewsMenu />
+            <Menu
+              label={`Site: ${displayTenant(tenant)}`}
+              className="ctl"
+              trigger={<><Icon name="globe" size={15} /><span>{displayTenant(tenant)}</span><Icon name="chevdown" size={13} /></>}
             >
-              Tenant
-            </div>
-            {role === "operator" ? (
-              <MenuItem active={tenant === "all"} icon="layers" onClick={() => setTenant("all")}>
-                All tenants
-              </MenuItem>
-            ) : null}
-            {tenants.map((t) => (
-              <MenuItem
-                key={t.id}
-                active={tenant === t.id}
-                dot={t.last === "now" ? "var(--ok)" : "var(--muted-ink)"}
-                sub={t.id}
-                onClick={() => setTenant(t.id)}
-              >
-                {t.name}
-              </MenuItem>
-            ))}
-            {role !== "operator" ? (
-              <div
-                style={{
-                  padding: "6px 9px",
-                  fontSize: 10.5,
-                  color: "var(--mustard)",
-                  display: "flex",
-                  gap: 6,
-                  alignItems: "center",
-                }}
-              >
-                <Icon name="lock" size={11} />
-                Single-tenant scope for this role
-              </div>
-            ) : null}
-          </Popover>
-
-          {/* time window */}
-          <div className="seg">
-            {WINDOWS.map((w) => (
-              <button key={w.key} className={win === w.key ? "on" : ""} onClick={() => setWin(w.key)}>
-                {w.key}
-              </button>
-            ))}
-          </div>
-
-          {/* self-telemetry toggle — the console's own data (s10-console) is
-              hidden from cross-tenant views by default. */}
-          <button
-            className={"ctl" + (selfOn ? " on" : "")}
-            onClick={toggleSelf}
-            title={
-              selfOn
-                ? "Showing s10-console self-telemetry — click to hide"
-                : "s10-console self-telemetry is hidden — click to show"
-            }
-            aria-pressed={selfOn}
-          >
-            <Icon name="beaker" size={14} />
-            <span>self</span>
-          </button>
-
-          {/* role badge */}
-          <Popover
-            align="right"
-            width={230}
-            trigger={
-              <button className={"role-badge role-" + role} title="RBAC role">
-                <span className="role-dot" />
-                <span
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    lineHeight: 1.05,
-                    alignItems: "flex-start",
-                  }}
+              <div className="pop-label">Site</div>
+              {role === "operator" ? <MenuItem on={tenant === "all"} onClick={() => go({ tenant: "all" })}>All tenants</MenuItem> : null}
+              {tenants.map((t) => (
+                <MenuItem
+                  key={t.id}
+                  on={tenant === t.id}
+                  dot={t.last === "now" ? "var(--ok)" : "var(--muted-ink)"}
+                  sub={t.id === t.name ? undefined : t.id}
+                  onClick={() => go({ tenant: t.id })}
                 >
-                  <span>{roleMeta.label}</span>
-                  <span className="role-cap">{roleMeta.cap}</span>
-                </span>
-                <Icon name="chevdown" size={13} style={{ marginLeft: 2 }} />
-              </button>
-            }
-          >
-            <div
-              style={{
-                padding: "4px 9px 6px",
-                fontSize: 10,
-                letterSpacing: "0.14em",
-                textTransform: "uppercase",
-                color: "var(--muted-ink)",
-              }}
-            >
-              View as role
-            </div>
-            {(Object.entries(ROLES) as [RoleKey, { label: string; cap: string }][]).map(
-              ([k, v]) => (
-                <MenuItem key={k} active={role === k} sub={v.cap} onClick={() => setRole(k)}>
-                  {v.label}
+                  {t.name}
                 </MenuItem>
-              ),
-            )}
-            <div
-              style={{
-                padding: "7px 9px 4px",
-                fontSize: 10.5,
-                color: "var(--muted-ink)",
-                borderTop: "1px solid var(--line)",
-                marginTop: 4,
-              }}
-            >
-              The UI degrades for lower roles — redacted IDs, no attribute filters, single-tenant
-              scope.
+              ))}
+              <div className="pop-note">
+                {role === "operator" ? "Green means a signal arrived in the last 10 minutes." : "This role reads one site at a time."}
+              </div>
+            </Menu>
+            <div className="seg" role="group" aria-label="Time range">
+              {WINDOWS.map((w) => (
+                <button key={w.key} type="button" className={win === w.key ? "on" : ""} aria-pressed={win === w.key} title={`Last ${w.label}`} onClick={() => go({ win: w.key })}>
+                  {w.key}
+                </button>
+              ))}
             </div>
-          </Popover>
-        </header>
+            <div className={"waiting-line" + (waiting ? " on" : "")} role="status">
+              {waiting ? <span className="sr-only">Loading</span> : null}
+            </div>
+          </header>
 
-        <CorrelationBar />
+          <CorrelationBar />
 
-        {/* scroll body — keyed so each screen/scope change remounts (fade-in) */}
-        <div className="scroll" key={`${activeHref}|${role}|${tenant}|${win}|${params.get("trace") ?? ""}|${params.get("did") ?? ""}`}>
-          {children}
+          <main
+            id="main"
+            tabIndex={-1}
+            className="scroll"
+            key={`${activeHref}|${role}|${tenant}|${win}|${params.get("trace") ?? ""}|${params.get("did") ?? ""}`}
+          >
+            {children}
+          </main>
         </div>
       </div>
-    </div>
+      {sheet === "find" ? <Finder tenants={tenants} role={role} onPick={pick} onClose={() => setSheet(null)} /> : null}
+      {sheet === "keys" ? <KeySheet onClose={() => setSheet(null)} /> : null}
+    </Tenants.Provider>
   );
-}
-
-/** href that preserves current query params while pointing at a new path. */
-function withParamsHref(
-  pathname: string,
-  params: URLSearchParams,
-  href: string,
-): string {
-  void pathname;
-  const scope=new URLSearchParams();
-  for(const key of ["role","tenant","win","self","trace","did"]){
-    const v=params.get(key);
-    if(v)scope.set(key,v);
-  }
-  const qs = scope.toString();
-  return qs ? `${href}?${qs}` : href;
 }

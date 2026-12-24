@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 
 import { Icon } from "@/app/components/Icon";
 import { addSavedView, loadSavedViews, removeSavedView, type SavedView } from "@/lib/savedViews";
@@ -32,18 +32,34 @@ export function SavedViewsMenu() {
     setOpen(false);
   };
 
+  // It closes like every other menu: a press outside, or Escape.
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (!host.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+
   return (
-    <div className="saved-views">
-      <button type="button" className="ctl" onClick={() => setOpen((o) => !o)} title="Saved views">
+    <div className="saved-views" ref={host}>
+      <button type="button" className="ctl" onClick={() => setOpen((o) => !o)} title="Saved views" aria-label="Saved views" aria-expanded={open}>
         <Icon name="pin" size={14} />
-        <span>views</span>
+        <span className="views-word">Views</span>
       </button>
       {open ? (
         <div className="saved-views-pop">
           <div className="saved-views-save row" style={{ gap: 6 }}>
             <input
               type="text"
-              placeholder="Name this scope…"
+              placeholder="Name this view"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               maxLength={64}
@@ -53,8 +69,8 @@ export function SavedViewsMenu() {
             </button>
           </div>
           {views.length === 0 ? (
-            <p className="muted" style={{ fontSize: 11, margin: "8px 0 0" }}>
-              Stores role, tenant, window, trace, and filters for this route.
+            <p className="muted" style={{ fontSize: 12, margin: "8px 0 0" }}>
+              Save this screen with its site, time range and filters.
             </p>
           ) : (
             <ul className="saved-views-list">

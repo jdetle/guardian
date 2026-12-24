@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { marked } from "marked";
 import { DAY, status } from "@/lib/coverage";
-import { resolveScope } from "@/lib/enums";
+import { PageHead } from "@/app/components/PageHead";
+import { PickSite } from "@/app/components/PickSite";
+import { resolveScope, tenantName } from "@/lib/enums";
 import { signalCoverage } from "@/lib/s10";
 
 export const dynamic = "force-dynamic";
@@ -21,11 +23,13 @@ export default async function RoadmapPage({ searchParams }: {
       return { kind, current, previous };
     }),
   );
-  return <div className="page prose-page fade-in">
+  return <div className="page fade-in">
+    <PageHead title="Coverage">
+      Which kinds of signal {rows.length ? `${tenantName(scope.tenant)} sent on ${new Date(until - DAY).toISOString().slice(0, 10)} (UTC)` : "each site sends"}, compared with the day before.
+    </PageHead>
+    {rows.length ? null : <PickSite title="Which site?" hint="Coverage is checked one site at a time." />}
     <article className="prose">
-      <h1>Signal coverage</h1>
-      {!rows.length ? <p>Select one tenant to inspect delivery.</p> : <>
-        <p>{scope.tenant} · {new Date(until - DAY).toISOString().slice(0, 10)} UTC compared with the preceding day.</p>
+      {!rows.length ? null : <>
         <table><thead><tr><th>Signal</th><th>Previous day</th><th>Last complete day</th></tr></thead>
           <tbody>{rows.map(({ kind, current, previous }) =>
             <tr key={kind}><td>{kind}</td><td>{status(previous)}</td><td>{status(current, previous)}</td></tr>)}</tbody>
