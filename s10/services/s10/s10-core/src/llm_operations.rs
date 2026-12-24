@@ -270,7 +270,7 @@ impl Aggregate {
 
     fn finish(mut self) -> OperationMetrics {
         let m = &mut self.metrics;
-        let ratio = |value: f64, count: usize| (count > 0).then(|| value / count as f64);
+        let ratio = |value: f64, count: usize| (count > 0).then_some(value / count as f64);
         m.completion_rate = ratio(m.completed as f64, m.operations);
         m.retry_recovery_rate = ratio(m.recovered as f64, m.retry_operations);
         if m.measured_attempts + m.estimated_attempts > 0 {
