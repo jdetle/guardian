@@ -268,8 +268,29 @@ Guardian cannot auto-submit prompts into Cursor (no API for that). It **can** pe
 - **CLI:** after `bash hooks/install-hooks.sh`, use **`~/.guardian/guardian-queue.sh`** (`add`, `list`, `peek`, `pop`, `count`). Example:  
   `~/.guardian/guardian-queue.sh add "Refactor foo" "Please refactor src/foo.rs …"`
 - **Optional enqueue on block:** set **`[queue].enqueue_on_blocked_submit = true`** in **`config.toml`** and restart **`guardiand`**. When **`beforeSubmitPrompt`** blocks, the hook tries to extract prompt text from Cursor’s JSON (`prompt`, `promptText`, `text`, …) and append it to the queue. If Cursor does not send the text, nothing is stored (blocking still works).
-- **Notifications:** **`bash scripts/install-queue-watch.sh`** installs a small LaunchAgent that polls **`state.json`** and shows a **macOS notification** when pressure returns to **`clear`** and the queue is non-empty (throttled to about once per 5 minutes). **Execution is still manual** (paste into Composer).
+- **Notifications:** **`bash scripts/install-queue-watch.sh`** installs a small LaunchAgent that polls **`state.json`** and shows a **macOS notification** when pressure returns to **`clear`** and the queue is non-empty (throttled to about once per 5 minutes). **Running these notes is manual** (paste into Composer).
 - **Menu bar (Swift app):** build with **`cd app && swift build -c release`** — the extra shows **Queued jobs** from the same JSONL. Rows with a **`workspace_path`** (set when enqueueing from a blocked submit that included **`workspace_roots`**) open that folder in Cursor via **`open -a Cursor <path>`**. Jobs without a path still open the Cursor app.
+
+### Keep this Mac busy (`guardian work`)
+
+Queue jobs for Claude Code, and Guardian starts them one at a time while there is room and no agent is working:
+
+```bash
+guardian work add --in ~/code/shop "Fix the failing checkout test and explain the cause"
+guardian work on       # asks first; nothing starts by itself until you do this
+guardian work          # how busy today has been, what is running, what is waiting
+guardian work log      # finished jobs, and the worktree each left its work in
+```
+
+- **When a job starts:** no agent has been at work and nobody has touched the keyboard, mouse or trackpad for `idle_minutes` (5), CPU has stayed under `idle_cpu_percent` (50), load is no higher than `start_at` (`strained`), and the Mac is on mains power. `strained` is the default because a Mac with little memory is hardly ever `clear`, even with nobody at it. After a job, the next one starts about a minute later if you are still away. Set `wait_until_away = false` to let jobs run beside you.
+- **When there is nothing to do:** you get a notification that the Mac is free and no job is waiting, at most every six hours.
+- **Where it works:** in a git worktree of its own, `.claude/worktrees/guardian-<id>` in the repository. The folder you have open is not touched. Guardian does not merge, push or delete that work.
+- **What it may do:** edit files in its worktree, and run what your Claude settings, and the repository's own, already allow. Jobs can be queued only for folders you have told Claude Code you trust. Guardian passes no flag that skips permission checks, so a job that needs a command you have not allowed goes without it.
+- **Limits:** `max_jobs_per_day` (10), `max_job_minutes` (60), `max_usd_per_job` (5), all in `[queue]`. Jobs use your Claude plan or API credit.
+- **When it goes wrong:** a job that fails is marked and skipped (`guardian work list`, then `retry` or `remove`). If Claude Code is signed out, or two jobs in a row fail at once, Guardian pauses and tells you; `guardian work on` carries on. Load and battery are checked before a job starts, not during it.
+- **Stopping:** `guardian work stop` ends the running job; `guardian work off` starts no more.
+
+Guardian sees Claude Code, Codex and Cursor sessions through its hooks. An agent without them does not count as working, except through the CPU it uses. Only jobs added with `guardian work add` are ever run: notes from `guardian-queue.sh` and prompts saved by a gate stay notes.
 
 ### `.cursorignore` hygiene
 

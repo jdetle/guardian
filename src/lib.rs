@@ -15,6 +15,7 @@ mod session_db;
 mod state;
 pub mod stats;
 mod validation;
+pub mod work;
 pub mod zeno;
 
 use classifier::{classify_with_band, ClassifierInput, PressureLevel};
@@ -362,6 +363,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut last_tick = Instant::now();
     let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
+    let mut keep_busy = work::KeepBusy::new();
 
     loop {
         thread::sleep(Duration::from_secs(watcher.config.sample_interval()));
@@ -389,11 +391,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
 
         // Account the time just slept to the level that was published during it.
         let day = stats::today_key();
-        stats.record(
-            &day,
-            prev_pressure,
-            last_tick.elapsed().as_secs_f64().min(max_tick_secs),
-        );
+        let tick_secs = last_tick.elapsed().as_secs_f64().min(max_tick_secs);
+        stats.record(&day, prev_pressure, tick_secs);
         last_tick = Instant::now();
 
         if SHUTDOWN.load(Ordering::SeqCst) {
@@ -537,10 +536,13 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         // `[disk] enabled = false` turns off everything Guardian does about the disk.
         let scan_minutes = if config.disk.enabled { config.disk.background_scan_minutes } else { 0 };
         disk_scan.tick(scan_minutes, pressure, &disk_state.level);
+        let used = keep_busy.tick(&config.queue, pressure, cpu_pct, tick_secs);
+        stats.record_use(&day, used, tick_secs);
 
         let now = chrono::Utc::now().to_rfc3339();
         let mut guardian_state = GuardianState {
             resource_budget: None,
+            work: Some(keep_busy.state.clone()),
             pressure,
             pressure_reasons: held_reasons.clone(),
             config_problems: watcher.problems.clone(),
@@ -627,6 +629,7 @@ fn save_stats(stats: &mut stats::PressureStats) {
 fn write_shutdown_state() {
     let shutdown_state = GuardianState {
         resource_budget: None,
+        work: None,
         pressure: PressureLevel::Clear,
         pressure_reasons: Vec::new(),
         config_problems: Vec::new(),

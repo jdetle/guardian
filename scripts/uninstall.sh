@@ -106,5 +106,7 @@ done
 
 echo ""
 echo "Guardian daemon and agent hooks uninstalled."
+# A later install must ask again before it starts agents by itself.
+rm -f "$HOME/.guardian/work_on"
 echo "Data preserved at ~/.guardian/ (remove manually if desired)."
 echo "  rm -rf ~/.guardian"
