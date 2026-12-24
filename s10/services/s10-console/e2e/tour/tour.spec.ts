@@ -16,7 +16,7 @@ test("01 overview: volume, kinds, ingest integrity, content", async ({ page }) =
   await beat(page, 2500);
   await glide(page);
   await page.goto("/?win=30d&tenant=rust-blog");
-  await expect(page.getByText("Top pages")).toBeVisible();
+  await expect(page.getByText("What changed", { exact: true })).toBeVisible();
   await beat(page);
   await glide(page);
 });
