@@ -406,11 +406,64 @@ async fn eval_totals_cover_the_full_window_and_enforce_scope() {
 }
 
 #[tokio::test]
-async fn release_stubs_never_confirm_storage() {
+async fn a_release_is_stored_only_when_it_is_whole() {
+    use serde_json::json;
     let app = App::spawn().await;
-    for path in ["/v2/releases", "/v2/releases/v1/files"] {
-        let (code, _) = app.post(ADMIN, path, serde_json::json!({})).await;
-        assert_eq!(code, 501);
+    let sha = "ab".repeat(20);
+    let whole = json!({ "service": "web", "version": "1.0", "commit_sha": sha });
+    let with = |key: &str, value: &str| {
+        let mut body = whole.clone();
+        body[key] = json!(value);
+        body
+    };
+
+    let (code, body) = app.post(QUERY, "/v2/releases", whole.clone()).await;
+    assert_eq!((code, &body["tenant"]), (201, &json!("acme")));
+    for bad in [
+        json!({}),
+        with("commit_sha", "abc1234"),
+        with("service", "  "),
+        with("version", "1\n2"),
+        with("path_prefix", "../other"),
+        with("path_prefix", "/etc"),
+        with("build_root", "build"),
+    ] {
+        let (code, _) = app.post(QUERY, "/v2/releases", bad.clone()).await;
+        assert_eq!(code, 400, "{bad}");
+    }
+    let cases = [("nope", 401), (VIEWER_U1, 403), (ADMIN, 400)];
+    for (key, want) in cases {
+        assert_eq!(app.post(key, "/v2/releases", whole.clone()).await.0, want);
+    }
+    let other = with("tenant_id", "other");
+    assert_eq!(app.post(QUERY, "/v2/releases", other).await.0, 403);
+    // Source maps are still not stored, and the answer says so.
+    let (code, _) = app.post(ADMIN, "/v2/releases/v1/files", json!({})).await;
+    assert_eq!(code, 501);
+}
+
+#[tokio::test]
+async fn file_evidence_answers_in_its_contract_and_keeps_tenants_apart() {
+    let app = App::spawn().await;
+    let path = "/v1/files/evidence?service=web&from_ms=1&to_ms=9";
+    let (code, body) = app.get(QUERY, path).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "contract": "file-evidence/1", "service": "web", "from_ms": 1, "to_ms": 9,
+            "coverage": { "errors_total": 0, "errors_mapped": 0, "errors_without_commit": 0 },
+            "files": [],
+        })
+    );
+    assert_eq!(app.get(VIEWER_U1, path).await.0, 200, "it names no person");
+    assert_eq!(app.get("nope", path).await.0, 401);
+    assert_eq!(app.get(ADMIN, path).await.0, 400, "operators name a tenant");
+    let other = format!("{path}&tenant_id=other");
+    assert_eq!(app.get(QUERY, &other).await.0, 403);
+    for bad in ["", "?service=", "?service=web&from_ms=9&to_ms=9"] {
+        let (code, _) = app.get(QUERY, &format!("/v1/files/evidence{bad}")).await;
+        assert_eq!(code, 400, "{bad}");
     }
 }
 

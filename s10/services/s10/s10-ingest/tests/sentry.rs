@@ -142,3 +142,25 @@ async fn server_sdks_can_authenticate_with_x_sentry_auth() {
     assert_eq!(resp.json()["accepted"], 1);
     assert_eq!(app.mock_store().count_by_kind("bug").await, 1);
 }
+
+#[test]
+fn frames_keep_their_fields_with_the_crash_site_first() {
+    let payload = json!({ "level": "error", "exception": { "values": [{
+        "type": "Timeout",
+        "stacktrace": { "frames": [
+            { "function": "main", "filename": "/app/src/main.py", "lineno": 9, "in_app": true },
+            { "function": "poll", "abs_path": "/usr/lib/python3/ssl.py", "lineno": 4, "colno": 0, "in_app": false },
+            { "module": "com.example.Pay" }
+        ]}
+    }]}})
+    .to_string();
+    let (envs, _) = parse_sentry_envelope(&envelope(&[(json!({"type": "event"}), payload)]), "t");
+    let frames = &envs[0].bug.as_ref().unwrap().frames;
+    assert_eq!(frames[0].path, None, "a module is not a path");
+    assert_eq!(frames[1].path.as_deref(), Some("/usr/lib/python3/ssl.py"));
+    assert_eq!((frames[1].column, frames[1].in_app), (None, Some(false)));
+    assert_eq!(
+        (frames[2].path.as_deref(), frames[2].line),
+        (Some("/app/src/main.py"), Some(9))
+    );
+}

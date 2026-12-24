@@ -168,6 +168,28 @@ pub trait RawStore: Send + Sync {
         let _ = (tenant, since_ms, from_ms, to_ms);
         anyhow::bail!("architecture requires Postgres")
     }
+    /// Errors of one service in `[from_ms, to_ms)`, grouped by fingerprint,
+    /// release and stack, with what is needed to join them to files.
+    async fn file_evidence(
+        &self,
+        tenant: &str,
+        service: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<crate::file_evidence::EvidenceRows> {
+        let _ = (tenant, service, from_ms, to_ms);
+        anyhow::bail!("file evidence requires Postgres")
+    }
+    /// Record which commit a version was built from. The same version again
+    /// replaces the row, so a deploy can run twice.
+    async fn upsert_release(
+        &self,
+        tenant: &str,
+        release: &crate::file_evidence::Release,
+    ) -> anyhow::Result<()> {
+        let _ = (tenant, release);
+        anyhow::bail!("releases require Postgres")
+    }
     async fn tenant_daily_volume(
         &self,
         _from_ms: i64,

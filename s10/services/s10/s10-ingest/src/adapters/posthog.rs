@@ -58,6 +58,7 @@ pub fn parse_line(line: &str, tenant_id: &str) -> Option<SignalEnvelope> {
             stack: event["properties"]["$exception_stack_trace_raw"]
                 .as_str()
                 .map(String::from),
+            frames: vec![],
             breadcrumbs: vec![],
             release: event["properties"]["$lib_version"]
                 .as_str()

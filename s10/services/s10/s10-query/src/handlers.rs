@@ -1875,6 +1875,92 @@ pub async fn issues(
     })))
 }
 
+// ── /v1/files/evidence ────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct FileEvidenceParams {
+    /// Operators must pin a tenant; scoped roles are forced to their own.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+}
+
+/// Errors of one service, joined to the source files they passed through.
+///
+/// It takes no path. The answer holds every file, so a reader that looks at
+/// private code never has to tell us which file it is looking at. It returns
+/// counts, titles and paths, and never a stack or a person.
+pub async fn file_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<FileEvidenceParams>,
+) -> Result<Json<s10_core::file_evidence::FileEvidence>, (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    let tenant = pin_single_tenant(&principal, q.tenant_id.as_deref())?;
+    let service = required_text("service", q.service)?;
+    let to_ms = q.to_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
+    let from_ms = q
+        .from_ms
+        .unwrap_or_else(|| to_ms.saturating_sub(30 * 86_400_000));
+    if from_ms >= to_ms
+        || DateTime::from_timestamp_millis(from_ms).is_none()
+        || DateTime::from_timestamp_millis(to_ms).is_none()
+    {
+        return Err(bad_request(
+            "invalid_window",
+            "from_ms must be before to_ms",
+        ));
+    }
+    let rows = state
+        .store
+        .file_evidence(&tenant, &service, from_ms, to_ms)
+        .await
+        .map_err(db_error)?;
+    Ok(Json(s10_core::file_evidence::build(
+        &service, from_ms, to_ms, &rows,
+    )))
+}
+
+fn bad_request(error: &str, detail: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": error, "detail": detail })),
+    )
+}
+
+/// The longest name, version or path a request may carry.
+const MAX_TEXT: usize = 512;
+
+/// Trimmed text that is present, short enough and free of control characters.
+fn required_text(name: &str, value: Option<String>) -> Result<String, (StatusCode, Json<Value>)> {
+    optional_text(name, value)?
+        .ok_or_else(|| bad_request("missing_field", &format!("{name} is required")))
+}
+
+fn optional_text(
+    name: &str,
+    value: Option<String>,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let value = value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    if value
+        .as_ref()
+        .is_some_and(|v| v.len() > MAX_TEXT || v.chars().any(char::is_control))
+    {
+        return Err(bad_request(
+            "invalid_field",
+            &format!("{name} is not valid"),
+        ));
+    }
+    Ok(value)
+}
+
 // ── /v1/architecture ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
@@ -3011,10 +3097,86 @@ pub(crate) async fn get_msi_token(
         .ok_or_else(|| anyhow::anyhow!("MSI response missing access_token field"))
 }
 
-// ── Release endpoints (stub) ──────────────────────────────────────────────────
+// ── Release endpoints ─────────────────────────────────────────────────────────
 
-pub async fn create_release() -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+#[derive(Debug, Deserialize)]
+pub struct ReleaseBody {
+    /// Operators must pin the tenant; scoped roles are forced to their own.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// The service name its errors carry.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// The version its errors carry, exactly.
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    /// The absolute folder the build ran in.
+    #[serde(default)]
+    pub build_root: Option<String>,
+    /// The service's folder in the repository, for a monorepo.
+    #[serde(default)]
+    pub path_prefix: Option<String>,
+}
+
+/// Record which commit a version was built from. A deploy calls this. The
+/// same version again replaces the record.
+pub async fn create_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ReleaseBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let principal = resolve(&headers, &state.config)?;
+    if matches!(principal.role, Role::Viewer) {
+        return Err(forbidden("role", "viewers may not record a release"));
+    }
+    let tenant = pin_single_tenant(&principal, body.tenant_id.as_deref())?;
+    let release = s10_core::file_evidence::Release {
+        service: required_text("service", body.service)?,
+        version: required_text("version", body.version)?,
+        repo: optional_text("repo", body.repo)?,
+        commit_sha: required_text("commit_sha", body.commit_sha)?.to_ascii_lowercase(),
+        build_root: optional_text("build_root", body.build_root)?,
+        path_prefix: optional_text("path_prefix", body.path_prefix)?,
+    };
+    if !s10_core::file_evidence::is_full_sha(&release.commit_sha) {
+        return Err(bad_request(
+            "invalid_field",
+            "commit_sha must be the full commit id",
+        ));
+    }
+    if release
+        .build_root
+        .as_deref()
+        .is_some_and(|p| !p.starts_with('/'))
+    {
+        return Err(bad_request("invalid_field", "build_root must be absolute"));
+    }
+    if release
+        .path_prefix
+        .as_deref()
+        .is_some_and(|p| p.starts_with('/') || p.split('/').any(|s| s == ".." || s == "."))
+    {
+        return Err(bad_request(
+            "invalid_field",
+            "path_prefix must be a folder inside the repository",
+        ));
+    }
+    state
+        .store
+        .upsert_release(&tenant, &release)
+        .await
+        .map_err(db_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true, "tenant": tenant, "service": release.service,
+            "version": release.version, "commit_sha": release.commit_sha,
+        })),
+    ))
 }
 
 pub async fn upload_release_file() -> StatusCode {

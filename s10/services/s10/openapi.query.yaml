@@ -73,7 +73,7 @@ tags:
   - name: explore
     description: Envelope search and aggregation (role-scoped)
   - name: releases
-    description: Sentry-compatible release endpoints (stubs)
+    description: Which commit a version was built from. Source-map upload is a stub.
 
 x-tagGroups:
   - name: Analytics
@@ -562,6 +562,33 @@ paths:
                         type: object
                         properties:
                           issues: { type: array, items: { $ref: '#/components/schemas/Issue' } }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /v1/files/evidence:
+    get:
+      tags: [errors]
+      operationId: getFileEvidence
+      summary: Errors of one service, joined to the source files they passed through
+      description: |
+        Contract `file-evidence/1`. Takes no path, so a caller never says which
+        file it is looking at. One error can pass through several files, so do
+        not add `occurrences` across files. An error whose stack names only
+        bundles, library code or folders we do not know counts in
+        `errors_total` and not in `errors_mapped`. At most 5,000 different
+        stacks are read; errors past that count as unmapped.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - { in: query, name: service, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: files and the issues that passed through each
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileEvidence' }
+        "400": { description: Missing service, or a window that ends before it starts. }
         "401": { $ref: '#/components/responses/Unauthorized' }
         "403": { $ref: '#/components/responses/Forbidden' }
 
@@ -1191,18 +1218,36 @@ paths:
         "401": { $ref: '#/components/responses/Unauthorized' }
         "404": { $ref: '#/components/responses/NotFound' }
 
-  # ── Releases (stubs) ───────────────────────────────────────────────────────
+  # ── Releases ───────────────────────────────────────────────────────────────
 
   /v2/releases:
     post:
       tags: [releases]
       operationId: createRelease
-      summary: "Stub: create a release"
-      description: Reserved for Sentry-compatible release flows. **Not implemented** — returns 501 with an empty body and stores nothing.
-      deprecated: true
-      security: []
+      summary: Record which commit a version was built from
+      description: |
+        Call it from a deploy. The same version again replaces the record.
+        Viewers get 403. It stores no source map.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service, version, commit_sha]
+              properties:
+                tenant_id: { type: string }
+                service: { type: string, description: The service name its errors carry. }
+                version: { type: string, description: 'The version its errors carry, exactly.' }
+                repo: { type: string, example: acme/shop }
+                commit_sha: { type: string, description: The full commit id. }
+                build_root: { type: string, example: /build/checkout, description: 'The absolute folder the build ran in, removed from paths in a stack.' }
+                path_prefix: { type: string, example: services/shop, description: 'The folder of the service in the repository, added to paths in a stack.' }
       responses:
-        "501": { description: Unsupported. No artifact is stored. }
+        "201": { description: Stored. }
+        "400": { description: 'A field is missing or not valid, such as a short commit id.' }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
 
   /v2/releases/{release_id}/files:
     post:
@@ -1331,6 +1376,44 @@ components:
               what: { type: string, example: dns_records update }
               node: { type: string }
               provider: { type: string }
+    FileEvidence:
+      type: object
+      required: [contract, service, from_ms, to_ms, coverage, files]
+      properties:
+        contract: { const: file-evidence/1 }
+        service: { type: string }
+        from_ms: { type: integer, format: int64 }
+        to_ms: { type: integer, format: int64 }
+        coverage:
+          type: object
+          required: [errors_total, errors_mapped, errors_without_commit]
+          properties:
+            errors_total: { type: integer }
+            errors_mapped: { type: integer, description: Errors that reached at least one file in the repository. }
+            errors_without_commit: { type: integer }
+        files:
+          type: array
+          items:
+            type: object
+            required: [path, issues]
+            properties:
+              path: { type: string, description: 'Relative to the repository, with forward slashes.' }
+              issues:
+                type: array
+                items:
+                  type: object
+                  required: [fingerprint, title, status, occurrences, users_affected, first_seen_ms, last_seen_ms, first_release, first_commit, frame_rank]
+                  properties:
+                    fingerprint: { type: string }
+                    title: { type: string }
+                    status: { type: string, enum: [open, resolved, ignored], description: A resolved issue that came back is open. }
+                    occurrences: { type: integer, description: 'Times it passed through this file, in the window.' }
+                    users_affected: { type: integer, description: 'People who met the issue in the window, through any file.' }
+                    first_seen_ms: { type: integer, format: int64, description: 'The first time ever, which can be before the window.' }
+                    last_seen_ms: { type: integer, format: int64 }
+                    first_release: { type: [string, 'null'] }
+                    first_commit: { type: [string, 'null'] }
+                    frame_rank: { type: integer, description: 0 is where it broke. }
     Error:
       type: object
       required: [error]

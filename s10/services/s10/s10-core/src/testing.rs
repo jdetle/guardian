@@ -361,6 +361,24 @@ impl RawStore for MemoryStore {
         Ok(vec![])
     }
 
+    async fn file_evidence(
+        &self,
+        _tenant: &str,
+        _service: &str,
+        _from_ms: i64,
+        _to_ms: i64,
+    ) -> anyhow::Result<crate::file_evidence::EvidenceRows> {
+        Ok(Default::default())
+    }
+
+    async fn upsert_release(
+        &self,
+        _tenant: &str,
+        _release: &crate::file_evidence::Release,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     async fn architecture(
         &self,
         _tenant: &str,

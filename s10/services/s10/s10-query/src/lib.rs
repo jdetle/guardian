@@ -65,6 +65,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/alerts", get(handlers::alerts))
         .route("/v1/issues", get(handlers::issues))
         .route("/v1/architecture", get(handlers::architecture))
+        .route("/v1/files/evidence", get(handlers::file_evidence))
         .route("/v1/issues/production", post(handlers::production_issues))
         .route(
             "/v1/bug-occurrences/:signal_id",

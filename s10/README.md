@@ -48,13 +48,20 @@ The browser and Node SDKs share one in-flight batch per client and back off afte
 |---|---|---|
 | Native envelopes | Ingest and read-back by signal ID | HTTP 202 may include individual rejections |
 | OTLP/HTTP | JSON and protobuf traces | Traces are also stored whole. Metrics and logs are stored raw only |
-| Sentry | Error envelopes and issue grouping | No release storage or source-map resolution |
+| Sentry | Error envelopes and issue grouping | No source-map resolution, so a minified browser stack names a bundle and no source file |
 | Browser replay | [Opt-in masked capture](packages/s10-web/README.md#session-replay) | No console player |
 
-**Migration for release jobs.** POST requests to `/v2/releases` and
-`/v2/releases/{release_id}/files` now return HTTP 501. Earlier versions returned
-201 without saving the data. Disable these uploads or retain your existing
-artifact store until S10 can verify read-back. This does not affect error ingestion.
+**Errors by source file.** `GET /v1/files/evidence?service=<name>` lists the
+source files a service's errors passed through, and says how many errors it could
+not place. It works for stacks that name source files: Node, Python, Rust, and
+browser code that is not minified. To name commits too, have each deploy call
+`POST /v2/releases` with `service`, `version` and `commit_sha`. If your service
+sits in a folder of a monorepo, add `path_prefix`. The full shapes are in
+[`openapi.query.yaml`](services/s10/openapi.query.yaml).
+
+**Migration for release jobs.** `POST /v2/releases` stores a release and
+returns 201. It returned 501 before. `/v2/releases/{release_id}/files` still
+returns 501 and stores nothing, so keep your existing store for source maps.
 
 From `s10/`, run `python3 scripts/setup-probe.py` with trusted `INGEST_URL`,
 `QUERY_URL`, `TENANT`, `INGEST_KEY` and a tenant admin `QUERY_KEY` in the
