@@ -5,10 +5,11 @@
    ============================================================================ */
 "use client";
 
+import { Ago } from "@/app/components/Ago";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { EmptyState, Sparkline } from "@/app/components/charts";
-import { absTime, nf, relTime, tenantName } from "@/lib/enums";
+import { nf, tenantName } from "@/lib/enums";
 import type { TenantSummary } from "@/lib/s10";
 
 export function TenantsTable({
@@ -55,6 +56,7 @@ export function TenantsTable({
           const live = nowMs - t.last_seen_ms < 600_000;
           return (
             <tr
+              className="go"
               key={t.tenant_id}
               onClick={() => openTenant(t.tenant_id)}
               style={{ cursor: "pointer" }}
@@ -65,24 +67,24 @@ export function TenantsTable({
                   <span className="who-av" style={{ width: 18, height: 18 }} />
                   <span>
                     <b style={{ fontWeight: 600 }}>{tenantName(t.tenant_id)}</b>{" "}
-                    <span className="mono muted" style={{ fontSize: 10.5 }}>
+                    <span className="mono muted" style={{ fontSize: 12 }}>
                       {t.tenant_id}
                     </span>
                   </span>
                 </div>
               </td>
               <td className="num">{nf(t.count)}</td>
-              <td className="muted nowrap" style={{ fontSize: 11.5 }} title={absTime(t.first_seen_ms)}>
-                {relTime(t.first_seen_ms)}
+              <td className="muted nowrap" style={{ fontSize: 12 }}>
+                <Ago ms={t.first_seen_ms} />
               </td>
               <td className="nowrap">
                 <span
                   className="chip sm"
                   style={{ ["--chip-c" as string]: live ? "var(--ok)" : "var(--muted-ink)" }}
-                  title={absTime(t.last_seen_ms)}
+                 
                 >
                   <span className="chip-dot" />
-                  {live ? "now" : relTime(t.last_seen_ms)}
+                  {live ? "now" : <Ago ms={t.last_seen_ms} />}
                 </span>
               </td>
               <td>
@@ -94,7 +96,7 @@ export function TenantsTable({
                     c={live ? "var(--olive)" : "var(--muted-ink)"}
                   />
                 ) : (
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
                     —
                   </span>
                 )}

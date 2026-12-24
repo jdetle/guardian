@@ -12,7 +12,7 @@ const h1 = (page: Page, text: string | RegExp) => expect(page.locator("h1.page-h
 
 test("01 overview: volume, kinds, ingest integrity, content", async ({ page }) => {
   await page.goto("/?win=30d");
-  await h1(page, "Overview");
+  await h1(page, "Your sites");
   await beat(page, 2500);
   await glide(page);
   await page.goto("/?win=30d&tenant=rust-blog");
@@ -54,7 +54,7 @@ test("03 errors: bug grouping, context, resolve/reopen", async ({ page }) => {
 
 test("04 product analytics: funnel, retention, breakdowns", async ({ page }) => {
   await page.goto("/funnel?tenant=rust-blog&win=30d&fsteps=page_view,session_start&fwin=720");
-  await h1(page, "Conversion funnel");
+  await h1(page, "Funnel");
   await beat(page, 3000);
   await page.goto("/retention?tenant=rust-blog&win=30d&rcohort=page_view&rgran=week&rperiods=4");
   await beat(page, 3000);

@@ -2,14 +2,11 @@
    s10 dark theme for semiotic charts.
 
    Bridges the console's CSS design tokens (app/globals.css) into semiotic's
-   `SemioticTheme` shape. Every color is a precomputed sRGB literal rather
-   than the source `oklch(…)` / `var(--…)` string: semiotic routes theme
-   colors through d3-color for darken/lighten/gradient/interpolation math,
-   which parses neither oklch nor CSS variables; `semiotic/server` renders
-   with no DOM to resolve variables against; and canvas `ctx.font` needs a
-   literal font stack. Each value is annotated with its source token —
-   if globals.css changes, re-run the OKLCH→sRGB conversion (CSS Color 4
-   reference math) and update both places.
+   `SemioticTheme` shape. Every color is a literal:
+   semiotic does arithmetic on theme colors, and its canvas can read neither
+   `var(--…)` nor `light-dark(…)`. The chart hues have one value for both
+   themes. The text and surface literals here are the dark ones, and
+   globals.css replaces them wherever the chart draws SVG.
 
    Consumed two ways:
    - <SemioticThemeStyle /> serializes it to `--semiotic-*` CSS custom
@@ -23,39 +20,39 @@ import type { SemioticTheme } from "semiotic/themes";
 
 /** Hex equivalents of the `--c-*` chart tokens in globals.css. */
 export const S10_CHART_COLORS = {
-  sage: "#a0c398", //       oklch(0.78 0.07  140)
-  olive: "#b9c58a", //      oklch(0.80 0.08  118)
-  mustard: "#e0c579", //    oklch(0.83 0.10   90)
-  bark: "#cea98b", //       oklch(0.76 0.06   60)
-  terracotta: "#e5946f", // oklch(0.74 0.11   45)
-  rose: "#d2918b", //       oklch(0.72 0.08   25)
-  clay: "#c68d90", //       oklch(0.70 0.07   15)
-  plum: "#bc90a4", //       oklch(0.70 0.06  350)
-  iris: "#a39fc8", //       oklch(0.72 0.06  290)
-  slate: "#98adc4", //      oklch(0.74 0.04  250)
-  teal: "#83bdc0", //       oklch(0.76 0.06  200)
-  cyan: "#8cc1d2", //       oklch(0.78 0.06  220)
-  fern: "#7dbb9a", //       oklch(0.74 0.08  160)
-  neutral: "#a7a49c", //    oklch(0.72 0.012  90)
+  sage: "#3d8f55",
+  olive: "#4472e0",
+  mustard: "#a8780a",
+  bark: "#8f6f52",
+  terracotta: "#c4582f",
+  rose: "#c4587c",
+  clay: "#d14d4d",
+  plum: "#1a88c9",
+  iris: "#7a5cf0",
+  slate: "#c0701a",
+  teal: "#0f9486",
+  cyan: "#b14fc4",
+  fern: "#6f8f1c",
+  neutral: "#7b8494",
 } as const;
 
 /** Hex equivalents of the severity / status tokens in globals.css. */
 export const S10_STATUS_COLORS = {
-  sevFatal: "#d67069", //   oklch(0.66 0.13   25)
-  sevError: "#e4896a", //   oklch(0.72 0.12   40)
-  sevWarning: "#e5bf6d", // oklch(0.82 0.11   85)
-  sevInfo: "#8eb9c7", //    oklch(0.76 0.05  220)
-  sevDebug: "#a19e96", //   oklch(0.70 0.012  90)
-  ok: "#93c69d", //         oklch(0.78 0.08  150)
-  warn: "#e5bf6d", //       oklch(0.82 0.11   85)
-  bad: "#e47d6d", //        oklch(0.70 0.13   30)
+  sevFatal: "#f07a72",
+  sevError: "#e4827a",
+  sevWarning: "#e4c06d",
+  sevInfo: "#8fbfe0",
+  sevDebug: "#9aa3b4",
+  ok: "#86c797",
+  warn: "#e4c06d",
+  bad: "#e4827a",
 } as const;
 
-const INK = "#f2ead8"; //        --ink
-const MUTED_INK = "#b8ad94"; //  --muted-ink
-const SURFACE = "#15202a"; //    --surface-2 (6% ink) composited over --paper #07131f
-const GRID = "rgba(242, 234, 216, 0.14)"; //   --line
-const BORDER = "rgba(242, 234, 216, 0.22)"; // --line-strong
+const INK = "#e9ebf0"; //        --ink
+const MUTED_INK = "#9aa3b4"; //  --muted-ink
+const SURFACE = "#171b23"; //    --raised
+const GRID = "rgba(205, 214, 232, 0.12)"; //   --line
+const BORDER = "rgba(205, 214, 232, 0.22)"; // --line-strong
 
 /**
  * Default categorical cycle. The first ten entries follow the KIND enum
@@ -83,10 +80,10 @@ export const S10_CATEGORICAL: string[] = [
 export const S10_DARK_THEME: SemioticTheme = {
   mode: "dark",
   colors: {
-    primary: S10_CHART_COLORS.mustard,
+    primary: S10_CHART_COLORS.olive,
     secondary: S10_CHART_COLORS.slate,
     categorical: S10_CATEGORICAL,
-    sequential: "oranges",
+    sequential: "blues",
     diverging: "RdBu",
     // Panels own their surface wash; charts paint nothing behind marks.
     background: "transparent",
@@ -96,8 +93,8 @@ export const S10_DARK_THEME: SemioticTheme = {
     grid: GRID,
     border: BORDER,
     cellBorder: GRID,
-    focus: S10_CHART_COLORS.terracotta,
-    selection: S10_CHART_COLORS.mustard,
+    focus: S10_CHART_COLORS.olive,
+    selection: S10_CHART_COLORS.olive,
     selectionOpacity: 0.15,
     annotation: INK,
     success: S10_STATUS_COLORS.ok,
@@ -107,22 +104,22 @@ export const S10_DARK_THEME: SemioticTheme = {
     info: S10_STATUS_COLORS.sevInfo,
   },
   typography: {
-    fontFamily: "'SF Pro Text', 'Segoe UI', Arial, sans-serif", // --font-ui
+    fontFamily: "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif", // --font-ui
     tickFontFamily:
       "ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas, monospace", // --font-mono
     titleSize: 13,
     labelSize: 12,
-    tickSize: 10,
-    legendSize: 11,
+    tickSize: 12,
+    legendSize: 12,
   },
   tooltip: {
     background: SURFACE,
     text: INK,
-    borderRadius: "9px", // --radius-sm
+    borderRadius: "8px", // --radius-sm
     fontSize: "12px",
     shadow: "0 4px 12px rgba(0, 0, 0, 0.45), 0 24px 60px rgba(0, 0, 0, 0.4)", // --shadow-pop
   },
-  borderRadius: "9px", // --radius-sm
+  borderRadius: "8px", // --radius-sm
 };
 
 /**

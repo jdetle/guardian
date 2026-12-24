@@ -13,7 +13,8 @@ const NOW_THRESHOLD_MS = 10 * 60 * 1000;
 const TENANTS_TIMEOUT_MS = 5_000;
 
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
-  const session = await verifySession((await cookies()).get(SESSION_COOKIE)?.value);
+  const jar = await cookies();
+  const session = await verifySession(jar.get(SESSION_COOKIE)?.value);
   if (!session) redirect("/login");
 
   // The switcher always lists every tenant (operator scope); per-role scoping
@@ -49,7 +50,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   return (
     <>
       <SemioticThemeStyle />
-      <ConsoleShell user={{ name: session.name }} tenants={tenants} bugCount={bugCount}>
+      <ConsoleShell user={{ name: session.name }} tenants={tenants} bugCount={bugCount} theme={jar.get("s10_theme")?.value ?? ""}>
         {children}
       </ConsoleShell>
     </>

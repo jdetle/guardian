@@ -10,6 +10,8 @@
    ============================================================================ */
 "use client";
 
+import { Ago } from "@/app/components/Ago";
+import { PageHead } from "@/app/components/PageHead";
 import Link from "next/link";
 import { useMemo, useState, useTransition } from "react";
 
@@ -23,7 +25,7 @@ import { EmptyState } from "@/app/components/charts";
 import { Collapsible, JsonBlock } from "@/app/components/json";
 import { Icon } from "@/app/components/Icon";
 import type { Correlation } from "@/lib/correlation";
-import { CATEGORY, GATED_SOURCES, KIND, RECEIVED_VIA, SEVERITY, SOURCE, absTime, relTime } from "@/lib/enums";
+import { CATEGORY, GATED_SOURCES, KIND, RECEIVED_VIA, SEVERITY, SOURCE, } from "@/lib/enums";
 import type { EnvelopeRow, Scope } from "@/lib/s10";
 
 type Display = {
@@ -114,7 +116,7 @@ function ConsentLine({ consent }: { consent?: Record<string, boolean> }) {
     .map(([k, v]) => `${k}:${v ? "yes" : "no"}`);
   if (!parts.length) return null;
   return (
-    <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
+    <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
       consent · {parts.join(" · ")}
     </div>
   );
@@ -193,13 +195,13 @@ function Drawer({
             {row.name ?? (row.anonymized ? "anonymized signal" : row.kind)}
           </div>
           <div className="muted" suppressHydrationWarning style={{ fontSize: 12, marginBottom: 12 }}>
-            {absTime(row.time)} · {relTime(row.time)}
+            <Ago ms={row.time} clock /> · <Ago ms={row.time} />
           </div>
 
           {row.signalId ? (
             <div className="grid" style={{ gridTemplateColumns: "1fr", gap: 6, marginBottom: 14 }}>
               <div className="row between">
-                <span className="muted" style={{ fontSize: 11 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
                   signal_id
                 </span>
                 <IdPill value={row.signalId} redacted={redacted} />
@@ -360,25 +362,11 @@ export function SignalsExplorer({
   })();
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Explore · {redacted ? "redacted view" : "full envelopes"}</div>
-          <h1 className="page-h1">Signals Explorer</h1><p className="muted">Filter counts reflect this sample of {rows.length} records (up to 500).</p>
-          {correlation?.traceId || correlation?.distinctId ? (
-            <p className="page-lede muted" style={{ marginTop: 6 }}>
-              Server-filtered by{" "}
-              {correlation.traceId ? (
-                <span className="mono">trace={correlation.traceId.slice(0, 12)}…</span>
-              ) : null}
-              {correlation.traceId && correlation.distinctId ? " · " : null}
-              {correlation.distinctId ? (
-                <span className="mono">did={correlation.distinctId.slice(0, 12)}…</span>
-              ) : null}
-            </p>
-          ) : null}
-        </div>
-        <div className="row" style={{ gap: 8 }}>
+    <div className="page fade-in">
+      <PageHead
+        title="Signals"
+        side={<>
+          <span className="chip">{redacted ? "redacted view" : "full envelopes"}</span>
           <Link
             href={betaHref}
             className={"chip sm " + (beta ? "" : "ghost")}
@@ -404,8 +392,11 @@ export function SignalsExplorer({
               Oldest
             </button>
           </div>
-        </div>
-      </div>
+        </>}
+      >
+        Every record, newest first. The filter counts cover this sample of {rows.length} records, up to 500.
+        {correlation?.traceId || correlation?.distinctId ? " Only records that match the trace or visitor above are here." : null}
+      </PageHead>
 
       {/* Ask panel — Sonnet-driven natural-language query over the data */}
       <div className="panel" style={{ marginBottom: 14 }}>
@@ -419,10 +410,10 @@ export function SignalsExplorer({
             sonnet
           </span>
           <div className="spacer" />
-          <Link href="/ask" className="muted" style={{ fontSize: 11, textDecoration: "none" }}>
+          <Link href="/ask" className="muted" style={{ fontSize: 12, textDecoration: "none" }}>
             template-only Ask →
           </Link>
-          <span className="muted" style={{ fontSize: 11, marginLeft: 8 }}>
+          <span className="muted" style={{ fontSize: 12, marginLeft: 8 }}>
             NL here · tool-gated · 5-round cap
           </span>
         </div>
@@ -553,7 +544,7 @@ export function SignalsExplorer({
         <div className="panel" style={{ overflow: "hidden" }}>
           <div className="panel-head">
             <span className="panel-title">Signals</span>
-            <span className="muted" style={{ fontSize: 11, fontFamily: "var(--font-mono)" }}>
+            <span className="muted" style={{ fontSize: 12, fontFamily: "var(--font-mono)" }}>
               {rows.length} rows · window {winLabel}
             </span>
             <div className="spacer" />
@@ -581,7 +572,7 @@ export function SignalsExplorer({
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th style={{ width: 230 }}>signal_id</th>
+                    <th style={{ width: 230 }}>record</th>
                     <th
                       className="sortable nowrap"
                       onClick={() => setSortNew((s) => !s)}
@@ -607,13 +598,13 @@ export function SignalsExplorer({
                         {r.signalId ? (
                           <IdPill value={r.signalId} redacted={redacted} copyable={!redacted} max={180} />
                         ) : (
-                          <span className="muted mono" style={{ fontSize: 11 }}>
+                          <span className="muted mono" style={{ fontSize: 12 }}>
                             —
                           </span>
                         )}
                       </td>
-                      <td className="nowrap muted mono" suppressHydrationWarning style={{ fontSize: 11 }}>
-                        {relTime(r.time)}
+                      <td className="nowrap muted mono" suppressHydrationWarning style={{ fontSize: 12 }}>
+                        <Ago ms={r.time} />
                       </td>
                       <td>
                         <Chip type="kind" value={r.kind} size="sm" />
@@ -622,7 +613,7 @@ export function SignalsExplorer({
                       <td>
                         {r.source ? <Chip type="source" value={r.source} size="sm" showIcon={false} /> : null}
                       </td>
-                      <td className="cell-name mono" style={{ fontSize: 11.5 }}>
+                      <td className="cell-name mono" style={{ fontSize: 12 }}>
                         {r.name ?? ""}
                       </td>
                       <td className="cell-summary">{r.summary ?? ""}</td>

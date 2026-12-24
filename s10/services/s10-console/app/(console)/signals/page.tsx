@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import { domainOf, pathOf, navigationLabel } from "@/lib/sites";
 import { ErrorState } from "@/app/components/charts";
 import { SignalsExplorer } from "@/app/components/SignalsExplorer";
@@ -45,12 +46,7 @@ export default async function SignalsPage({ searchParams }: { searchParams: Sear
   if (error) {
     return (
       <div className="page fade-in">
-        <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-          <div>
-            <div className="eyebrow">Explore</div>
-            <h1 className="page-h1">Signals Explorer</h1>
-          </div>
-        </div>
+        <PageHead title="Signals" />
         <div className="panel">
           <ErrorState message={error} />
         </div>

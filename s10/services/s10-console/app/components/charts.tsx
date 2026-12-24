@@ -360,7 +360,7 @@ export function Heatmap({
   const max = Math.max(1, ...flat);
   const [hover, setHover] = useState<string | null>(null);
   const color = (v: number) =>
-    `color-mix(in oklch, var(--c-clay) ${Math.round((v / max) * 86) + 6}%, var(--code-bg))`;
+    `color-mix(in oklch, var(--c-olive) ${Math.round((v / max) * 86) + 6}%, var(--code-bg))`;
   return (
     <div style={{ overflowX: "auto" }}>
       <div
@@ -398,7 +398,7 @@ export function Heatmap({
           </Fragment>
         ))}
       </div>
-      <div className="muted" style={{ fontSize: 11, marginTop: 9, height: 14 }}>
+      <div className="muted" style={{ fontSize: 12, marginTop: 9, height: 14 }}>
         {hover || "rows × columns · color encodes count"}
       </div>
     </div>
@@ -614,7 +614,7 @@ export function ErrorState({
       </span>
       <div className="e-title">{title}</div>
       {message ? (
-        <div className="mono" style={{ fontSize: 11.5, maxWidth: 420, color: "var(--muted-ink)" }}>
+        <div className="mono" style={{ fontSize: 12, maxWidth: 420, color: "var(--muted-ink)" }}>
           {message}
         </div>
       ) : null}

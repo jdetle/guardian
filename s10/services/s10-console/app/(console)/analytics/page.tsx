@@ -1,3 +1,5 @@
+import { PageHead } from "@/app/components/PageHead";
+import { PickSite } from "@/app/components/PickSite";
 import { SiteReport } from "@/app/components/SiteReport";
 
 import { BreakdownControls } from "@/app/components/BreakdownControls";
@@ -49,21 +51,22 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Se
   }));
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 1100 }}>
-      <SiteReport scope={sp} />
+    <div className="page fade-in">
+      {singleTenant ? (
+        <SiteReport scope={sp} />
+      ) : (
+        <>
+          <PageHead title="Traffic">Pages, referrers, visitors and goals. Your sites compares them all.</PageHead>
+          <PickSite title="Which site?" hint="Traffic is a report on one site." />
+        </>
+      )}
       {singleTenant && (
         <details open={!!raw.bdim || !!raw.bkind}>
-          <summary>Advanced breakdown explorer</summary>
+          <summary>Count by any field</summary>
           <div style={{ marginTop: 22 }}>
-            <div className="eyebrow">
-              Breakdown · {singleTenant ? tenantName(sp.tenant) : "select a tenant"}
-            </div>
-            <h2 className="page-h1" style={{ fontSize: 20 }}>
-              Breakdown explorer
-            </h2>
+            
             <p className="page-lede">
-              Top values of any allowlisted dimension over one tenant&apos;s signals across{" "}
-              {windowLabel(sp.win)} — counts or exact uniques, via <code>/v1/breakdown</code>.
+              The most common values of one field on this site, last {windowLabel(sp.win)}.
             </p>
 
             <BreakdownControls kind={bkind} dim={bdim} measure={bmeasure} />
@@ -75,7 +78,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Se
                       {bkind} by {bdim}
                     </span>
                     <div className="spacer" />
-                    <span className="muted" style={{ fontSize: 11 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
                       {bmeasure === "uniques" ? "distinct identities" : "signal count"}
                     </span>
                   </div>
@@ -87,7 +90,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Se
                   <div className="panel-head">
                     <span className="panel-title">Rows</span>
                     <div className="spacer" />
-                    <span className="muted" style={{ fontSize: 11 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
                       top {breakdownRows.length}
                     </span>
                   </div>

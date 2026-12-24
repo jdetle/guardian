@@ -22,7 +22,7 @@ export function UptimePanel({ rows }: { rows: UptimeCheckRow[] }) {
       <div className="panel-head">
         <span className="panel-title">Uptime</span>
         <div className="spacer" />
-        <span className="muted" style={{ fontSize: 11 }}>
+        <span className="muted" style={{ fontSize: 12 }}>
           synthetic checks · sampled every 5 min
         </span>
       </div>

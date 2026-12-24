@@ -35,14 +35,15 @@ test("Funnel renders step conversion for a single tenant", async ({ page }, test
   // Explicit steps make the funnel deterministic; the mock mirrors the real
   // CTE semantics (first-occurrence, ordered, within the window).
   await page.goto("/funnel?tenant=rust-blog&win=30d&fsteps=page_view,session_start&fwin=720");
-  await expect(page.locator("h1.page-h1")).toHaveText("Conversion funnel");
+  await expect(page.locator("h1.page-h1")).toHaveText("Funnel");
 
-  // The step editor + run control.
+  // The step editor is folded once there is an answer.
+  await page.getByText(/^Edit steps/).click();
   await expect(page.getByRole("button", { name: /run funnel/i })).toBeVisible();
 
   // Conversion summary tiles + the per-step panel.
-  await expect(page.locator(".stat-label", { hasText: "Entered funnel" })).toBeVisible();
-  await expect(page.locator(".stat-label", { hasText: "Overall conversion" })).toBeVisible();
+  await expect(page.locator(".stat-label", { hasText: "Completed" })).toBeVisible();
+  await expect(page.locator(".stat-label", { hasText: "Conversion" })).toBeVisible();
   await expect(page.locator(".panel-title", { hasText: "Steps" })).toBeVisible();
   // Both ordered steps are listed by name.
   await expect(page.locator(".funnel-step-name", { hasText: "page_view" })).toBeVisible();
@@ -56,15 +57,15 @@ test("Funnel prompts to pick a tenant under the cross-tenant scope", async ({ pa
   // Operator default scope is "all"; the funnel is single-tenant, so it asks
   // for a tenant rather than erroring.
   await page.goto("/funnel?win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Conversion funnel");
-  await expect(page.getByText("Pick a tenant to build a funnel")).toBeVisible();
+  await expect(page.locator("h1.page-h1")).toHaveText("Funnel");
+  await expect(page.locator(".pick").getByRole("link", { name: "jdetle.com" })).toBeVisible();
 });
 
 test("Retention renders a cohort matrix for a single tenant", async ({ page }, testInfo) => {
   // page_view cohorts against any-activity returns; the mock mirrors the real
   // bucketing (first cohort event → period buckets).
   await page.goto("/retention?tenant=rust-blog&win=30d&rcohort=page_view&rgran=week&rperiods=4");
-  await expect(page.locator("h1.page-h1")).toHaveText("Cohort retention");
+  await expect(page.locator("h1.page-h1")).toHaveText("Retention");
 
   await expect(page.getByRole("button", { name: /run retention/i })).toBeVisible();
   await expect(page.locator(".stat-label", { hasText: "Cohorts" })).toBeVisible();
@@ -77,8 +78,8 @@ test("Retention renders a cohort matrix for a single tenant", async ({ page }, t
 
 test("Retention prompts to pick a tenant under the cross-tenant scope", async ({ page }) => {
   await page.goto("/retention?win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Cohort retention");
-  await expect(page.getByText("Pick a tenant to build cohorts")).toBeVisible();
+  await expect(page.locator("h1.page-h1")).toHaveText("Retention");
+  await expect(page.locator(".pick").getByRole("link", { name: "jdetle.com" })).toBeVisible();
 });
 
 test("Analytics breakdown explorer renders rows for a single tenant", async ({ page }) => {
@@ -90,7 +91,7 @@ test("Analytics breakdown explorer renders rows for a single tenant", async ({ p
 
 test("Performance renders route table + latency chart for a single tenant", async ({ page }, testInfo) => {
   await page.goto("/perf?tenant=rust-blog&win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Request performance");
+  await expect(page.locator("h1.page-h1")).toHaveText("Performance");
 
   await expect(page.locator(".stat-label", { hasText: "Requests" })).toBeVisible();
   await expect(page.locator(".stat-label", { hasText: "Error rate" })).toBeVisible();
@@ -111,21 +112,20 @@ test("Performance shows pageload vitals by page", async ({ page }, testInfo) => 
 
 test("Performance prompts to pick a tenant under the cross-tenant scope", async ({ page }) => {
   await page.goto("/perf?win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Request performance");
-  await expect(page.getByText("Pick a tenant to see performance")).toBeVisible();
+  await expect(page.locator("h1.page-h1")).toHaveText("Performance");
+  await expect(page.locator(".pick").getByRole("link", { name: "jdetle.com" })).toBeVisible();
 });
 
 test("Signal logs lists log-kind message content", async ({ page }) => {
   await page.goto("/log-signals?win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Signal logs");
-  await expect(page.getByText("kind:\"log\"", { exact: false })).toBeVisible();
+  await expect(page.locator("h1.page-h1")).toHaveText("App logs");
   await expect(page.locator(".log-row").first()).toBeVisible();
   await shot(page, "log-signals");
 });
 
 test("Signals Explorer lists rows with facets (full envelopes)", async ({ page }) => {
   await page.goto("/signals?win=30d");
-  await expect(page.locator("h1.page-h1")).toHaveText("Signals Explorer");
+  await expect(page.locator("h1.page-h1")).toHaveText("Signals");
   // operator → full envelopes, not redacted
   await expect(page.getByText("full envelopes")).toBeVisible();
   // the rows panel is present and the name filter is enabled for operator
@@ -234,7 +234,7 @@ test("Roadmap renders markdown prose", async ({ page }) => {
 
 test("Logs surface lists curated KQL results (operator)", async ({ page }) => {
   await page.goto("/logs?win=24h");
-  await expect(page.locator("h1.page-h1")).toHaveText("Logs");
+  await expect(page.locator("h1.page-h1")).toHaveText("Server logs");
   // four curated query chips
   await expect(page.getByRole("link", { name: /Container App stdout/i })).toBeVisible();
   await expect(page.getByRole("link", { name: /Container App errors/i })).toBeVisible();

@@ -86,7 +86,7 @@ export async function Telemetry({ searchParams }: { searchParams: SearchParams }
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head">
           <span className="panel-title">Signal volume</span>
-          <span className="muted" style={{ fontSize: 11, fontFamily: "var(--font-mono)" }}>
+          <span className="muted" style={{ fontSize: 12, fontFamily: "var(--font-mono)" }}>
             {nf(total)} signals · {sp.bucket === "day" ? "daily" : "hourly"} buckets
           </span>
           <div className="spacer" />
@@ -164,7 +164,7 @@ export async function Telemetry({ searchParams }: { searchParams: SearchParams }
           <div className="panel-head">
             <span className="panel-title">By kind</span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               {kindBars.length} kinds
             </span>
           </div>
@@ -176,7 +176,7 @@ export async function Telemetry({ searchParams }: { searchParams: SearchParams }
           <div className="panel-head">
             <span className="panel-title">By category</span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               {catBars.length} categories
             </span>
           </div>
@@ -195,7 +195,7 @@ export async function Telemetry({ searchParams }: { searchParams: SearchParams }
               <Icon name="shieldcheck" size={11} /> trust signals
             </span>
             <div className="spacer" />
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               recent
             </span>
           </div>
@@ -210,7 +210,7 @@ export async function Telemetry({ searchParams }: { searchParams: SearchParams }
                   <span className="ic-l">{it.label}</span>
                 </div>
               ))}
-              <span className="muted" style={{ fontSize: 11, marginLeft: 4 }}>
+              <span className="muted" style={{ fontSize: 12, marginLeft: 4 }}>
                 <Icon name="info" size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
                 rejections enforce consent, quota &amp; cardinality before write · scrubs are applied at the
                 adapter boundary
@@ -225,7 +225,7 @@ export async function Telemetry({ searchParams }: { searchParams: SearchParams }
         <div className="panel-head">
           <span className="panel-title">Chip &amp; color key</span>
           <div className="spacer" />
-          <span className="muted" style={{ fontSize: 11 }}>
+          <span className="muted" style={{ fontSize: 12 }}>
             one visual language for every enum
           </span>
         </div>

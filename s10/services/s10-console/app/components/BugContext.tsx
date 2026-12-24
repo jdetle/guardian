@@ -6,6 +6,7 @@
    ============================================================================ */
 "use client";
 
+import { Ago } from "@/app/components/Ago";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -17,7 +18,7 @@ import { JsonBlock } from "@/app/components/json";
 import { Icon } from "@/app/components/Icon";
 import { StatTile } from "@/app/components/screen-bits";
 import { buildAgentBrief } from "@/lib/agent-brief";
-import { absTime, nf, relTime } from "@/lib/enums";
+import { nf, } from "@/lib/enums";
 
 type Frame = {
   fn?: string;
@@ -322,7 +323,7 @@ function BugfixPromptButton({ bug }: { bug: BugView }) {
     <button
       type="button"
       className="ctl"
-      style={{ fontSize: 11 }}
+      style={{ fontSize: 12 }}
       onClick={() => copy(buildBugfixPrompt(bug))}
     >
       <Icon name={copied ? "check" : "copy"} size={11} />
@@ -368,14 +369,13 @@ export function BugContext({
   });
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
+    <div className="page fade-in">
       <div className="row" style={{ gap: 10, marginBottom: 4 }}>
         {backHref ? (
           <Link href={backHref} className="muted row" style={{ gap: 4, fontSize: 12 }}>
             <Icon name="chevron" size={11} />All bugs
           </Link>
         ) : null}
-        <div className="eyebrow">Bug context</div>
         <Chip type="severity" value={bug.severity} />
         {bug.handled === false ? (
           <span className="chip" style={{ ["--chip-c" as string]: "var(--c-clay)" }}>
@@ -385,7 +385,7 @@ export function BugContext({
         <div style={{ flex: 1 }} />
         <BugfixPromptButton bug={bug} />
       </div>
-      <h1 className="page-h1 mono" style={{ fontSize: 20, fontWeight: 600 }}>
+      <h1 className="page-h1 mono" style={{ fontSize: 20 }}>
         {bug.message}
       </h1>
 
@@ -411,7 +411,7 @@ export function BugContext({
           </span>
         ) : null}
         <span className="chip" style={{ ["--chip-c" as string]: "var(--c-slate)" }}>
-          <Icon name="clock" size={11} />{relTime(bug.occurredAt)}
+          <Icon name="clock" size={11} /><Ago ms={bug.occurredAt} />
         </span>
         {bug.route ? (
           <span className="chip" style={{ ["--chip-c" as string]: "var(--c-iris)" }}>
@@ -437,7 +437,6 @@ export function BugContext({
           icon="bug"
           value={bug.count24h != null ? nf(bug.count24h) : "—"}
           sub={<span className="muted">occurrences</span>}
-          accent="var(--c-clay)"
         />
         <StatTile
           label="Users affected"
@@ -448,8 +447,8 @@ export function BugContext({
         <StatTile
           label="First seen"
           icon="clock"
-          value={relTime(bug.occurredAt)}
-          sub={<span className="muted">{absTime(bug.occurredAt)}</span>}
+          value={<Ago ms={bug.occurredAt} />}
+          sub={<span className="muted"><Ago ms={bug.occurredAt} clock /></span>}
         />
         <StatTile
           label="Correlation"
@@ -489,7 +488,7 @@ export function BugContext({
               <div className="panel" style={{ overflow: "hidden" }}>
                 <div className="panel-head">
                   <span className="panel-title">Stack trace</span>
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
                     {bug.stack.length} frames · {bug.stack.filter((f) => f.app).length} in-app
                   </span>
                   <div className="spacer" />
@@ -511,11 +510,11 @@ export function BugContext({
               <div className="panel" style={{ overflow: "hidden" }}>
                 <div className="panel-head">
                   <span className="panel-title">DOM snapshot</span>
-                  <span className="muted" style={{ fontSize: 11, fontFamily: "var(--font-mono)" }}>
+                  <span className="muted" style={{ fontSize: 12, fontFamily: "var(--font-mono)" }}>
                     {bug.dom.node_count ?? "?"} nodes
                   </span>
                   <div className="spacer" />
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
                     at crash time
                   </span>
                 </div>
@@ -553,7 +552,7 @@ export function BugContext({
               <div className="panel" style={{ overflow: "hidden" }}>
                 <div className="panel-head">
                   <span className="panel-title">Breadcrumb timeline</span>
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
                     {bug.breadcrumbs.length} events → error
                   </span>
                 </div>

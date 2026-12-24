@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from "react";
 
+import { LoginFrame } from "./LoginFrame";
 import { pollSignIn, startSignIn } from "@/app/actions/auth";
 
 type Phase =
@@ -57,44 +58,35 @@ export default function LoginPage() {
   }, [poll]);
 
   return (
-    <div className="login-wrap">
-      <div className="login-card">
-        <h1>s10 console</h1>
-        <p className="muted" style={{ fontSize: 13 }}>
-          Admin &amp; user console for the s10 analytics substrate.
-        </p>
-        <div className="panel">
-          <h3>Sign in with Azure</h3>
-        <p className="muted">
-          This console authenticates with Microsoft Entra using the device-code flow —
-          the same flow as <code>az login --use-device-code</code>.
-        </p>
-
-        {phase.kind === "idle" && <button onClick={start}>Start sign-in</button>}
-        {phase.kind === "starting" && <p className="muted">Requesting a device code…</p>}
-
-        {phase.kind === "awaiting" && (
-          <div>
+    <LoginFrame>
+      <div className="panel" aria-live="polite">
+        {phase.kind === "idle" || phase.kind === "starting" ? (
+          <>
+            <p>You get a short code, and type it on Microsoft’s own page. This console never sees your password.</p>
+            <button onClick={start} disabled={phase.kind === "starting"}>
+              {phase.kind === "starting" ? "Getting your code…" : "Start sign-in"}
+            </button>
+            <p className="muted" style={{ margin: "14px 0 0", fontSize: 13 }}>
+              This is the Microsoft Entra device-code flow, the same as <code>az login --use-device-code</code>.
+            </p>
+          </>
+        ) : null}
+        {phase.kind === "awaiting" ? (
+          <>
             <p>
-              Open{" "}
-              <a href={phase.verificationUri} target="_blank" rel="noreferrer">
-                {phase.verificationUri}
-              </a>{" "}
-              and enter this code:
+              Open <a href={phase.verificationUri} target="_blank" rel="noreferrer">{phase.verificationUri}</a> and enter this code:
             </p>
             <p className="devicecode code">{phase.userCode}</p>
-            <p className="muted">Waiting for you to finish in the browser…</p>
-          </div>
-        )}
-
-          {phase.kind === "error" && (
-            <div>
-              <p style={{ color: "var(--danger)" }}>{phase.message}</p>
-              <button onClick={start}>Try again</button>
-            </div>
-          )}
-        </div>
+            <p className="muted" style={{ margin: 0 }}>Waiting for you to finish there. This page then opens by itself.</p>
+          </>
+        ) : null}
+        {phase.kind === "error" ? (
+          <>
+            <p className="bad" role="alert">{phase.message}</p>
+            <button onClick={start}>Try again</button>
+          </>
+        ) : null}
       </div>
-    </div>
+    </LoginFrame>
   );
 }

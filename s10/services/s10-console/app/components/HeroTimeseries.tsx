@@ -14,7 +14,7 @@ export function HeroTimeseries({
   points: { t: number; count: number }[];
   bucket: "hour" | "day";
 }) {
-  const series: Series[] = [{ key: "signals", label: "signals", c: "var(--c-mustard)" }];
+  const series: Series[] = [{ key: "signals", label: "signals", c: "var(--c-olive)" }];
   const [vis, setVis] = useState<Record<string, boolean>>({ signals: true });
   const data: Point[] = points.map((p) => ({ t: p.t, signals: p.count }));
   return (

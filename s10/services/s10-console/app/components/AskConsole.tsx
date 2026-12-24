@@ -7,6 +7,7 @@
    ============================================================================ */
 "use client";
 
+import { PageHead } from "@/app/components/PageHead";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -124,27 +125,19 @@ export function AskConsole({
   })();
 
   return (
-    <div className="page fade-in" style={{ maxWidth: 1180 }}>
-      <div className="eyebrow">Ask · constrained query → visualization</div>
-      <h1 className="page-h1">Ask</h1>
-      <nav className="site-nav">{[["Top pages","paths"],["Referring domains","refs"],["Landing pages and goal conversions","landing"]].map(([label,id])=><Link key={id} href={"/analytics?"+new URLSearchParams({...scope,win})+"#"+id}>{label} →</Link>)}</nav>
-      <p className="page-lede">
-        Pick a query template; s10 runs it within your role scope and auto-selects a chart from a
-        fixed vocabulary based on the result shape. Free-form text never runs against the admin key —
-        it only filters the safe templates below.
-      </p>
-      <div className="panel" style={{ marginBottom: 16, padding: "12px 14px" }}>
-        <p style={{ margin: 0, fontSize: 13 }}>
-          Natural-language analysis (Sonnet, tool-gated) lives on{" "}
-          <Link href={signalsAskHref}>Signals Explorer</Link> — operator scope, optional{" "}
-          <span className="mono">?beta=1</span>. This page stays template-only for audit-safe demos.
-        </p>
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Ask"
+        how={<>Each question is a fixed query that runs with your role. What you type here only filters the list, and is never sent as a query.</>}
+      >
+        Pick a question. The chart fits the answer, and you can pin it to your board. To ask in your own words, use the Ask panel on <Link href={signalsAskHref}>Signals</Link>.
+      </PageHead>
+      <nav className="row wrap" aria-label="Common questions" style={{ gap: 8 }}>{[["Top pages","paths"],["Referring domains","refs"],["Landing pages and goal conversions","landing"]].map(([label,id])=><Link key={id} className="ctl" href={"/analytics?"+new URLSearchParams({...scope,win})+"#"+id}>{label}</Link>)}</nav>
 
       <div className="ask-prompt" style={{ margin: "16px 0 10px" }}>
-        <Icon name="ask" size={18} style={{ color: "var(--mustard)" }} />
+        <Icon name="ask" size={18} style={{ color: "var(--accent)" }} />
         <input
-          placeholder="Filter templates…"
+          placeholder="Filter the questions" aria-label="Filter the questions"
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
@@ -156,8 +149,8 @@ export function AskConsole({
       </div>
 
       <div className="row wrap" style={{ gap: 7, marginBottom: 18 }}>
-        <span className="muted" style={{ fontSize: 11, marginRight: 2 }}>
-          templates
+        <span className="muted" style={{ fontSize: 12, marginRight: 2 }}>
+          Questions
         </span>
         {filtered.map((t) => (
           <button
@@ -169,8 +162,8 @@ export function AskConsole({
           </button>
         ))}
         {filtered.length === 0 ? (
-          <span className="muted" style={{ fontSize: 11 }}>
-            no matching template
+          <span className="muted" style={{ fontSize: 12 }}>
+            No question matches
           </span>
         ) : null}
       </div>
@@ -179,7 +172,7 @@ export function AskConsole({
         <div className="panel">
           <EmptyState
             glyph="ask"
-            title="Pick a template to begin"
+            title="Pick a question to begin"
             hint="Results render as an area chart, a bar chart, or a stat tile — whichever fits the answer shape."
           />
         </div>
@@ -235,12 +228,12 @@ export function AskConsole({
 
       <div className="row between" style={{ alignItems: "flex-end", margin: "26px 0 10px" }}>
         <div>
-          <div className="eyebrow">Personal dashboard</div>
+          
           <div style={{ fontFamily: "var(--font-display)", fontWeight: 650, fontSize: 16 }}>
             Pinned board
           </div>
         </div>
-        <span className="muted" style={{ fontSize: 11 }}>
+        <span className="muted" style={{ fontSize: 12 }}>
           {pinned.length === 0
             ? "pin a result to start"
             : `${pinned.length} tile${pinned.length > 1 ? "s" : ""}`}

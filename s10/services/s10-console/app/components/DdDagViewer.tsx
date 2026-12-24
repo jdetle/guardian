@@ -88,7 +88,6 @@ export function DdDagViewer() {
 
   return (
     <div className="page fade-in">
-      <div className="eyebrow">Tools</div>
       <h1 className="page-h1">Decomposition DAG</h1>
       <p className="page-lede">
         Render the DAG a <code>/dd</code> run emits. Columns are dependency layers, ribbon width
@@ -121,11 +120,11 @@ export function DdDagViewer() {
               border: "1px solid var(--line)",
               borderRadius: "var(--radius-sm)",
               padding: 10,
-              fontSize: 11.5,
+              fontSize: 12,
             }}
           />
           {parsed && !parsed.ok ? (
-            <div className="mono" style={{ color: "var(--bad)", fontSize: 11.5, marginTop: 8 }}>
+            <div className="mono" style={{ color: "var(--bad)", fontSize: 12, marginTop: 8 }}>
               {parsed.error}
             </div>
           ) : null}
@@ -204,10 +203,10 @@ export function DdDagViewer() {
                       background: n.id === selected ? "var(--surface-3)" : "transparent",
                     }}
                   >
-                    <span className="mono" style={{ color: "var(--muted-ink)", fontSize: 10.5 }}>
+                    <span className="mono" style={{ color: "var(--muted-ink)", fontSize: 12 }}>
                       L{layers[n.id] ?? 0}
                     </span>
-                    <span className="mono" style={{ fontSize: 11 }}>
+                    <span className="mono" style={{ fontSize: 12 }}>
                       {n.id}
                     </span>
                     <span
@@ -231,18 +230,18 @@ export function DdDagViewer() {
                 <div className="panel-pad" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <div style={{ fontSize: 13 }}>{selectedNode.label}</div>
                   {selectedNode.parents.length > 0 ? (
-                    <div className="mono" style={{ fontSize: 11, color: "var(--muted-ink)" }}>
+                    <div className="mono" style={{ fontSize: 12, color: "var(--muted-ink)" }}>
                       parents: {selectedNode.parents.join(", ")}
                     </div>
                   ) : (
-                    <div className="mono" style={{ fontSize: 11, color: "var(--muted-ink)" }}>
+                    <div className="mono" style={{ fontSize: 12, color: "var(--muted-ink)" }}>
                       root node
                     </div>
                   )}
                   {SMART_ROWS.map(({ key, label }) =>
                     selectedNode.smart?.[key] ? (
                       <div key={key} style={{ fontSize: 12 }}>
-                        <span className="mono" style={{ color: "var(--muted-ink)", fontSize: 10.5 }}>
+                        <span className="mono" style={{ color: "var(--muted-ink)", fontSize: 12 }}>
                           {label}
                         </span>
                         <div>{selectedNode.smart[key]}</div>

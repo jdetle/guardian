@@ -265,6 +265,48 @@ async function handle(req: Request): Promise<Response> {
     return json({ groups: aggregate(p, body), group_by: body.group_by });
   }
 
+  if (path === "/v1/site-report" && req.method === "GET") {
+    // A small copy of the real report: it counts pages by path, referrer and
+    // section, and buckets them into a trend. It classifies nothing as a bot.
+    const tenant = p.role === "operator" ? url.searchParams.get("tenant_id") : p.tenant;
+    if (!tenant) return json({ error: "tenant_required" }, 400);
+    const from = Number(url.searchParams.get("from_ms"));
+    const to = Number(url.searchParams.get("to_ms"));
+    const goal = url.searchParams.get("goal") ?? "";
+    const inWindow = corpus.envelopes.filter((e) =>
+      e.tenant_id === tenant && e.ingested_at_ms >= from && e.ingested_at_ms < to);
+    const pages = inWindow.filter((e) => e.kind === "page");
+    const who = (e: (typeof pages)[number]) => {
+      const id = e.envelope as { anonymous_id?: string; distinct_id?: string };
+      return id.anonymous_id ?? id.distinct_id;
+    };
+    const context = (e: (typeof pages)[number], key: string) =>
+      String((e.envelope.context as Record<string, unknown> | undefined)?.[key] ?? "");
+    const tally = (keys: string[]) => {
+      const counts = new Map<string, number>();
+      for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+      return [...counts].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count);
+    };
+    const ids = new Set(pages.map(who).filter(Boolean)).size;
+    const bugs = inWindow.filter((e) => e.kind === "bug");
+    const paths = tally(pages.map((e) => context(e, "pathname") || "/"));
+    const events = inWindow.filter((e) => e.kind === "event");
+    return json({ data: {
+      pages: pages.length, ids, identified: pages.filter(who).length, navigation: 0,
+      vitals: inWindow.filter((e) => e.kind === "metric").length,
+      issues: bugs.length, affected: new Set(bugs.map(who).filter(Boolean)).size,
+      goals: goal ? events.filter((e) => e.name === goal).length : 0,
+      last: Math.max(0, ...pages.map((e) => e.ingested_at_ms)),
+      sessions: ids, converted: 0, sessionGoals: 0,
+      currentPages: pages.length, currentIdentified: pages.filter(who).length,
+      paths, landing: paths,
+      refs: tally(pages.map((e) => context(e, "referrer") || "Direct")),
+      segments: [{ key: "Content", count: pages.length }],
+      trend: tally(pages.map((e) => String(Math.min(13, Math.floor(((e.ingested_at_ms - from) / (to - from)) * 14))))),
+      traffic: { likely: { pages: pages.length, ids, sessions: ids } },
+    } });
+  }
+
   if (path === "/v1/breakdown" && req.method === "GET") {
     // Mirror the real handler: operators pin tenant_id; scoped roles are forced
     // to their own tenant. Group within that tenant by a static column or a

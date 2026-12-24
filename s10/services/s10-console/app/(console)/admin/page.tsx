@@ -1,3 +1,4 @@
+import { PageHead } from "@/app/components/PageHead";
 import {Telemetry} from "@/app/components/Telemetry";
 import {Probes} from "@/app/components/Probes";
 import {Suspense} from "react";
@@ -69,23 +70,18 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
   const ruleCount = new Set(scrubs.map((s) => s.rule_label)).size;
 
   return (
-    <div className="page page-wide fade-in" style={{ maxWidth: 1500 }}>
-      <div className="row between" style={{ alignItems: "flex-end", marginBottom: 16 }}>
-        <div>
-          <div className="eyebrow">Operations · {operator ? "operator scope" : "restricted"}</div>
-          <h1 className="page-h1">Admin</h1>
-          <nav className="site-nav"><a href={`/admin?telemetry=1&tenant=${encodeURIComponent(sp.tenant)}&role=${sp.role}&win=${sp.win}`}>Signal volume</a>
-          <a href="/states">Data states</a><a href="/dag">Decomposition DAG</a><a href={"/roadmap?"+new URLSearchParams({tenant:sp.tenant,win:sp.win,role:sp.role})}>Signal coverage</a></nav>
-          {operator&&<details><summary>Analytics endpoint status</summary><Suspense fallback="Checking endpoints…"><Probes sp={sp}/></Suspense></details>}
-          <p className="page-lede">
-            Cross-tenant operational data — counts, integrity rejections, and the PII-scrub audit.
-          </p>
-        </div>
-        <span className={"role-badge role-" + sp.role}>
-          <span className="role-dot" />
-          {ROLES[sp.role].label}
-        </span>
-      </div>
+    <div className="page fade-in">
+      <PageHead
+        title="Admin"
+        side={<>
+          <a className="ctl" href={`/admin?telemetry=1&tenant=${encodeURIComponent(sp.tenant)}&role=${sp.role}&win=${sp.win}`}>Signal volume</a>
+          <a className="ctl" href="/states">Data states</a>
+          <a className="ctl" href="/dag">Work graph</a>
+        </>}
+      >
+        Is s10 itself healthy: what arrived, what was turned away, and what personal data was removed.
+      </PageHead>
+      {operator ? <details className="how" style={{ margin: "-8px 0 18px" }}><summary>Check every query address</summary><Suspense fallback="Checking…"><Probes sp={sp}/></Suspense></details> : null}
 
       {/* health */}
       <div className="grid" style={{ gridTemplateColumns: "repeat(4,1fr)", marginBottom: 14 }}>
@@ -106,14 +102,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
           icon="alert"
           value={operator ? nf(rejections.length) : "—"}
           sub={<span className="muted">{operator ? `${reasonCount} reasons` : "operator only"}</span>}
-          accent="var(--c-terracotta)"
         />
         <StatTile
           label="Scrub hits"
           icon="shieldcheck"
           value={operator ? nfShort(scrubHits) : "—"}
           sub={<span className="muted">{operator ? `${ruleCount} rules` : "operator only"}</span>}
-          accent="var(--c-sage)"
         />
       </div>
 
@@ -126,7 +120,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
               <Icon name="lock" size={10} />operator only
             </span>
           ) : (
-            <span className="muted" style={{ fontSize: 11 }}>
+            <span className="muted" style={{ fontSize: 12 }}>
               {tenants.length} tenants
             </span>
           )}
@@ -161,14 +155,14 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                         <span className="who-av" style={{ width: 18, height: 18 }} />
                         <span>
                           <a href={"/analytics?"+new URLSearchParams({tenant:t.tenant_id,win:sp.win,role:sp.role})}>{tenantName(t.tenant_id)} · tracking coverage →</a>{" "}
-                          <span className="mono muted" style={{ fontSize: 10.5 }}>
+                          <span className="mono muted" style={{ fontSize: 12 }}>
                             {t.tenant_id}
                           </span>
                         </span>
                       </div>
                     </td>
                     <td className="num">{nf(t.count)}</td>
-                    <td className="muted nowrap" style={{ fontSize: 11.5 }}>
+                    <td className="muted nowrap" style={{ fontSize: 12 }}>
                       {relTime(t.first_seen_ms)}
                     </td>
                     <td className="nowrap">
@@ -189,7 +183,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                           c={live ? "var(--olive)" : "var(--muted-ink)"}
                         />
                       ) : (
-                        <span className="muted" style={{ fontSize: 11 }}>
+                        <span className="muted" style={{ fontSize: 12 }}>
                           —
                         </span>
                       )}
@@ -208,7 +202,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
           <div className="panel" style={{ overflow: "hidden" }}>
             <div className="panel-head">
               <span className="panel-title">Rejections log</span>
-              <span className="muted" style={{ fontSize: 11 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
                 consent · quota · cardinality
               </span>
             </div>
@@ -228,16 +222,16 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                 <tbody>
                   {rejections.slice(0, 50).map((r, i) => (
                     <tr key={i} style={{ cursor: "default" }}>
-                      <td className="muted nowrap mono" style={{ fontSize: 11 }}>
+                      <td className="muted nowrap mono" style={{ fontSize: 12 }}>
                         {relTime(r.rejected_at_ms)}
                       </td>
-                      <td className="mono" style={{ fontSize: 11 }}>
+                      <td className="mono" style={{ fontSize: 12 }}>
                         {r.tenant_id}
                       </td>
                       <td>
                         <Chip type="kind" value={r.kind} size="sm" />
                       </td>
-                      <td className="mono" style={{ fontSize: 11 }}>
+                      <td className="mono" style={{ fontSize: 12 }}>
                         {r.name}
                       </td>
                       <td>{reasonChip(r.reason)}</td>
@@ -272,10 +266,10 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                 <tbody>
                   {scrubs.slice(0, 50).map((s, i) => (
                     <tr key={i} style={{ cursor: "default" }}>
-                      <td className="muted nowrap mono" style={{ fontSize: 11 }}>
+                      <td className="muted nowrap mono" style={{ fontSize: 12 }}>
                         {relTime(s.occurred_at_ms)}
                       </td>
-                      <td className="mono" style={{ fontSize: 11 }}>
+                      <td className="mono" style={{ fontSize: 12 }}>
                         {s.tenant_id}
                       </td>
                       <td>
