@@ -1,5 +1,6 @@
-//! Convert OTLP/HTTP trace exports to native, queryable spans. Free-form
-//! attributes, events, links and status messages are deliberately omitted.
+//! Keep each OTLP/HTTP trace export whole, then convert it to native,
+//! queryable spans. The spans deliberately omit free-form attributes, events,
+//! links and status messages. The whole export keeps them, unscrubbed.
 use crate::AppState;
 use axum::{
     body::Bytes,
@@ -21,6 +22,20 @@ use sha2::{Digest, Sha256};
 
 fn valid_id(id: &[u8], len: usize) -> bool {
     id.len() == len && id.iter().any(|b| *b != 0)
+}
+
+/// The same export always gets the same ID, so a client that retries does not
+/// store it twice.
+fn export_id(tenant: &str, body: &[u8]) -> String {
+    let hash = Sha256::new()
+        .chain_update("otlp-export")
+        .chain_update(tenant)
+        .chain_update([0])
+        .chain_update(body)
+        .finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    s10_schema::ulid::Ulid::from_bytes(bytes).to_string()
 }
 
 fn project(span: Span, resource: &Value, tenant: &str) -> Option<Value> {
@@ -74,6 +89,12 @@ pub async fn traces(state: State<AppState>, headers: HeaderMap, body: Bytes) -> 
     else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    // Before decoding, so an export we cannot read is still kept.
+    let id = export_id(tenant, &body);
+    if let Err(error) = crate::handlers::keep_otlp(&state, tenant, &id, &headers, &body).await {
+        // OTLP clients retry a 503 but give up on a 500.
+        return (StatusCode::SERVICE_UNAVAILABLE, error).into_response();
+    }
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

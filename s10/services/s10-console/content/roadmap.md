@@ -8,5 +8,5 @@
 ## Integration limits
 
 - Release file uploads and source map resolution are unavailable. Retain build artifacts separately.
-- OTLP metrics and logs are stored in encoded form. Browser replay has no built-in player.
+- OTLP metrics, logs and whole trace exports are stored in encoded form. Browser replay has no built-in player.
 - Signal coverage checks ingestion time. A quiet day alone cannot establish an outage.
