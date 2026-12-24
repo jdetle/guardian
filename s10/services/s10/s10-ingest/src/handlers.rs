@@ -513,6 +513,55 @@ pub async fn sentry_envelope(
     )
 }
 
+/// Keep one OTLP export exactly as it arrived, under the ID the caller chose.
+/// Nothing is scrubbed: a trace can hold prompt text.
+pub(crate) async fn keep_otlp(
+    state: &AppState,
+    tenant_id: &str,
+    signal_id: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<(), &'static str> {
+    let ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/x-protobuf");
+    let env_json = serde_json::to_string(&json!({
+        "content_type": ct,
+        "payload_b64": STANDARD.encode(body),
+        "byte_len": body.len(),
+    }))
+    .map_err(|e| {
+        tracing::error!(error = %e, "OTLP envelope JSON failed");
+        "serialize"
+    })?;
+    // One WAL segment per tenant. Keying by signal_id opened a new file for
+    // every request and never closed it, so the process ran out of file
+    // handles. The protobuf goes in base64 inside a JSON line so the file
+    // can be read back; raw bytes split on `\n` couldn't be.
+    let wal_line = json!({ "signal_id": signal_id, "otlp": &env_json }).to_string();
+    let wal_key = format!("otlp/{tenant_id}");
+    if let Err(e) = state.wal.append(&wal_key, wal_line.as_bytes()).await {
+        tracing::error!(error = %e, "WAL write failed for OTLP");
+        return Err("wal");
+    }
+    let row = RawEnvelopeRow {
+        tenant_id: tenant_id.to_string(),
+        ingested_at_ms: Utc::now().timestamp_millis(),
+        signal_id: signal_id.to_string(),
+        kind: "otlp".to_string(),
+        envelope: env_json,
+        source: "own".to_string(),
+        source_event_id: String::new(),
+        received_via: "sdk".to_string(),
+    };
+    if let Err(e) = state.store.insert_raw(&row).await {
+        tracing::warn!(error = %e, "store write failed for OTLP (WAL preserved)");
+    }
+    tracing::info!(tenant = %tenant_id, bytes = body.len(), signal_id = %signal_id, "OTLP ingest stored");
+    Ok(())
+}
+
 pub async fn otlp_ingest(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -524,56 +573,17 @@ pub async fn otlp_ingest(
             Json(json!({ "error": "unauthorized" })),
         );
     };
-    let ct = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/x-protobuf");
     let signal_id = Ulid::generate().to_string();
-    let env_json = match serde_json::to_string(&json!({
-        "content_type": ct,
-        "payload_b64": STANDARD.encode(&body),
-        "byte_len": body.len(),
-    })) {
-        Ok(j) => j,
-        Err(e) => {
-            tracing::error!(error = %e, "OTLP envelope JSON failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "serialize" })),
-            );
-        }
-    };
-    // One WAL segment per tenant. Keying by signal_id opened a new file for
-    // every request and never closed it, so the process ran out of file
-    // handles. The protobuf goes in base64 inside a JSON line so the file
-    // can be read back; raw bytes split on `\n` couldn't be.
-    let wal_line = json!({ "signal_id": signal_id, "otlp": &env_json }).to_string();
-    let wal_key = format!("otlp/{tenant_id}");
-    if let Err(e) = state.wal.append(&wal_key, wal_line.as_bytes()).await {
-        tracing::error!(error = %e, "WAL write failed for OTLP");
-        return (
+    match keep_otlp(&state, tenant_id, &signal_id, &headers, &body).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "accepted": 1, "signal_id": signal_id })),
+        ),
+        Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "wal" })),
-        );
+            Json(json!({ "error": error })),
+        ),
     }
-    let row = RawEnvelopeRow {
-        tenant_id: tenant_id.to_string(),
-        ingested_at_ms: Utc::now().timestamp_millis(),
-        signal_id: signal_id.clone(),
-        kind: "otlp".to_string(),
-        envelope: env_json,
-        source: "own".to_string(),
-        source_event_id: String::new(),
-        received_via: "sdk".to_string(),
-    };
-    if let Err(e) = state.store.insert_raw(&row).await {
-        tracing::warn!(error = %e, "store write failed for OTLP (WAL preserved)");
-    }
-    tracing::info!(tenant = %tenant_id, bytes = body.len(), signal_id = %signal_id, "OTLP ingest stored");
-    (
-        StatusCode::OK,
-        Json(json!({ "accepted": 1, "signal_id": signal_id })),
-    )
 }
 
 pub async fn query_stub() -> (StatusCode, Json<serde_json::Value>) {
