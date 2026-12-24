@@ -1,4 +1,5 @@
 import { EmptyState, ErrorState } from "@/app/components/charts";
+import { StartFeed } from "@/app/components/Guide";
 import { Chip } from "@/app/components/chips";
 import { Icon } from "@/app/components/Icon";
 import { JsonBlock } from "@/app/components/json";
@@ -159,8 +160,9 @@ export default async function LogSignalsPage({ searchParams }: { searchParams: S
         ) : logs.length === 0 ? (
           <EmptyState
             glyph="empty"
-            title="No log-kind signals in this window"
-            hint='Emit a signal with kind:"log", widen the time window, or pick a different tenant.'
+            title="No logs in this window"
+            hint={corr.traceId ? "No log carries this trace ID." : "Try a longer window in the top bar."}
+            action={corr.traceId ? undefined : <StartFeed id="logs" />}
           />
         ) : (
           <div style={{ maxHeight: "calc(100vh - 240px)", overflowY: "auto" }}>

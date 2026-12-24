@@ -1,6 +1,7 @@
 import {FlagMetrics} from "@/app/components/FlagMetrics";
 import { DataTable, EmptyState } from "@/app/components/charts";
 import { LatencyChart } from "@/app/components/LatencyChart";
+import { PickApp, StartFeed } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
 import { fetchMetricsAggregate, type MetricsRow, type Scope } from "@/lib/s10";
@@ -145,19 +146,13 @@ export default async function PerfPage({ searchParams }: { searchParams: SearchP
       {singleTenant && [routes,buckets,lcp,inp,cls,ttfb,fcp].includes(null)&&<p role="alert">Some performance queries failed. Coverage is incomplete.</p>}
       {singleTenant && <FlagMetrics scope={scope} range={range}/>}
       {!singleTenant ? (
-        <div className="panel panel-pad">
-          <EmptyState
-            glyph="filter"
-            title="Pick a tenant to see performance"
-            hint="APM metrics are scoped to one tenant. Choose a tenant in the top bar (operators default to all tenants)."
-          />
-        </div>
+        <PickApp scope={sp} path="/perf" title="Pick a tenant to see performance" />
       ) : (routes ?? []).length === 0 && (buckets ?? []).length === 0 && vitalRows.length === 0 ? (
         <div className="panel panel-pad">
           <EmptyState
             glyph="empty"
             title={buckets===null?"Request data unavailable":"No http.server.request spans in this window"}
-            hint="Instrument the service with the s10 HTTP layer (constant span name, templated http.route) and spans appear here."
+            action={buckets === null ? undefined : <StartFeed id="requests" />}
           />
         </div>
       ) : (

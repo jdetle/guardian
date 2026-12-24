@@ -2,6 +2,7 @@ import { goalFor } from "@/lib/siteGoals";
 import { isAction } from "@/lib/sites";
 import { EmptyState, Heatmap } from "@/app/components/charts";
 import { RetentionControls } from "@/app/components/RetentionControls";
+import { PickApp } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName } from "@/lib/enums";
 import { aggregateEnvelopes, fetchRetention, type RetentionMatrix, type Scope } from "@/lib/s10";
@@ -129,13 +130,7 @@ export default async function RetentionPage({ searchParams }: { searchParams: Se
       </div>
 
       {!singleTenant ? (
-        <div className="panel panel-pad">
-          <EmptyState
-            glyph="filter"
-            title="Pick a tenant to build cohorts"
-            hint="Retention is scoped to one tenant. Choose a tenant in the top bar (operators default to all tenants)."
-          />
-        </div>
+        <PickApp scope={sp} path="/retention" title="Pick a tenant to build cohorts" />
       ) : (
         <>
           <RetentionControls

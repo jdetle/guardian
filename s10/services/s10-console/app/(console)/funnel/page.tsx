@@ -3,6 +3,7 @@ import { isAction, prior } from "@/lib/sites";
 import { goalFor } from "@/lib/siteGoals";
 import { EmptyState } from "@/app/components/charts";
 import { FunnelControls } from "@/app/components/FunnelControls";
+import { PickApp } from "@/app/components/Guide";
 import { StatTile } from "@/app/components/screen-bits";
 import { nf, nfShort, resolveScope, tenantName, windowLabel } from "@/lib/enums";
 import { breakdown, funnel, type Scope } from "@/lib/s10";
@@ -118,13 +119,7 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
       </div>
 
       {!singleTenant ? (
-        <div className="panel panel-pad">
-          <EmptyState
-            glyph="filter"
-            title="Pick a tenant to build a funnel"
-            hint="A funnel is scoped to one tenant. Choose a tenant in the top bar (operators default to all tenants)."
-          />
-        </div>
+        <PickApp scope={sp} path="/funnel" title="Pick a tenant to build a funnel" />
       ) : (
         <>
           <details key={steps.join(",") + windowHours} open={!result || !start} className="funnel-editor">

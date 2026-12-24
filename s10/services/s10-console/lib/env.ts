@@ -40,6 +40,12 @@ export const s10ConsoleTenant = () => required("S10_CONSOLE_TENANT");
 export const s10IngestUrl = () => process.env.S10_INGEST_URL?.replace(/\/$/, "") ?? null;
 
 /**
+ * The ingest address people can reach, shown in the guide's example commands.
+ * S10_INGEST_URL may be an internal address, so it is never shown.
+ */
+export const s10PublicIngestUrl = () => process.env.S10_PUBLIC_INGEST_URL?.replace(/\/$/, "") || null;
+
+/**
  * Bearer key for s10-ingest. Format: `tenant:key` (the console sends as the
  * `s10-console` tenant). When unset, telemetry forwarding is silently skipped.
  */

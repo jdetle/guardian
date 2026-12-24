@@ -1,4 +1,5 @@
 import { ReusePreview } from "@/app/components/ReusePreview";
+import { StartFeed } from "@/app/components/Guide";
 import { Investigation } from "@/app/components/Investigation";
 import { BarChart, DataTable, EmptyState, ErrorState, type BarDatum } from "@/app/components/charts";
 import { AiOperationPanel } from "@/app/components/AiOperationPanel";
@@ -248,6 +249,17 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
         </>
       ) : (
         <>
+      {!spendPoints.length && !modelBars.length && !evalBars.length && !usageRows.length ? (
+        <div className="panel panel-pad">
+          <EmptyState
+            glyph="empty"
+            title="No AI usage in this window"
+            hint="Try a longer window in the top bar."
+            action={<StartFeed id="ai" />}
+          />
+        </div>
+      ) : (
+        <>
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head">
           <span className="panel-title">Daily spend</span>
@@ -300,6 +312,8 @@ export default async function LlmCostPage({ searchParams }: { searchParams: Sear
           )}
         </div>
       </div>
+        </>
+      )}
         </>
       )}
     </div>
