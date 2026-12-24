@@ -10,10 +10,12 @@ pub mod disk_targets;
 mod docker;
 mod history;
 mod hook_policy;
+mod s10_export;
 mod sampler;
 mod session_db;
 mod state;
 pub mod stats;
+pub mod usage;
 mod validation;
 pub mod zeno;
 
@@ -362,6 +364,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut last_tick = Instant::now();
     let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
+    let mut exporter = s10_export::Exporter::default();
+    exporter.apply(&watcher.config.s10);
 
     loop {
         thread::sleep(Duration::from_secs(watcher.config.sample_interval()));
@@ -370,6 +374,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let config_changed = watcher.poll();
         if config_changed {
             docker_client = docker_client_for(&watcher.config);
+            exporter.apply(&watcher.config.s10);
         }
         let config = &watcher.config;
         let escalate_samples = config.hysteresis.escalate();
@@ -389,11 +394,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
 
         // Account the time just slept to the level that was published during it.
         let day = stats::today_key();
-        stats.record(
-            &day,
-            prev_pressure,
-            last_tick.elapsed().as_secs_f64().min(max_tick_secs),
-        );
+        let tick_secs = last_tick.elapsed().as_secs_f64().min(max_tick_secs);
+        stats.record(&day, prev_pressure, tick_secs);
         last_tick = Instant::now();
 
         if SHUTDOWN.load(Ordering::SeqCst) {
@@ -419,6 +421,25 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let mem_total_gb = mem.as_ref().map(|m| m.total_gb()).unwrap_or(16.0);
         let swap_pct = swap.as_ref().map(|s| s.used_percent()).unwrap_or(0.0);
         let proc_ratio = procs.as_ref().map(|p| p.usage_ratio()).unwrap_or(0.0);
+
+        // The CPU figure covers the time just slept, so it belongs with the level held then.
+        stats.record_use(
+            &day,
+            prev_pressure,
+            cpu_pct,
+            tick_secs,
+            config.usage.idle_cpu_percent,
+        );
+        // Only real readings leave this machine, never the stand-in values above.
+        if let (Some(mem), Some(swap)) = (&mem, &swap) {
+            exporter.tick(s10_export::Tick {
+                cpu_percent: cpu_pct,
+                memory_available_gb: mem.available_gb(),
+                swap_used_percent: swap.used_percent(),
+                pressure: prev_pressure,
+                secs: tick_secs,
+            });
+        }
 
         let input = ClassifierInput {
             cpu_percent: cpu_pct,

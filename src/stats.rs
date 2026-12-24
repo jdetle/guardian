@@ -32,6 +32,9 @@ pub struct DayStats {
     /// Changes that ended at `critical`.
     #[serde(default)]
     pub critical_entries: u32,
+    /// Idle, useful and past redline (0.20+). Zero for days recorded by an older version.
+    #[serde(default, rename = "use")]
+    pub usage: crate::usage::Use,
 }
 
 impl DayStats {
@@ -131,6 +134,31 @@ impl PressureStats {
             PressureLevel::Strained => d.strained_secs += secs,
             PressureLevel::Critical => d.critical_secs += secs,
         }
+    }
+
+    pub(crate) fn record_use(
+        &mut self,
+        day: &str,
+        level: PressureLevel,
+        cpu_percent: f64,
+        secs: f64,
+        idle_below: f64,
+    ) {
+        let d = self.days.entry(day.to_string()).or_default();
+        d.usage.record(level, cpu_percent, secs, idle_below);
+    }
+
+    /// How the most recent `days` days were used (`guardian usage`).
+    pub fn render_use(&self, days: usize) -> String {
+        let mut recent: Vec<_> = self
+            .days
+            .iter()
+            .rev()
+            .take(days.max(1))
+            .map(|(day, d)| (day.as_str(), d.usage))
+            .collect();
+        recent.reverse();
+        crate::usage::render(&recent)
     }
 
     pub(crate) fn record_transition(&mut self, day: &str, to: PressureLevel) {
