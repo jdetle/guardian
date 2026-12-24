@@ -186,7 +186,7 @@ pub async fn site_report(
     }
     let step = match duration {
         ..=3_600_000 => 60,
-        ..=86_400_000 => 3600,
+        3_600_001..=86_400_000 => 3600,
         _ => 86400,
     };
     let data = state

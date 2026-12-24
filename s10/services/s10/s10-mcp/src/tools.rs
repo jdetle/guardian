@@ -1,6 +1,7 @@
-//! MCP tools — each maps to one s10-query admin endpoint, scoped by the
-//! session's active role. `switch_mode` lets a higher-privileged caller drop
-//! to a lower role; the tool set and the data access narrow to match.
+//! MCP tools. Each maps to one s10-query admin endpoint and runs as a role:
+//! the `mode` argument if the call has one, else (for older clients that
+//! still use sessions) the role chosen with `switch_mode`, else this
+//! server's `max_role`. Lower roles get fewer tools and redacted data.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,8 +9,8 @@ use std::sync::Arc;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerInfo,
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+    Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
 };
 use rmcp::schemars;
 use rmcp::service::RequestContext;
@@ -21,12 +22,29 @@ use tokio::sync::RwLock;
 use crate::client::S10Client;
 use crate::mode::{tools_for, ActiveMode, Mode};
 
-/// The MCP server handler. One instance per streamable-HTTP session, so the
-/// active mode is per-session state.
+tokio::task_local! {
+    /// The mode the current tool call runs as, set by `call_tool`.
+    static CALL_MODE: ActiveMode;
+}
+
+/// The mode for the tool call in progress.
+fn current_mode() -> ActiveMode {
+    CALL_MODE
+        .try_with(Clone::clone)
+        .expect("tools only run inside call_tool")
+}
+
+/// How long clients and gateways may cache `tools/list`. The list depends only
+/// on this server's configuration, so it's the same for every caller.
+const TOOL_LIST_TTL_MS: u64 = 60 * 60 * 1000;
+
+/// The MCP server handler.
 #[derive(Clone)]
 pub struct S10Mcp {
     client: Arc<S10Client>,
-    mode: Arc<RwLock<ActiveMode>>,
+    /// Default mode for older clients that use sessions and `switch_mode`.
+    /// Stateless (2026-07-28) clients pass `mode` on each call instead.
+    session_mode: Arc<RwLock<ActiveMode>>,
     /// The highest role this server's key may present.
     max_role: Mode,
 }
@@ -35,7 +53,7 @@ impl S10Mcp {
     pub fn new(client: Arc<S10Client>, max_role: Mode) -> Self {
         Self {
             client,
-            mode: Arc::new(RwLock::new(ActiveMode::new(max_role))),
+            session_mode: Arc::new(RwLock::new(ActiveMode::new(max_role))),
             max_role,
         }
     }
@@ -49,7 +67,7 @@ fn to_err(e: anyhow::Error) -> ErrorData {
 /// so the JSON is returned as pretty-printed text content.
 fn ok_json(value: Value) -> Result<CallToolResult, ErrorData> {
     let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-    Ok(CallToolResult::success(vec![Content::text(text)]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
 /// Filters shared by `query_signals` and `aggregate_signals`.
@@ -79,6 +97,13 @@ struct QuerySignalsParams {
     /// Sort by ingest time: "newest" (default) or "oldest".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<String>,
+    /// Optional mode handle from `switch_mode` (e.g. "viewer@rust-blog") to
+    /// run this call as a lower role. Omit to use this server's default role.
+    // Here so it shows in the tool's input schema; `call_tool` reads it from
+    // the raw arguments before the tool runs.
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -97,6 +122,13 @@ struct RecentBugsParams {
     /// Max bugs returned (1-1000, default 50).
     #[serde(default)]
     limit: Option<i64>,
+    /// Optional mode handle from `switch_mode` (e.g. "viewer@rust-blog") to
+    /// run this call as a lower role. Omit to use this server's default role.
+    // Here so it shows in the tool's input schema; `call_tool` reads it from
+    // the raw arguments before the tool runs.
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -110,6 +142,13 @@ struct GetBugContextParams {
     /// Max context signals to return (1-1000, default 100).
     #[serde(default)]
     limit: Option<i64>,
+    /// Optional mode handle from `switch_mode` (e.g. "viewer@rust-blog") to
+    /// run this call as a lower role. Omit to use this server's default role.
+    // Here so it shows in the tool's input schema; `call_tool` reads it from
+    // the raw arguments before the tool runs.
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -123,6 +162,24 @@ struct GetLogsParams {
     /// Tenant the signal belongs to. Required in operator mode.
     #[serde(default)]
     tenant_id: Option<String>,
+    /// Optional mode handle from `switch_mode` (e.g. "viewer@rust-blog") to
+    /// run this call as a lower role. Omit to use this server's default role.
+    // Here so it shows in the tool's input schema; `call_tool` reads it from
+    // the raw arguments before the tool runs.
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    mode: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+struct ListTenantsParams {
+    /// Optional mode handle from `switch_mode` (e.g. "viewer@rust-blog") to
+    /// run this call as a lower role. Omit to use this server's default role.
+    // Here so it shows in the tool's input schema; `call_tool` reads it from
+    // the raw arguments before the tool runs.
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -138,62 +195,30 @@ struct SwitchModeParams {
 
 #[tool_router]
 impl S10Mcp {
-    /// Switch the role this session acts as.
+    /// Get a mode handle for acting as a lower role.
     #[tool(
-        description = "Switch the active role. A higher-privileged key may drop to a lower role \
-                       (operator -> tenant_admin -> viewer) to preview that role's restricted \
-                       tool set and redacted data — the available tools change to match. \
-                       Switching from an operator key to tenant_admin or viewer requires a tenant."
+        description = "Get a mode handle for acting as a lower role (operator -> tenant_admin -> \
+                       viewer), to preview what that role can see. Pass the returned `mode` \
+                       string as the `mode` argument of later calls. Dropping from operator \
+                       to tenant_admin or viewer needs a tenant."
     )]
     async fn switch_mode(
         &self,
         Parameters(params): Parameters<SwitchModeParams>,
-        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let target = Mode::parse(&params.role).ok_or_else(|| {
+        let role = Mode::parse(&params.role).ok_or_else(|| {
             ErrorData::invalid_params(format!("unknown role: {}", params.role), None)
         })?;
-        if target.rank() > self.max_role.rank() {
-            return Err(ErrorData::invalid_params(
-                format!(
-                    "cannot switch to {} — this key's maximum role is {}",
-                    target.as_str(),
-                    self.max_role.as_str()
-                ),
-                None,
-            ));
-        }
-        let tenant = match target {
-            Mode::Operator => None,
-            Mode::TenantAdmin | Mode::Viewer => {
-                if self.max_role == Mode::Operator {
-                    Some(params.tenant.ok_or_else(|| {
-                        ErrorData::invalid_params(
-                            format!("switching to {} requires a `tenant`", target.as_str()),
-                            None,
-                        )
-                    })?)
-                } else {
-                    // A tenant-scoped key already pins the tenant server-side.
-                    params.tenant
-                }
-            }
-        };
-        {
-            let mut guard = self.mode.write().await;
-            *guard = ActiveMode {
-                role: target,
-                tenant,
-            };
-        }
-        // Tell the client its tool set just changed.
-        let _ = context.peer.notify_tool_list_changed().await;
-
-        let mode = self.mode.read().await.clone();
+        let mode = ActiveMode::resolve(role, params.tenant, self.max_role)
+            .map_err(|e| ErrorData::invalid_params(e, None))?;
+        // Older clients with a session also get it as their default from now on.
+        *self.session_mode.write().await = mode.clone();
         ok_json(json!({
+            "mode": mode.to_handle(),
             "active_role": mode.role.as_str(),
             "tenant": mode.tenant,
             "available_tools": tools_for(mode.role),
+            "how_to_use": "pass this `mode` value as the `mode` argument on later tool calls",
         }))
     }
 
@@ -202,8 +227,11 @@ impl S10Mcp {
         description = "List s10 tenants with signal counts over the trailing 24h \
                        (`count_window_ms` in the response) and first/last-seen timestamps."
     )]
-    async fn list_tenants(&self) -> Result<CallToolResult, ErrorData> {
-        let mode = self.mode.read().await.clone();
+    async fn list_tenants(
+        &self,
+        Parameters(_params): Parameters<ListTenantsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mode = current_mode();
         let value = self.client.admin_tenants(&mode).await.map_err(to_err)?;
         ok_json(value)
     }
@@ -217,7 +245,7 @@ impl S10Mcp {
         &self,
         Parameters(params): Parameters<QuerySignalsParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mode = self.mode.read().await.clone();
+        let mode = current_mode();
         let body = serde_json::to_value(&params).map_err(|e| to_err(e.into()))?;
         let value = self.client.admin_query(&mode, body).await.map_err(to_err)?;
         ok_json(value)
@@ -233,7 +261,7 @@ impl S10Mcp {
         &self,
         Parameters(params): Parameters<AggregateSignalsParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mode = self.mode.read().await.clone();
+        let mode = current_mode();
         let mut body = serde_json::to_value(&params.filters).map_err(|e| to_err(e.into()))?;
         body["group_by"] = json!(params.group_by);
         let value = self
@@ -250,7 +278,7 @@ impl S10Mcp {
         &self,
         Parameters(params): Parameters<RecentBugsParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mode = self.mode.read().await.clone();
+        let mode = current_mode();
         let mut body = json!({
             "kind": "bug",
             "order": "newest",
@@ -275,7 +303,7 @@ impl S10Mcp {
         &self,
         Parameters(params): Parameters<GetBugContextParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mode = self.mode.read().await.clone();
+        let mode = current_mode();
         // Caller-supplied; keep it between 0 and a day so the math below
         // can't overflow and a negative value can't flip the range.
         let window_ms = params.window_ms.unwrap_or(300_000).clamp(0, 86_400_000);
@@ -463,7 +491,7 @@ impl S10Mcp {
         &self,
         Parameters(params): Parameters<GetLogsParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let mode = self.mode.read().await.clone();
+        let mode = current_mode();
         let value = self
             .client
             .tenant_logs(
@@ -480,62 +508,68 @@ impl S10Mcp {
 
 #[tool_handler(router = Self::tool_router())]
 impl ServerHandler for S10Mcp {
-    fn get_info(&self) -> ServerInfo {
-        // ServerInfo is #[non_exhaustive], so it cannot be built with a struct
-        // literal from this crate — start from default and set the fields.
+    fn get_info(&self) -> ServerConfig {
+        // ServerConfig is #[non_exhaustive], so start from the default.
         #[allow(clippy::field_reassign_with_default)]
-        let mut info = ServerInfo::default();
-        info.capabilities = ServerCapabilities::builder()
-            .enable_tools()
-            .enable_tool_list_changed()
-            .build();
+        let mut info = ServerConfig::default();
+        info.server_info = Implementation::new("s10-mcp", env!("CARGO_PKG_VERSION"));
+        // The tool list never changes while the server runs.
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.instructions = Some(
-            "Query s10 analytics. Use switch_mode to drop to a lower role \
-             (tenant_admin, viewer) and preview its restricted tools and \
-             redacted data."
+            "Query s10 analytics. To see what a lower role sees, call switch_mode and \
+             pass the `mode` it returns on later calls."
                 .to_string(),
         );
         info
     }
 
-    /// Advertise only the tools the current role is allowed to use.
+    /// Every tool this server's highest role can use, in a fixed order. The
+    /// list doesn't depend on the caller (2026-07-28 forbids per-connection
+    /// lists); a call made in a lower `mode` is checked in `call_tool`.
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let role = self.mode.read().await.role;
-        let allowed = tools_for(role);
-        let tools = Self::tool_router()
+        let allowed = tools_for(self.max_role);
+        let mut tools: Vec<_> = Self::tool_router()
             .list_all()
             .into_iter()
             .filter(|t| allowed.contains(&t.name.as_ref()))
             .collect();
-        Ok(ListToolsResult {
-            tools,
-            next_cursor: None,
-            meta: None,
-        })
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut result = ListToolsResult::with_all_items(tools);
+        result.ttl_ms = Some(TOOL_LIST_TTL_MS);
+        result.cache_scope = Some(CacheScope::Public);
+        Ok(result)
     }
 
-    /// Reject tool calls that are not in the current role's tool set.
+    /// Work out the mode for this call, refuse tools that mode can't use, then
+    /// run the tool with the mode in scope.
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let role = self.mode.read().await.role;
+    ) -> Result<CallToolResponse, ErrorData> {
+        let requested = request
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("mode"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
+        let mode = match requested {
+            Some(handle) => ActiveMode::from_handle(handle, self.max_role)
+                .map_err(|e| ErrorData::invalid_params(e, None))?,
+            None => self.session_mode.read().await.clone(),
+        };
         let name = request.name.to_string();
-        if !tools_for(role).contains(&name.as_str()) {
+        if !tools_for(mode.role).contains(&name.as_str()) {
             return Err(ErrorData::invalid_request(
-                format!(
-                    "tool '{name}' is not available in {} mode — call switch_mode first",
-                    role.as_str()
-                ),
+                format!("tool '{name}' is not available as {}", mode.role.as_str()),
                 None,
             ));
         }
         let tcc = ToolCallContext::new(self, request, context);
-        Self::tool_router().call(tcc).await
+        CALL_MODE.scope(mode, Self::tool_router().call(tcc)).await
     }
 }
