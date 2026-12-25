@@ -406,6 +406,49 @@ These are limited so that a typo cannot freeze the level: at most 30 samples to 
 
 `state.json` → **`pressure_reasons`** lists what is driving the current level in plain words (`"swap 93% used"`, `"thermal pressure heavy"`); hooks append it to advisories, subagent denials and block messages as **`Why: …`**. While hysteresis is holding a level, the reasons shown are the ones that established that level.
 
+### How well the computer is used (`guardian usage`)
+
+```bash
+~/.guardian/guardian usage            # last 7 days
+~/.guardian/guardian usage --days 30
+```
+
+It puts every sampled second in one of three groups:
+
+- **Past redline:** pressure was `critical`. CPU alone never counts. A build that runs every core flat out on a cool Mac is good use.
+- **Idle:** pressure was `clear` and CPU use was under 10%. Change that with `idle_cpu_percent` in `[usage]`.
+- **Useful:** everything else.
+
+Then it says what to do: run fewer agents, or that there is room for more. Time when the Mac slept is left out. Days before version 0.20 have no usage figures.
+
+### Send usage to S10 (`[s10]`)
+
+Off by default. When it is on, `guardiand` sends one set of numbers a minute to your own [S10](s10/README.md) server, so you can see every computer in one place.
+
+```toml
+[s10]
+enabled = true
+url = "https://ingest.example.com"
+machine = "studio"        # optional; the host name when left out
+```
+
+Put an S10 ingest key in `~/.guardian/s10_ingest_key`, readable only by you:
+
+```bash
+(umask 077 && cat > ~/.guardian/s10_ingest_key)   # paste the key, press Return, then Control-D
+```
+
+| Name in S10 | What it is |
+|---|---|
+| `guardian.cpu_percent` | average over the minute |
+| `guardian.memory_available_gb` | lowest in the minute |
+| `guardian.swap_used_percent` | highest in the minute |
+| `guardian.pressure_seconds` | seconds at each `level`: `clear`, `strained`, `critical` |
+
+Each one carries the machine name, Guardian's version and the time. It never sends a process, folder, command, prompt or user name. A host name can hold your name, so set `machine` if you would rather not send it.
+
+Sending never slows monitoring down. If S10 does not answer, Guardian keeps the last hour in memory, tries less and less often, and drops the oldest minute first.
+
 ### Weekly report (`guardian-report`)
 
 `guardian stats` answers "how loaded was the machine". The report answers the next question: what were the agents doing at the time, and what did Guardian do about it?

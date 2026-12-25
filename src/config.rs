@@ -27,6 +27,10 @@ pub struct GuardianConfig {
     pub tool_gate: ToolGateConfig,
     #[serde(default)]
     pub hysteresis: HysteresisConfig,
+    #[serde(default)]
+    pub usage: crate::usage::UsageConfig,
+    #[serde(default)]
+    pub s10: crate::s10_export::S10Config,
 }
 
 impl Default for GuardianConfig {
@@ -44,6 +48,8 @@ impl Default for GuardianConfig {
             resource_budget: Default::default(),
             tool_gate: ToolGateConfig::default(),
             hysteresis: HysteresisConfig::default(),
+            usage: Default::default(),
+            s10: Default::default(),
         }
     }
 }
@@ -716,6 +722,7 @@ impl GuardianConfig {
             ("disk.warn_used_percent", self.disk.warn_used_percent),
             ("disk.critical_used_percent", self.disk.critical_used_percent),
             ("queue.idle_cpu_percent", self.queue.idle_cpu_percent),
+            ("usage.idle_cpu_percent", self.usage.idle_cpu_percent),
         ] {
             if !(0.0..=100.0).contains(&v) {
                 w.push(format!("{name} = {v} is not a percentage between 0 and 100"));
@@ -782,6 +789,8 @@ impl GuardianConfig {
                 w.push(format!("{name} = {r} is not a fraction between 0 and 1"));
             }
         }
+
+        w.extend(self.s10.problem());
 
         let h = &self.hysteresis;
         if h.exit_band.is_nan() || !(0.0..=0.5).contains(&h.exit_band) {

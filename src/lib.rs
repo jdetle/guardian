@@ -10,10 +10,12 @@ pub mod disk_targets;
 mod docker;
 mod history;
 mod hook_policy;
+mod s10_export;
 mod sampler;
 mod session_db;
 mod state;
 pub mod stats;
+pub mod usage;
 mod validation;
 pub mod work;
 pub mod zeno;
@@ -364,6 +366,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
     let mut keep_busy = work::KeepBusy::new();
+    let mut exporter = s10_export::Exporter::default();
+    exporter.apply(&watcher.config.s10);
 
     loop {
         thread::sleep(Duration::from_secs(watcher.config.sample_interval()));
@@ -372,6 +376,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let config_changed = watcher.poll();
         if config_changed {
             docker_client = docker_client_for(&watcher.config);
+            exporter.apply(&watcher.config.s10);
         }
         let config = &watcher.config;
         let escalate_samples = config.hysteresis.escalate();
@@ -418,6 +423,25 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let mem_total_gb = mem.as_ref().map(|m| m.total_gb()).unwrap_or(16.0);
         let swap_pct = swap.as_ref().map(|s| s.used_percent()).unwrap_or(0.0);
         let proc_ratio = procs.as_ref().map(|p| p.usage_ratio()).unwrap_or(0.0);
+
+        // The CPU figure covers the time just slept, so it belongs with the level held then.
+        stats.record_use(
+            &day,
+            prev_pressure,
+            cpu_pct,
+            tick_secs,
+            config.usage.idle_cpu_percent,
+        );
+        // Only real readings leave this machine, never the stand-in values above.
+        if let (Some(mem), Some(swap)) = (&mem, &swap) {
+            exporter.tick(s10_export::Tick {
+                cpu_percent: cpu_pct,
+                memory_available_gb: mem.available_gb(),
+                swap_used_percent: swap.used_percent(),
+                pressure: prev_pressure,
+                secs: tick_secs,
+            });
+        }
 
         let input = ClassifierInput {
             cpu_percent: cpu_pct,
@@ -537,7 +561,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let scan_minutes = if config.disk.enabled { config.disk.background_scan_minutes } else { 0 };
         disk_scan.tick(scan_minutes, pressure, &disk_state.level);
         let used = keep_busy.tick(&config.queue, pressure, cpu_pct, tick_secs);
-        stats.record_use(&day, used, tick_secs);
+        stats.record_agent_use(&day, used, tick_secs);
 
         let now = chrono::Utc::now().to_rfc3339();
         let mut guardian_state = GuardianState {

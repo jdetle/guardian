@@ -93,6 +93,12 @@ enum Commands {
         #[command(subcommand)]
         action: HooksAction,
     },
+    /// Show how well this computer is used: idle, useful and past redline, per day.
+    Usage {
+        /// How many of the most recent days to show.
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=30))]
+        days: u32,
+    },
     /// Show how much time was spent at each pressure level, per day.
     Stats {
         /// How many of the most recent days to show.
@@ -1382,6 +1388,10 @@ fn run(cli: Cli) -> Result<(), String> {
             HooksAction::Status { json } => hooks_status(json),
             HooksAction::Install { cursor, claude, codex, upgrade } => hooks_install(cursor, claude, codex, upgrade),
         },
+        Commands::Usage { days } => {
+            print!("{}", PressureStats::load().render_use(days as usize));
+            Ok(())
+        }
         Commands::Stats { days } => {
             print!("{}", PressureStats::load().render(days as usize));
             Ok(())
