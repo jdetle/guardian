@@ -11,6 +11,9 @@ use std::path::PathBuf;
 pub struct GuardianState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_budget: Option<crate::budget::Budget>,
+    /// Queued jobs and free time (`guardian work`). Absent in the state written at shutdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<crate::work::WorkState>,
     pub pressure: PressureLevel,
     /// Plain-language causes of the current sample's level (empty when clear).
     pub pressure_reasons: Vec<String>,
@@ -322,6 +325,7 @@ mod tests {
     fn fixture() -> GuardianState {
         GuardianState {
             resource_budget: None,
+            work: None,
             pressure: PressureLevel::Clear,
             pressure_reasons: Vec::new(),
             config_problems: Vec::new(),

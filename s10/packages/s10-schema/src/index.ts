@@ -145,9 +145,21 @@ export interface DomSnapshot {
   truncated: boolean;
 }
 
+/** One step of a stack. Leave out what the runtime did not give you. */
+export interface StackFrame {
+  path?: string;
+  function?: string;
+  line?: number;
+  column?: number;
+  /** `false` for library code. */
+  in_app?: boolean;
+}
+
 export interface BugInfo {
   fingerprint?: string;
   stack?: string;
+  /** The same stack, one entry per step, crash site first. */
+  frames?: StackFrame[];
   breadcrumbs?: Breadcrumb[];
   release?: string;
   dom_snapshot?: DomSnapshot;

@@ -178,10 +178,42 @@ fn sysctl_u64(name: &str) -> u64 {
 }
 
 fn run_cmd(program: &str, args: &[&str]) -> String {
-    std::process::Command::new(program)
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    // Platform metadata is optional. A stalled Docker engine must never
+    // prevent pressure sampling or idle detection from starting.
+    let Ok(mut child) = Command::new(program)
         .args(args)
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return "unknown".into();
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                return child.wait_with_output().ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_else(|| "unknown".into());
+            }
+            Ok(None) if started.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "unknown".into();
+            }
+        }
+    }
+}
+
+#[test]
+fn metadata_probes_are_bounded() {
+    assert_eq!(run_cmd("/bin/echo", &["arm64"]), "arm64");
+    assert_eq!(run_cmd("/bin/sleep", &["5"]), "unknown");
 }

@@ -1384,3 +1384,132 @@ async fn separates_automation_replays_and_uncertain_visits() {
     assert_eq!(single["traffic"]["unknown"]["pages"], 5);
     db.cleanup().await;
 }
+
+/// Real errors, stored the way ingest stores them, joined to their files.
+#[tokio::test]
+async fn errors_reach_the_files_they_passed_through() {
+    use s10_core::file_evidence::{build, Coverage, Release};
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let sha = "ab".repeat(20);
+    let bug = |id: &str, minutes: i64, uid: &str, extra: serde_json::Value| {
+        let mut env = json!({
+            "signal_id": id, "kind": "bug", "name": "Payment failed for a@b.example",
+            "resource": { "service_name": "shop" }, "identity": { "distinct_id": uid },
+            "bug": { "fingerprint": "f1", "release": "2.0.0",
+                     "stack": "Error\n at retry (/app/src/retry.js:9:1)" },
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            env[key] = value.clone();
+        }
+        row("acme", id, "bug", at(minutes), env)
+    };
+    let same = json!({});
+    let mut rows = vec![
+        // Before the window: this is when the issue began.
+        bug(
+            "old",
+            0,
+            "u1",
+            json!({ "bug": { "fingerprint": "f1", "release": "shop@1.0.0" } }),
+        ),
+        bug("a", 60, "u1", same.clone()),
+        bug("b", 61, "u1", same.clone()),
+        bug("c", 62, "u2", same.clone()),
+        // Structured frames win over the text.
+        bug(
+            "d",
+            63,
+            "u3",
+            json!({ "bug": {
+            "fingerprint": "f1", "release": "2.0.0", "stack": "Error\n at x (/app/src/wrong.js:1:1)",
+            "frames": [{ "path": "lib/x.js", "in_app": false }, { "path": "src/cart.js", "line": 3 }],
+        } }),
+        ),
+        // A bundle: counted, and not placed.
+        bug(
+            "e",
+            64,
+            "u4",
+            json!({ "bug": { "fingerprint": "f2",
+            "stack": "Error\n at t (https://x.example/_next/static/chunks/1.js:1:9)" } }),
+        ),
+        // Sentry sends no service. Its release carries the name.
+        bug(
+            "f",
+            65,
+            "u5",
+            json!({ "resource": null,
+            "attributes": { "sentry.release": format!("shop@{sha}") },
+            "bug": { "fingerprint": "f3", "release": format!("shop@{sha}"), "stack": "Error\nf@src/tax.py:4:0" } }),
+        ),
+        // Frames that are not frames fall back to the text.
+        bug(
+            "g",
+            66,
+            "u6",
+            json!({ "bug": { "fingerprint": "f4", "frames": "x", "stack": "Error\nf@src/tax.py:4:0" } }),
+        ),
+        bug(
+            "h",
+            67,
+            "u7",
+            json!({ "resource": { "service_name": "other" } }),
+        ),
+    ];
+    let mut foreign = bug("i", 68, "u8", same);
+    foreign.tenant_id = "rival".into();
+    rows.push(foreign);
+    for r in &rows {
+        db.store.insert_raw(r).await.unwrap();
+    }
+    let mut release = Release {
+        service: "shop".into(),
+        version: "1.0.0".into(),
+        commit_sha: "cd".repeat(20),
+        ..Default::default()
+    };
+    db.store.upsert_release("acme", &release).await.unwrap();
+    release.commit_sha = "ef".repeat(20);
+    db.store.upsert_release("acme", &release).await.unwrap();
+
+    let (from, to) = (at(30), at(120));
+    let read = db
+        .store
+        .file_evidence("acme", "shop", from, to)
+        .await
+        .unwrap();
+    let answer = build("shop", from, to, &read);
+    assert_eq!(
+        answer.coverage,
+        Coverage {
+            errors_total: 7,
+            errors_mapped: 6,
+            errors_without_commit: 6
+        }
+    );
+    let paths: Vec<_> = answer.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["src/cart.js", "src/retry.js", "src/tax.py"]);
+
+    let retry = &answer.files[1].issues[0];
+    assert_eq!((retry.occurrences, retry.users_affected), (3, 3));
+    assert_eq!((retry.first_seen_ms, retry.last_seen_ms), (at(0), at(62)));
+    assert_eq!(retry.first_release.as_deref(), Some("shop@1.0.0"));
+    assert_eq!(
+        retry.first_commit,
+        Some("ef".repeat(20)),
+        "the last record wins"
+    );
+    assert!(!retry.title.contains("a@b.example"), "{}", retry.title);
+    assert_eq!(answer.files[2].issues.len(), 2);
+    assert_eq!(answer.files[2].issues[1].first_commit, Some(sha));
+
+    let none = db
+        .store
+        .file_evidence("acme", "nobody", from, to)
+        .await
+        .unwrap();
+    assert!(build("nobody", from, to, &none).files.is_empty());
+    db.cleanup().await;
+}

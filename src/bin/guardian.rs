@@ -8,6 +8,7 @@ use guardian_daemon::config::{
 };
 use guardian_daemon::disk_targets;
 use guardian_daemon::stats::PressureStats;
+use guardian_daemon::work;
 use guardian_daemon::zeno::{self, apply_zeno, ZenoState};
 
 /// Longest snooze the hooks honor (`GUARDIAN_MAX_SNOOZE_SECS` in hooks/lib.sh).
@@ -79,12 +80,24 @@ enum Commands {
         #[command(subcommand)]
         action: BlockingAction,
     },
+    /// Keep this Mac busy: queue jobs for Claude Code, and let Guardian start them one at a
+    /// time while there is room and no agent is working. Off until you run `work on`.
+    Work {
+        #[command(subcommand)]
+        action: Option<WorkAction>,
+    },
     /// Guardian's hooks for Cursor, Claude Code and Codex: see whether each agent has
     /// them and whether they are this version's, and install or update them. The hooks are
     /// carried in this binary; no copy of the repository is needed.
     Hooks {
         #[command(subcommand)]
         action: HooksAction,
+    },
+    /// Show how well this computer is used: idle, useful and past redline, per day.
+    Usage {
+        /// How many of the most recent days to show.
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=30))]
+        days: u32,
     },
     /// Show how much time was spent at each pressure level, per day.
     Stats {
@@ -212,6 +225,66 @@ enum BlockingAction {
     Off,
     /// Say whether blocking is on, and what would be stopped if it is.
     Status,
+}
+
+#[derive(Subcommand)]
+enum WorkAction {
+    /// Run a trusted check on two trusted commits in separate worktrees. Prints JSON.
+    Compare {
+        #[arg(long)]
+        base: String,
+        #[arg(long, default_value="HEAD")]
+        head: String,
+        #[arg(long)]
+        claim: String,
+        /// Skip the idle wait for this invocation only.
+        #[arg(long)]
+        now: bool,
+        #[arg(long, default_value_t=3600)]
+        wait_seconds: u64,
+        #[arg(long, default_value_t=600)]
+        timeout_seconds: u64,
+        #[arg(last=true, required=true, num_args=1..)]
+        command: Vec<String>,
+    },
+    /// How busy this Mac has been today, what is running and what is waiting (the default).
+    Status,
+    /// Let Guardian start queued jobs by itself. Asks first; without a terminal to ask in,
+    /// it needs --yes.
+    On {
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Start no more jobs. One that is running carries on (see `work stop`).
+    Off,
+    /// Queue a job. The prompt is the rest of the line, or stdin when there is none.
+    Add {
+        /// The git repository to work in (default: this folder).
+        #[arg(long = "in", value_name = "FOLDER")]
+        folder: Option<PathBuf>,
+        #[arg(long)]
+        title: Option<String>,
+        prompt: Vec<String>,
+    },
+    /// The jobs that are waiting, running or failed.
+    List,
+    /// Take a job out of the queue.
+    Remove { id: String },
+    /// Let a job that failed run again.
+    Retry { id: String },
+    /// Stop the job that is running. What it wrote stays in its worktree.
+    Stop,
+    /// The latest finished jobs, with where each left its work.
+    Log {
+        #[arg(default_value_t = 10)]
+        count: usize,
+    },
+    /// Run the next job now and wait for it. This is what guardiand starts.
+    RunNext {
+        #[arg(long, hide = true)]
+        notify: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1015,6 +1088,163 @@ fn blocking(action: BlockingAction) -> Result<(), String> {
     Ok(())
 }
 
+fn hours(secs: f64) -> String {
+    let minutes = (secs / 60.0).round() as u64;
+    format!("{}h {:02}m", minutes / 60, minutes % 60)
+}
+
+fn work_rules() -> String {
+    let q = load_config().queue;
+    format!(
+        "a job starts after {} min with no agent working{}, CPU under {:.0}%, load no higher than {} and mains power. \
+         At most {} a day, {} min and ${} each, one at a time",
+        q.idle_minutes,
+        if q.wait_until_away { " and nobody at the keyboard" } else { "" },
+        q.idle_cpu_percent,
+        if q.start_at == "clear" { "clear" } else { "strained" },
+        q.max_jobs_per_day,
+        q.max_job_minutes,
+        q.max_usd_per_job
+    )
+}
+
+fn work_command(action: WorkAction) -> Result<(), String> {
+    let queue = work::Work::default();
+    let short = |id: &str| id.chars().take(8).collect::<String>();
+    match action {
+        WorkAction::Compare { base, head, claim, now, wait_seconds, timeout_seconds, command } => {
+            let report = queue.compare(&base, &head, &claim, (!now).then_some(wait_seconds), timeout_seconds, &command)?;
+            println!("{report}");
+        }
+        WorkAction::Status => {
+            match (queue.is_on(), queue.why_paused()) {
+                (true, Some(why)) => println!("On, but paused: {why}. Then: guardian work on"),
+                (true, None) => println!("On: {}.", work_rules()),
+                (false, _) => println!("Off: Guardian starts nothing by itself. Turn it on: guardian work on"),
+            }
+            if work::agents_working().is_none() {
+                println!("Guardian cannot tell whether an agent is working, so it will start nothing. Check: guardian hooks status");
+            }
+            let today = guardian_daemon::stats::today_key();
+            if let Some(d) = PressureStats::load().days.get(&today).filter(|d| d.agent_secs + d.free_secs > 0.0) {
+                println!(
+                    "Today: an agent was working for {}. It stood free for {}.",
+                    hours(d.agent_secs),
+                    hours(d.free_secs)
+                );
+            }
+            println!(
+                "{} waiting, {} running, {} finished or failed today.",
+                queue.ready().saturating_sub(usize::from(queue.running())),
+                usize::from(queue.running()),
+                queue.runs_on(&today)
+            );
+        }
+        WorkAction::On { yes } => {
+            if !yes && !queue.is_on() {
+                use std::io::IsTerminal;
+                if !std::io::stdin().is_terminal() {
+                    return Err("letting Guardian start agents is for a person to decide: run this in a terminal, or pass --yes".to_string());
+                }
+                println!("Guardian will run your queued jobs with Claude Code while nobody is watching:");
+                println!("  {}.", work_rules());
+                println!("  Each works in a git worktree of its own. It may edit files there, and run what your Claude settings and the repository's already allow.");
+                println!("  Each uses your Claude plan or API credit.");
+                if !said_yes(&ask("Let Guardian start queued jobs? [y/N] ")?) {
+                    println!("Left off.");
+                    return Ok(());
+                }
+            }
+            queue.turn_on().map_err(|e| e.to_string())?;
+            println!("On: {}.", work_rules());
+            println!("Turn it off: guardian work off");
+        }
+        WorkAction::Off => {
+            queue.turn_off().map_err(|e| e.to_string())?;
+            println!("Off: Guardian starts nothing by itself.");
+            if queue.running() {
+                println!("One job is still running. Stop it: guardian work stop");
+            }
+        }
+        WorkAction::Add { folder, title, prompt } => {
+            let prompt = if prompt.is_empty() {
+                use std::io::{IsTerminal, Read};
+                if std::io::stdin().is_terminal() {
+                    return Err("say what the job is: guardian work add \"Fix the failing test\"".to_string());
+                }
+                let mut all = String::new();
+                std::io::stdin().read_to_string(&mut all).map_err(|e| e.to_string())?;
+                all
+            } else {
+                prompt.join(" ")
+            };
+            let folder = match folder {
+                Some(f) => f,
+                None => std::env::current_dir().map_err(|e| e.to_string())?,
+            };
+            let job = queue.add(&folder, title.as_deref(), &prompt)?;
+            println!("Queued {}: {} (in {})", short(&job.id), job.title, job.folder.display());
+            if !queue.is_on() {
+                println!("Guardian is not starting jobs by itself. Turn it on: guardian work on");
+            }
+        }
+        WorkAction::List => {
+            let jobs = queue.jobs().map_err(|e| e.to_string())?;
+            if jobs.is_empty() {
+                println!("No jobs. Add one: guardian work add \"Fix the failing test\"");
+            }
+            let running = queue.running();
+            for job in jobs {
+                let state = match &job.failed {
+                    Some(why) => format!("failed: {why} (again: guardian work retry {})", short(&job.id)),
+                    None if job.started && running => "running".to_string(),
+                    None => "waiting".to_string(),
+                };
+                println!("{}  {}\n          {} · {state}", short(&job.id), job.title, job.folder.display());
+            }
+        }
+        WorkAction::Remove { id } => println!("Removed: {}", queue.remove(&id)?.title),
+        WorkAction::Retry { id } => println!("Waiting again: {}", queue.retry(&id)?.title),
+        WorkAction::Stop => println!(
+            "{}",
+            if queue.stop()? { "Told the job to stop. Its work so far stays in its worktree." } else { "No job is running." }
+        ),
+        WorkAction::Log { count } => {
+            let runs = queue.runs();
+            if runs.is_empty() {
+                println!("No job has run yet.");
+            }
+            for run in runs.iter().rev().take(count) {
+                println!("{}  {}  {}", run.ended_at, if run.ok { "done  " } else { "failed" }, run.title);
+                if !run.why.is_empty() {
+                    println!("    why:  {}", run.why);
+                }
+                if std::path::Path::new(&run.worktree).is_dir() {
+                    println!("    work: {}", run.worktree);
+                }
+                if work::has_output(&run.log) {
+                    println!("    said: {}", run.log);
+                }
+            }
+        }
+        WorkAction::RunNext { notify } => {
+            let outcome = queue.run_next(&load_config().queue)?;
+            if notify {
+                work::notify_outcome(&outcome);
+            }
+            match outcome {
+                work::Outcome::Done(title) => println!("Finished: {title}"),
+                work::Outcome::Failed(what) => return Err(format!("Did not finish: {what}")),
+                work::Outcome::Nothing(why) => {
+                    println!("Nothing ran: {why}");
+                    std::process::exit(work::EXIT_NOTHING);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn hooks_status(json: bool) -> Result<(), String> {
     use guardian_daemon::agent_hooks;
     let places = agent_hooks::Places::from_process().ok_or("could not find the home directory")?;
@@ -1175,10 +1405,15 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         },
         Commands::Blocking { action } => blocking(action),
+        Commands::Work { action } => work_command(action.unwrap_or(WorkAction::Status)),
         Commands::Hooks { action } => match action {
             HooksAction::Status { json } => hooks_status(json),
             HooksAction::Install { cursor, claude, codex, upgrade } => hooks_install(cursor, claude, codex, upgrade),
         },
+        Commands::Usage { days } => {
+            print!("{}", PressureStats::load().render_use(days as usize));
+            Ok(())
+        }
         Commands::Stats { days } => {
             print!("{}", PressureStats::load().render(days as usize));
             Ok(())

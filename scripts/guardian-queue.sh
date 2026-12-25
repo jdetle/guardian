@@ -61,13 +61,26 @@ def new_record():
     }
 
 
+def is_job(line):
+    """A job for `guardian work`, which has its own `remove`: not a note to pop."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(record, dict) and record.get("run") is True
+
+
 def pop_first(queue):
-    if not queue.readline():
+    jobs = []
+    while (line := queue.readline()) and is_job(line):
+        jobs.append(line)
+    if not line:
         print("(empty)")
         return
     tmp = tempfile.NamedTemporaryFile(dir=directory, delete=False)
     try:
         with tmp:
+            tmp.writelines(jobs)
             shutil.copyfileobj(queue, tmp)
         os.replace(tmp.name, path)
     except BaseException:
