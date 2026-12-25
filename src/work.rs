@@ -733,8 +733,10 @@ fn has_room(cfg: &QueueConfig, pressure: PressureLevel, cpu: f64) -> bool {
     pressure <= highest && cpu < cfg.idle_cpu_percent
 }
 
+pub mod compare;
+
 /// The `work` block of `state.json`.
-#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct WorkState {
     pub on: bool,
     /// Jobs that can be started.

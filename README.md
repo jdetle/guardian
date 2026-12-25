@@ -571,3 +571,31 @@ Pull requests to `main` (not direct pushes); bump **`Cargo.toml`** SemVer per [C
 MIT — see [`LICENSE`](LICENSE).
 
 See [resource-aware agent hooks](docs/resource-budget.md) for shared CPU, memory and storage limits, profile selection and rollback.
+
+### Compare a claim in Jacquard
+
+Use two **trusted** commits and a trusted command. Both checkouts run with your
+account and environment. A worktree isolates files but provides no sandbox.
+From the repository root, with Guardian and Jacquard installed, try a check
+that fits your project. For example, with a Rust project:
+
+```sh
+report=$(mktemp)
+guardian work compare --base origin/main --head HEAD \
+  --claim 'Retrying an order reuses its payment key' \
+  -- cargo test --locked retry_reuses_key > "$report" &&
+jac evidence --base origin/main --head HEAD --comparison "$report"
+```
+
+Guardian resolves both commits before waiting up to an hour for the daemon
+to report spare capacity, no active agent and the configured idle interval.
+Use `--wait-seconds` to change the wait or `--now` to skip it once. The queue
+can stay off. Each command gets a fresh detached worktree and ten minutes
+(`--timeout-seconds` per run). Only the claim, commit IDs and exit outcomes
+go into the local report. Check that the test exists on both revisions.
+A zero exit status alone cannot establish why a result changed.
+
+To also see past errors through changed files, set `S10_QUERY_URL` and
+`S10_QUERY_KEY` for your site and add `--service YOUR_SERVICE` to
+`jac evidence`. This uses S10’s `/v1/files/evidence` and matches paths locally.
+Neither source signs a review or changes the gate.

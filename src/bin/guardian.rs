@@ -229,6 +229,24 @@ enum BlockingAction {
 
 #[derive(Subcommand)]
 enum WorkAction {
+    /// Run a trusted check on two trusted commits in separate worktrees. Prints JSON.
+    Compare {
+        #[arg(long)]
+        base: String,
+        #[arg(long, default_value="HEAD")]
+        head: String,
+        #[arg(long)]
+        claim: String,
+        /// Skip the idle wait for this invocation only.
+        #[arg(long)]
+        now: bool,
+        #[arg(long, default_value_t=3600)]
+        wait_seconds: u64,
+        #[arg(long, default_value_t=600)]
+        timeout_seconds: u64,
+        #[arg(last=true, required=true, num_args=1..)]
+        command: Vec<String>,
+    },
     /// How busy this Mac has been today, what is running and what is waiting (the default).
     Status,
     /// Let Guardian start queued jobs by itself. Asks first; without a terminal to ask in,
@@ -1094,6 +1112,10 @@ fn work_command(action: WorkAction) -> Result<(), String> {
     let queue = work::Work::default();
     let short = |id: &str| id.chars().take(8).collect::<String>();
     match action {
+        WorkAction::Compare { base, head, claim, now, wait_seconds, timeout_seconds, command } => {
+            let report = queue.compare(&base, &head, &claim, (!now).then_some(wait_seconds), timeout_seconds, &command)?;
+            println!("{report}");
+        }
         WorkAction::Status => {
             match (queue.is_on(), queue.why_paused()) {
                 (true, Some(why)) => println!("On, but paused: {why}. Then: guardian work on"),
