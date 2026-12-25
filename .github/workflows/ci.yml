@@ -26,6 +26,8 @@ jobs:
         run: cargo build --release --locked
       - name: Unit tests
         run: cargo test --locked
+      - name: Queued work, end to end
+        run: /bin/bash tests/work-smoke.sh target/release/guardian
       - name: Hook scripts under macOS bash 3.2
         # Users run the hooks with /bin/bash 3.2; the container suite below uses bash 5.
         # HOME points at a scratch directory so nothing reads or writes a real ~/.guardian.
