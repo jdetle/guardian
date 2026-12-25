@@ -15,6 +15,19 @@ SCRIPT_DIR="$SCRIPT_DIR/.."
 input=""
 IFS= read -r -d '' input || true
 cli="$HOME/.guardian/guardian"
+# A command that can raise the cloud bill is priced first. Only these words start python.
+cloud_answer=""
+case "$input" in
+    *"az "*|*azd*|*terraform*|*tofu*|*pulumi*|*"gh pr create"*)
+        if [ -x "$HOME/.guardian/guardian-cloud" ]; then
+            cloud_answer=$("$HOME/.guardian/guardian-cloud" gate "$GUARDIAN_HOOK_FORMAT" 2>/dev/null <<<"$input" || true)
+        fi
+        ;;
+esac
+if [ -n "$cloud_answer" ]; then
+    printf '%s\n' "$cloud_answer"
+    exit 0
+fi
 if [ -x "$cli" ] && "$cli" hook-eval "${GUARDIAN_HOOK_FORMAT:-cursor}" pre 2>/dev/null <<<"$input"; then
     exit 0
 fi

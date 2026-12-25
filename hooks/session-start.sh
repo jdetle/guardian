@@ -13,7 +13,12 @@ fi
 HOOK_FORMAT="${GUARDIAN_HOOK_FORMAT:-cursor}"
 
 emit_context() {
-    local ctx="$1"
+    local ctx="$1" bill=""
+    # The cloud bill goes first, so an agent and its person see it before any work.
+    if [ -x "$HOME/.guardian/guardian-cloud" ]; then
+        bill=$("$HOME/.guardian/guardian-cloud" banner 2>/dev/null || true)
+        [ -z "$bill" ] || ctx="$bill"$'\n'"$ctx"
+    fi
     case "$HOOK_FORMAT" in
         claude|codex)
             # Claude Code and Codex share this shape.
