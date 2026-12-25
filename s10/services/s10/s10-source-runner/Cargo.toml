@@ -22,3 +22,6 @@ tracing.workspace = true
 s10-core = { path = "../s10-core" }
 s10-schema = { path = "../s10-schema" }
 s10-ingest = { path = "../s10-ingest" }
+
+[dev-dependencies]
+axum.workspace = true

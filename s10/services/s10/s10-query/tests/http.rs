@@ -567,3 +567,22 @@ async fn report_only_drops_automatic_events_and_keeps_everything_else() {
     assert_eq!(status, 200);
     assert!(app.store.last_aggregate_query().await.unwrap().report_only);
 }
+
+#[tokio::test]
+async fn the_architecture_is_for_admins_and_empty_is_not_healthy() {
+    let app = App::spawn().await;
+    let (code, body) = app.get(QUERY, "/v1/architecture?from_ms=1&to_ms=9").await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "contract": "architecture/1", "from_ms": 1, "to_ms": 9,
+            "providers": [], "nodes": [], "links": [], "changes": [],
+        })
+    );
+    assert_eq!(app.get(VIEWER_U1, "/v1/architecture").await.0, 403);
+    assert_eq!(app.get("nope", "/v1/architecture").await.0, 401);
+    assert_eq!(app.get(ADMIN, "/v1/architecture").await.0, 400);
+    let (code, _) = app.get(QUERY, "/v1/architecture?from_ms=9&to_ms=9").await;
+    assert_eq!(code, 400);
+}

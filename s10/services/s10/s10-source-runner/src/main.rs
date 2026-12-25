@@ -10,7 +10,7 @@
 //!      processes the blob each one points to, and deletes the message if it
 //!      worked. Failed messages go back on the queue after a timeout.
 //!   3. Pull (`S10_PULL_SOURCE=<source>`): call a vendor API. See the `pull`
-//!      module (Meta, Mixpanel, Plausible, audit).
+//!      module (Meta, Mixpanel, Plausible, Cloudflare, audit).
 //!   4. Reverse ETL (`S10_REVERSE_ETL=<vendor>`): send s10 data back to a
 //!      vendor. Off unless explicitly turned on; see the `reverse` module.
 
@@ -50,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
             "meta" => pull::meta::run(&tenant, &ingest_url, &ingest_key).await?,
             "mixpanel" => pull::mixpanel::run(&tenant, &ingest_url, &ingest_key).await?,
             "plausible" => pull::plausible::run(&tenant, &ingest_url, &ingest_key).await?,
+            "cloudflare" => pull::cloudflare::run(&tenant, &ingest_url, &ingest_key).await?,
             "audit" => pull::audit::run(&tenant, &ingest_url, &ingest_key).await?,
             other => anyhow::bail!("unknown S10_PULL_SOURCE: {other}"),
         }

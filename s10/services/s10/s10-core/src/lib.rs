@@ -1,3 +1,4 @@
+pub mod architecture;
 pub mod auth;
 pub mod bug;
 pub mod cardinality;
