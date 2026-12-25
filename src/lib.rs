@@ -435,6 +435,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         // Only real readings leave this machine, never the stand-in values above.
         if let (Some(mem), Some(swap)) = (&mem, &swap) {
             exporter.tick(s10_export::Tick {
+                idle_below: config.usage.idle_cpu_percent,
                 cpu_percent: cpu_pct,
                 memory_available_gb: mem.available_gb(),
                 swap_used_percent: swap.used_percent(),

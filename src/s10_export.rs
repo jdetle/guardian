@@ -110,11 +110,13 @@ struct Point {
     swap_used_percent: f64,
     /// Clear, strained, critical.
     seconds: [f64; 3],
+    usage: crate::usage::Use,
 }
 
 /// What the daemon measured in one tick, and how long the tick lasted.
 #[derive(Clone, Copy, Debug)]
 pub struct Tick {
+    pub idle_below: f64,
     pub cpu_percent: f64,
     pub memory_available_gb: f64,
     pub swap_used_percent: f64,
@@ -130,6 +132,7 @@ struct Minute {
     memory_low: Option<f64>,
     swap_high: f64,
     seconds: [f64; 3],
+    usage: crate::usage::Use,
 }
 
 impl Minute {
@@ -138,6 +141,7 @@ impl Minute {
         if !numbers.iter().all(|n| n.is_finite()) || tick.secs <= 0.0 {
             return None;
         }
+        self.usage.record(tick.pressure, tick.cpu_percent, tick.secs, tick.idle_below);
         self.cpu_seconds += tick.cpu_percent * tick.secs;
         let low = self.memory_low.unwrap_or(f64::MAX);
         self.memory_low = Some(low.min(tick.memory_available_gb));
@@ -154,6 +158,7 @@ impl Minute {
             memory_available_gb: done.memory_low.unwrap_or(0.0),
             swap_used_percent: done.swap_high,
             seconds: done.seconds,
+            usage: done.usage,
         })
     }
 }
@@ -263,6 +268,12 @@ fn encode(batch: &[Point], machine: &str) -> String {
             if let Some(level) = level {
                 attributes["level"] = level.into();
             }
+            let mut measurements = serde_json::json!({ "value": (value * 100.0).round() / 100.0 });
+            if name == "guardian.cpu_percent" {
+                measurements["observed_s"] = p.usage.total_secs().into();
+                measurements["idle_s"] = p.usage.idle_secs.into();
+                measurements["critical_s"] = p.usage.past_redline_secs.into();
+            }
             let line = serde_json::json!({
                 "schema_version": "s10/2",
                 "kind": "metric",
@@ -275,7 +286,7 @@ fn encode(batch: &[Point], machine: &str) -> String {
                 "resource": { "service_name": "guardian", "service_version": env!("CARGO_PKG_VERSION") },
                 "name": name,
                 "attributes": attributes,
-                "measurements": { "value": (value * 100.0).round() / 100.0 },
+                "measurements": measurements,
                 "metric": { "type": "gauge", "unit": unit },
             });
             out.push_str(&line.to_string());
@@ -369,11 +380,11 @@ mod tests {
     use std::net::TcpListener;
 
     fn tick(cpu_percent: f64, pressure: PressureLevel, secs: f64) -> Tick {
-        Tick { cpu_percent, memory_available_gb: 8.0 - cpu_percent / 50.0, swap_used_percent: cpu_percent / 2.0, pressure, secs }
+        Tick { idle_below: 15.0, cpu_percent, memory_available_gb: 8.0 - cpu_percent / 50.0, swap_used_percent: cpu_percent / 2.0, pressure, secs }
     }
 
     fn point(at_ms: i64) -> Point {
-        Point { at_ms, cpu_percent: 42.123, memory_available_gb: 6.5, swap_used_percent: 3.0, seconds: [50.0, 0.0, 10.0] }
+        Point { at_ms, cpu_percent: 42.123, memory_available_gb: 6.5, swap_used_percent: 3.0, seconds: [50.0, 0.0, 10.0], usage: crate::usage::Use { idle_secs: 20.0, useful_secs: 30.0, past_redline_secs: 10.0 } }
     }
 
     #[test]
@@ -404,6 +415,7 @@ mod tests {
         assert_eq!(minute.add(tick(f64::NAN, PressureLevel::Clear, 60.0), 1), None);
         let p = minute.add(tick(10.0, PressureLevel::Clear, 40.0), 9).unwrap();
         assert_eq!((p.at_ms, p.cpu_percent, p.seconds), (9, 40.0, [40.0, 0.0, 20.0]));
+        assert_eq!((p.usage.idle_secs, p.usage.past_redline_secs), (40.0, 20.0));
         assert_eq!((p.memory_available_gb, p.swap_used_percent), (6.0, 50.0));
         assert_eq!(minute.add(tick(10.0, PressureLevel::Clear, 40.0), 9), None, "starts again");
     }
@@ -420,6 +432,9 @@ mod tests {
             assert!(line["attributes"].as_object().unwrap().keys().all(|k| allowed.contains(&k.as_str())));
         }
         assert_eq!(lines[0]["measurements"]["value"], 42.12);
+        assert_eq!(lines[0]["measurements"]["observed_s"], 60.0);
+        assert_eq!(lines[0]["measurements"]["idle_s"], 20.0);
+        assert_eq!(lines[0]["measurements"]["critical_s"], 10.0);
         assert_eq!(lines[4]["attributes"]["level"], "critical");
     }
 

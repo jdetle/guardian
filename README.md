@@ -440,12 +440,14 @@ Put an S10 ingest key in `~/.guardian/s10_ingest_key`, readable only by you:
 
 | Name in S10 | What it is |
 |---|---|
-| `guardian.cpu_percent` | average over the minute |
+| `guardian.cpu_percent` | average over the minute, with observed, idle and critical seconds |
 | `guardian.memory_available_gb` | lowest in the minute |
 | `guardian.swap_used_percent` | highest in the minute |
 | `guardian.pressure_seconds` | seconds at each `level`: `clear`, `strained`, `critical` |
 
 Each one carries the machine name, Guardian's version and the time. It never sends a process, folder, command, prompt or user name. A host name can hold your name, so set `machine` if you would rather not send it.
+
+Open **Machines** in S10 and select the site that owns the key. Use a unique, non-personal alias per machine to keep their samples separate.
 
 Sending never slows monitoring down. If S10 does not answer, Guardian keeps the last hour in memory, tries less and less often, and drops the oldest minute first.
 
