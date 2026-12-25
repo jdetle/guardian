@@ -10,11 +10,14 @@ pub mod disk_targets;
 mod docker;
 mod history;
 mod hook_policy;
+mod s10_export;
 mod sampler;
 mod session_db;
 mod state;
 pub mod stats;
+pub mod usage;
 mod validation;
+pub mod work;
 pub mod zeno;
 
 use classifier::{classify_with_band, ClassifierInput, PressureLevel};
@@ -362,6 +365,9 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut last_tick = Instant::now();
     let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
+    let mut keep_busy = work::KeepBusy::new();
+    let mut exporter = s10_export::Exporter::default();
+    exporter.apply(&watcher.config.s10);
 
     loop {
         thread::sleep(Duration::from_secs(watcher.config.sample_interval()));
@@ -370,6 +376,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let config_changed = watcher.poll();
         if config_changed {
             docker_client = docker_client_for(&watcher.config);
+            exporter.apply(&watcher.config.s10);
         }
         let config = &watcher.config;
         let escalate_samples = config.hysteresis.escalate();
@@ -389,11 +396,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
 
         // Account the time just slept to the level that was published during it.
         let day = stats::today_key();
-        stats.record(
-            &day,
-            prev_pressure,
-            last_tick.elapsed().as_secs_f64().min(max_tick_secs),
-        );
+        let tick_secs = last_tick.elapsed().as_secs_f64().min(max_tick_secs);
+        stats.record(&day, prev_pressure, tick_secs);
         last_tick = Instant::now();
 
         if SHUTDOWN.load(Ordering::SeqCst) {
@@ -419,6 +423,26 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let mem_total_gb = mem.as_ref().map(|m| m.total_gb()).unwrap_or(16.0);
         let swap_pct = swap.as_ref().map(|s| s.used_percent()).unwrap_or(0.0);
         let proc_ratio = procs.as_ref().map(|p| p.usage_ratio()).unwrap_or(0.0);
+
+        // The CPU figure covers the time just slept, so it belongs with the level held then.
+        stats.record_use(
+            &day,
+            prev_pressure,
+            cpu_pct,
+            tick_secs,
+            config.usage.idle_cpu_percent,
+        );
+        // Only real readings leave this machine, never the stand-in values above.
+        if let (Some(mem), Some(swap)) = (&mem, &swap) {
+            exporter.tick(s10_export::Tick {
+                idle_below: config.usage.idle_cpu_percent,
+                cpu_percent: cpu_pct,
+                memory_available_gb: mem.available_gb(),
+                swap_used_percent: swap.used_percent(),
+                pressure: prev_pressure,
+                secs: tick_secs,
+            });
+        }
 
         let input = ClassifierInput {
             cpu_percent: cpu_pct,
@@ -537,10 +561,13 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         // `[disk] enabled = false` turns off everything Guardian does about the disk.
         let scan_minutes = if config.disk.enabled { config.disk.background_scan_minutes } else { 0 };
         disk_scan.tick(scan_minutes, pressure, &disk_state.level);
+        let used = keep_busy.tick(&config.queue, pressure, cpu_pct, tick_secs);
+        stats.record_agent_use(&day, used, tick_secs);
 
         let now = chrono::Utc::now().to_rfc3339();
         let mut guardian_state = GuardianState {
             resource_budget: None,
+            work: Some(keep_busy.state.clone()),
             pressure,
             pressure_reasons: held_reasons.clone(),
             config_problems: watcher.problems.clone(),
@@ -627,6 +654,7 @@ fn save_stats(stats: &mut stats::PressureStats) {
 fn write_shutdown_state() {
     let shutdown_state = GuardianState {
         resource_budget: None,
+        work: None,
         pressure: PressureLevel::Clear,
         pressure_reasons: Vec::new(),
         config_problems: Vec::new(),

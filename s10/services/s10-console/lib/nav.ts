@@ -34,6 +34,7 @@ export const GROUPS: { label: string; screens: Screen[] }[] = [
     label: "What went wrong?",
     screens: [
       { href: "/bug", label: "Bugs", icon: "bug", key: "b", about: "Errors grouped into issues, with the stack and the trace" },
+      { href: "/machines", label: "Machines", icon: "clock", about: "Idle time and critical pressure from Guardian" },
       { href: "/perf", label: "Performance", icon: "clock", key: "p", about: "Slow and failing requests, and page speed" },
       { href: "/log-signals", label: "App logs", icon: "log", key: "l", about: "Log lines your apps send" },
       { href: "/logs", label: "Server logs", icon: "database", about: "Azure container and platform logs", restricted: true },

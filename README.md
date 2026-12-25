@@ -268,8 +268,29 @@ Guardian cannot auto-submit prompts into Cursor (no API for that). It **can** pe
 - **CLI:** after `bash hooks/install-hooks.sh`, use **`~/.guardian/guardian-queue.sh`** (`add`, `list`, `peek`, `pop`, `count`). Example:  
   `~/.guardian/guardian-queue.sh add "Refactor foo" "Please refactor src/foo.rs …"`
 - **Optional enqueue on block:** set **`[queue].enqueue_on_blocked_submit = true`** in **`config.toml`** and restart **`guardiand`**. When **`beforeSubmitPrompt`** blocks, the hook tries to extract prompt text from Cursor’s JSON (`prompt`, `promptText`, `text`, …) and append it to the queue. If Cursor does not send the text, nothing is stored (blocking still works).
-- **Notifications:** **`bash scripts/install-queue-watch.sh`** installs a small LaunchAgent that polls **`state.json`** and shows a **macOS notification** when pressure returns to **`clear`** and the queue is non-empty (throttled to about once per 5 minutes). **Execution is still manual** (paste into Composer).
+- **Notifications:** **`bash scripts/install-queue-watch.sh`** installs a small LaunchAgent that polls **`state.json`** and shows a **macOS notification** when pressure returns to **`clear`** and the queue is non-empty (throttled to about once per 5 minutes). **Running these notes is manual** (paste into Composer).
 - **Menu bar (Swift app):** build with **`cd app && swift build -c release`** — the extra shows **Queued jobs** from the same JSONL. Rows with a **`workspace_path`** (set when enqueueing from a blocked submit that included **`workspace_roots`**) open that folder in Cursor via **`open -a Cursor <path>`**. Jobs without a path still open the Cursor app.
+
+### Keep this Mac busy (`guardian work`)
+
+Queue jobs for Claude Code, and Guardian starts them one at a time while there is room and no agent is working:
+
+```bash
+guardian work add --in ~/code/shop "Fix the failing checkout test and explain the cause"
+guardian work on       # asks first; nothing starts by itself until you do this
+guardian work          # how busy today has been, what is running, what is waiting
+guardian work log      # finished jobs, and the worktree each left its work in
+```
+
+- **When a job starts:** no agent has been at work and nobody has touched the keyboard, mouse or trackpad for `idle_minutes` (5), CPU has stayed under `idle_cpu_percent` (50), load is no higher than `start_at` (`strained`), and the Mac is on mains power. `strained` is the default because a Mac with little memory is hardly ever `clear`, even with nobody at it. After a job, the next one starts about a minute later if you are still away. Set `wait_until_away = false` to let jobs run beside you.
+- **When there is nothing to do:** you get a notification that the Mac is free and no job is waiting, at most every six hours.
+- **Where it works:** in a git worktree of its own, `.claude/worktrees/guardian-<id>` in the repository. The folder you have open is not touched. Guardian does not merge, push or delete that work.
+- **What it may do:** edit files in its worktree, and run what your Claude settings, and the repository's own, already allow. Jobs can be queued only for folders you have told Claude Code you trust. Guardian passes no flag that skips permission checks, so a job that needs a command you have not allowed goes without it.
+- **Limits:** `max_jobs_per_day` (10), `max_job_minutes` (60), `max_usd_per_job` (5), all in `[queue]`. Jobs use your Claude plan or API credit.
+- **When it goes wrong:** a job that fails is marked and skipped (`guardian work list`, then `retry` or `remove`). If Claude Code is signed out, or two jobs in a row fail at once, Guardian pauses and tells you; `guardian work on` carries on. Load and battery are checked before a job starts, not during it.
+- **Stopping:** `guardian work stop` ends the running job; `guardian work off` starts no more.
+
+Guardian sees Claude Code, Codex and Cursor sessions through its hooks. An agent without them does not count as working, except through the CPU it uses. Only jobs added with `guardian work add` are ever run: notes from `guardian-queue.sh` and prompts saved by a gate stay notes.
 
 ### `.cursorignore` hygiene
 
@@ -384,6 +405,51 @@ These are limited so that a typo cannot freeze the level: at most 30 samples to 
 `critical` is meant to be the exception. If it stays above about 5% of sampled time, or `changes` runs into the dozens per day, the thresholds do not fit the machine: read `pressure_reasons` to see which signal is responsible. Level changes in `guardiand.stderr.log` carry a local timestamp.
 
 `state.json` → **`pressure_reasons`** lists what is driving the current level in plain words (`"swap 93% used"`, `"thermal pressure heavy"`); hooks append it to advisories, subagent denials and block messages as **`Why: …`**. While hysteresis is holding a level, the reasons shown are the ones that established that level.
+
+### How well the computer is used (`guardian usage`)
+
+```bash
+~/.guardian/guardian usage            # last 7 days
+~/.guardian/guardian usage --days 30
+```
+
+It puts every sampled second in one of three groups:
+
+- **Past redline:** pressure was `critical`. CPU alone never counts. A build that runs every core flat out on a cool Mac is good use.
+- **Idle:** pressure was `clear` and CPU use was under 10%. Change that with `idle_cpu_percent` in `[usage]`.
+- **Useful:** everything else.
+
+Then it says what to do: run fewer agents, or that there is room for more. Time when the Mac slept is left out. Days before version 0.20 have no usage figures.
+
+### Send usage to S10 (`[s10]`)
+
+Off by default. When it is on, `guardiand` sends one set of numbers a minute to your own [S10](s10/README.md) server, so you can see every computer in one place.
+
+```toml
+[s10]
+enabled = true
+url = "https://ingest.example.com"
+machine = "studio"        # optional; the host name when left out
+```
+
+Put an S10 ingest key in `~/.guardian/s10_ingest_key`, readable only by you:
+
+```bash
+(umask 077 && cat > ~/.guardian/s10_ingest_key)   # paste the key, press Return, then Control-D
+```
+
+| Name in S10 | What it is |
+|---|---|
+| `guardian.cpu_percent` | average over the minute, with observed, idle and critical seconds |
+| `guardian.memory_available_gb` | lowest in the minute |
+| `guardian.swap_used_percent` | highest in the minute |
+| `guardian.pressure_seconds` | seconds at each `level`: `clear`, `strained`, `critical` |
+
+Each one carries the machine name, Guardian's version and the time. It never sends a process, folder, command, prompt or user name. A host name can hold your name, so set `machine` if you would rather not send it.
+
+Open **Machines** in S10 and select the site that owns the key. Use a unique, non-personal alias per machine to keep their samples separate.
+
+Sending never slows monitoring down. If S10 does not answer, Guardian keeps the last hour in memory, tries less and less often, and drops the oldest minute first.
 
 ### Weekly report (`guardian-report`)
 
@@ -505,3 +571,31 @@ Pull requests to `main` (not direct pushes); bump **`Cargo.toml`** SemVer per [C
 MIT — see [`LICENSE`](LICENSE).
 
 See [resource-aware agent hooks](docs/resource-budget.md) for shared CPU, memory and storage limits, profile selection and rollback.
+
+### Compare a claim in Jacquard
+
+Use two **trusted** commits and a trusted command. Both checkouts run with your
+account and environment. A worktree isolates files but provides no sandbox.
+From the repository root, with Guardian and Jacquard installed, try a check
+that fits your project. For example, with a Rust project:
+
+```sh
+report=$(mktemp)
+guardian work compare --base origin/main --head HEAD \
+  --claim 'Retrying an order reuses its payment key' \
+  -- cargo test --locked retry_reuses_key > "$report" &&
+jac evidence --base origin/main --head HEAD --comparison "$report"
+```
+
+Guardian resolves both commits before waiting up to an hour for the daemon
+to report spare capacity, no active agent and the configured idle interval.
+Use `--wait-seconds` to change the wait or `--now` to skip it once. The queue
+can stay off. Each command gets a fresh detached worktree and ten minutes
+(`--timeout-seconds` per run). Only the claim, commit IDs and exit outcomes
+go into the local report. Check that the test exists on both revisions.
+A zero exit status alone cannot establish why a result changed.
+
+To also see past errors through changed files, set `S10_QUERY_URL` and
+`S10_QUERY_KEY` for your site and add `--service YOUR_SERVICE` to
+`jac evidence`. This uses S10’s `/v1/files/evidence` and matches paths locally.
+Neither source signs a review or changes the gate.

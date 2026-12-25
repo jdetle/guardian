@@ -161,6 +161,17 @@ background_scan_minutes = 180
 [queue]
 # When true, blocked beforeSubmitPrompt may save prompt text to ~/.guardian/agent_queue.jsonl (if Cursor sends it)
 enqueue_on_blocked_submit = false
+# `guardian work` runs queued jobs while nobody is using this Mac. It is off until you run
+# `guardian work on`; these are its limits.
+idle_minutes = 5
+# Also wait until nobody has used the keyboard, mouse or trackpad for that long
+wait_until_away = true
+idle_cpu_percent = 50.0
+# Highest load at which a job may start: clear | strained
+start_at = "strained"
+max_jobs_per_day = 10
+max_job_minutes = 60
+max_usd_per_job = 5.0
 
 [cursorignore_policy]
 warn_once_per_path = true

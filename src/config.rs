@@ -27,6 +27,10 @@ pub struct GuardianConfig {
     pub tool_gate: ToolGateConfig,
     #[serde(default)]
     pub hysteresis: HysteresisConfig,
+    #[serde(default)]
+    pub usage: crate::usage::UsageConfig,
+    #[serde(default)]
+    pub s10: crate::s10_export::S10Config,
 }
 
 impl Default for GuardianConfig {
@@ -44,6 +48,8 @@ impl Default for GuardianConfig {
             resource_budget: Default::default(),
             tool_gate: ToolGateConfig::default(),
             hysteresis: HysteresisConfig::default(),
+            usage: Default::default(),
+            s10: Default::default(),
         }
     }
 }
@@ -146,12 +152,59 @@ pub struct QueueConfig {
     /// When true, blocked `beforeSubmitPrompt` may append prompt text to the queue (if extractable).
     #[serde(default = "default_false")]
     pub enqueue_on_blocked_submit: bool,
+    // The rest is for `guardian work`, which is off until a person turns it on.
+    /// How long the machine must have been free before a queued job starts.
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u64,
+    /// Also wait until nobody has used the keyboard, mouse or trackpad for that long.
+    #[serde(default = "default_true")]
+    pub wait_until_away: bool,
+    /// CPU use, averaged over about a minute, below which the machine can be free.
+    #[serde(default = "default_idle_cpu_percent")]
+    pub idle_cpu_percent: f64,
+    /// The highest pressure at which a job may start: clear | strained. Strained by
+    /// default: a Mac with little memory is hardly ever clear, even with nobody at it.
+    #[serde(default = "default_start_at")]
+    pub start_at: String,
+    #[serde(default = "default_max_jobs_per_day")]
+    pub max_jobs_per_day: u32,
+    #[serde(default = "default_max_job_minutes")]
+    pub max_job_minutes: u64,
+    /// Passed to the agent as its spending limit for one job, in US dollars.
+    #[serde(default = "default_max_usd_per_job")]
+    pub max_usd_per_job: f64,
+}
+
+fn default_idle_minutes() -> u64 {
+    5
+}
+fn default_idle_cpu_percent() -> f64 {
+    50.0
+}
+fn default_start_at() -> String {
+    "strained".to_string()
+}
+fn default_max_jobs_per_day() -> u32 {
+    10
+}
+fn default_max_job_minutes() -> u64 {
+    60
+}
+fn default_max_usd_per_job() -> f64 {
+    5.0
 }
 
 impl Default for QueueConfig {
     fn default() -> Self {
         Self {
             enqueue_on_blocked_submit: false,
+            idle_minutes: default_idle_minutes(),
+            wait_until_away: true,
+            idle_cpu_percent: default_idle_cpu_percent(),
+            start_at: default_start_at(),
+            max_jobs_per_day: default_max_jobs_per_day(),
+            max_job_minutes: default_max_job_minutes(),
+            max_usd_per_job: default_max_usd_per_job(),
         }
     }
 }
@@ -668,6 +721,8 @@ impl GuardianConfig {
             ("thresholds.critical_swap_percent", t.critical_swap_percent),
             ("disk.warn_used_percent", self.disk.warn_used_percent),
             ("disk.critical_used_percent", self.disk.critical_used_percent),
+            ("queue.idle_cpu_percent", self.queue.idle_cpu_percent),
+            ("usage.idle_cpu_percent", self.usage.idle_cpu_percent),
         ] {
             if !(0.0..=100.0).contains(&v) {
                 w.push(format!("{name} = {v} is not a percentage between 0 and 100"));
@@ -682,6 +737,16 @@ impl GuardianConfig {
             if low >= high {
                 w.push(format!("{low_name} ({low}) should be below {high_name} ({high})"));
             }
+        }
+
+        if !["clear", "strained"].contains(&self.queue.start_at.as_str()) {
+            w.push(format!(
+                "queue.start_at = \"{}\" is not one of clear, strained; strained is used",
+                self.queue.start_at
+            ));
+        }
+        if !(self.queue.max_usd_per_job > 0.0) {
+            w.push("queue.max_usd_per_job should be above 0; queued jobs will fail to start".to_string());
         }
 
         // Available-memory floors run the other way: strained is the larger number.
@@ -724,6 +789,8 @@ impl GuardianConfig {
                 w.push(format!("{name} = {r} is not a fraction between 0 and 1"));
             }
         }
+
+        w.extend(self.s10.problem());
 
         let h = &self.hysteresis;
         if h.exit_band.is_nan() || !(0.0..=0.5).contains(&h.exit_band) {

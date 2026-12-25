@@ -68,6 +68,8 @@ services:
       S10_LOCAL_ORIGIN: http://127.0.0.1:13000
       S10_CONSOLE_SESSION_SECRET: ${LOCAL_SESSION_SECRET:?}
       S10_QUERY_URL: http://query:8080
+      # The address people use, shown in the console's example commands.
+      S10_PUBLIC_INGEST_URL: http://127.0.0.1:18080
       S10_ADMIN_KEY: ${LOCAL_ADMIN_KEY:?}
     networks: [default, loopback]
     ports:

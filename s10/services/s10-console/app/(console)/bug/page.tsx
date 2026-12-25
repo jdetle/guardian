@@ -1,6 +1,7 @@
 import { PageHead } from "@/app/components/PageHead";
 import { headers } from "next/headers";
 
+import { StartFeed } from "@/app/components/Guide";
 import { BugContext, type BugView } from "@/app/components/BugContext";
 import { BugList, type BugIssue } from "@/app/components/BugList";
 import { ErrorState } from "@/app/components/charts";
@@ -295,6 +296,7 @@ export default async function BugPage({ searchParams }: { searchParams: SearchPa
         tenant={sp.tenant}
         role={sp.role}
         canAct={useIssues && !redacted}
+        start={<StartFeed id="errors" />}
       />
     </>
   );
