@@ -31,8 +31,8 @@ All `/v1/*` handlers except `/health` require `Authorization: Bearer <tenant que
 | GET | `/v1/funnel` | **501** — `{ error: "not implemented", plan: ... }` |
 | GET | `/v1/retention` | **501** |
 | GET | `/v1/breakdown` | **501** |
-| POST | `/v2/releases` | **Stub** — always returns `201 Created` (no side effects yet) |
-| POST | `/v2/releases/:release_id/files` | **Stub** — always returns `201 Created` |
+| POST | `/v2/releases` | **Live** — records which commit a version was built from |
+| POST | `/v2/releases/:release_id/files` | **501** — stores nothing |
 
 ## Timeseries (implemented)
 
@@ -55,7 +55,7 @@ Implementation wires Postgres queries against `raw_envelopes` (the same store th
 
 ## Release stubs
 
-Reserved for Sentry-compatible release + artifact flows (`handlers::create_release`, `handlers::upload_release_file`). Current handlers do not persist artifacts — callers must treat `201` as non-functional placeholder.
+`handlers::upload_release_file` is reserved for source maps. It returns 501 and stores nothing.
 
 ## AI operation traces
 

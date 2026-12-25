@@ -8,7 +8,9 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::HashMap;
 
+use crate::file_evidence::{version_of, ErrorGroup, EvidenceRows, IssueFacts, Release};
 use crate::raw_row::{RawEnvelopeRejectionRow, RawEnvelopeRow, ScrubEventRow};
+use crate::scrub::scrub;
 use crate::store::{
     AlertStateRow, BreakdownMeasure, BugRow, DimensionsResult, EnvelopeQuery, EnvelopeRow, GroupBy,
     GroupCount, IssueRow, LlmCostDim, LlmCostRow, MetricsGroup, MetricsQuery, MetricsRow,
@@ -186,6 +188,23 @@ impl PostgresRawStore {
         Ok(())
     }
 }
+
+/// The release an error names, `''` when it names none.
+const BUG_RELEASE: &str = "coalesce(nullif(envelope->'bug'->>'release', ''), \
+     nullif(envelope->'resource'->>'service_version', ''), \
+     envelope->'attributes'->>'sentry.release', '')";
+/// The service an error came from. A Sentry SDK sends no service, so we take a
+/// `service` tag, then the name in front of the version in `name@1.2.3`.
+const BUG_SERVICE: &str = "coalesce(nullif(envelope->'resource'->>'service_name', ''), \
+     nullif(envelope->'attributes'->>'sentry.tag.service', ''), \
+     substring(envelope->'attributes'->>'sentry.release' from '^(.+)@[^@]+$'))";
+/// Same expression as `idx_re_bug_group_tenant_ingested`, so the index serves it.
+const BUG_FINGERPRINT: &str = "coalesce(envelope->'bug'->>'fingerprint', \
+     envelope->'attributes'->>'fingerprint', envelope->>'name')";
+/// The most different stacks one file-evidence answer reads.
+const MAX_ERROR_GROUPS: i64 = 5000;
+/// The most text one stack may bring back.
+const MAX_STACK_CHARS: i32 = 16_384;
 
 impl PostgresRawStore {
     async fn issue_rows(
@@ -1269,6 +1288,182 @@ impl RawStore for PostgresRawStore {
             .into_iter()
             .map(|(_, issue, _)| issue)
             .collect())
+    }
+
+    async fn file_evidence(
+        &self,
+        tenant: &str,
+        service: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<EvidenceRows> {
+        let (from, to) = (ms_to_dt(from_ms), ms_to_dt(to_ms));
+        let ours = format!("tenant_id = $1 AND kind = 'bug' AND {BUG_SERVICE} = $2");
+        let window = format!("{ours} AND ingested_at >= $3 AND ingested_at < $4");
+        // One snapshot for every read, so the counts agree with each other.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
+
+        let errors_total: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM raw_envelopes WHERE {window}"
+        ))
+        .bind(tenant)
+        .bind(service)
+        .bind(from)
+        .bind(to)
+        .fetch_one(&mut *tx)
+        .await
+        .context("count errors")?;
+
+        let rows: Vec<PgRow> = sqlx::query(&format!(
+            "SELECT fp, release, frames, stack, count(*) AS n, \
+                    (EXTRACT(EPOCH FROM min(ingested_at)) * 1000)::bigint AS first_ms, \
+                    (EXTRACT(EPOCH FROM max(ingested_at)) * 1000)::bigint AS last_ms, \
+                    (array_agg(title ORDER BY ingested_at DESC, signal_id DESC))[1] AS title \
+             FROM (SELECT ingested_at, signal_id, coalesce({BUG_FINGERPRINT}, '') AS fp, \
+                          {BUG_RELEASE} AS release, \
+                          coalesce(envelope->'bug'->'frames', '[]'::jsonb) AS frames, \
+                          left(coalesce(envelope->'bug'->>'stack', ''), {MAX_STACK_CHARS}) AS stack, \
+                          coalesce(envelope->>'name', '') AS title \
+                   FROM raw_envelopes WHERE {window}) b \
+             GROUP BY fp, release, frames, stack \
+             ORDER BY n DESC, last_ms DESC, fp LIMIT {MAX_ERROR_GROUPS}"
+        ))
+        .bind(tenant)
+        .bind(service)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&mut *tx)
+        .await
+        .context("group errors")?;
+        let mut groups = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let frames: serde_json::Value = r.try_get("frames")?;
+            groups.push(ErrorGroup {
+                fingerprint: r.try_get("fp")?,
+                title: scrub(&r.try_get::<String, _>("title")?),
+                release: r.try_get("release")?,
+                // Frames we cannot read fall back to the text.
+                frames: serde_json::from_value(frames).unwrap_or_default(),
+                stack: r.try_get("stack")?,
+                count: r.try_get("n")?,
+                first_ms: r.try_get("first_ms")?,
+                last_ms: r.try_get("last_ms")?,
+            });
+        }
+
+        let mut fingerprints: Vec<String> = groups.iter().map(|g| g.fingerprint.clone()).collect();
+        fingerprints.sort_unstable();
+        fingerprints.dedup();
+        let facts: Vec<PgRow> = sqlx::query(&format!(
+            "WITH ever AS (SELECT DISTINCT ON ({BUG_FINGERPRINT}) {BUG_FINGERPRINT} AS fp, \
+                                  ingested_at, {BUG_RELEASE} AS release \
+                           FROM raw_envelopes \
+                           WHERE {ours} AND {BUG_FINGERPRINT} = ANY($5) \
+                           ORDER BY {BUG_FINGERPRINT}, ingested_at, signal_id), \
+                  met AS (SELECT {BUG_FINGERPRINT} AS fp, \
+                                 count(DISTINCT nullif(envelope->'identity'->>'distinct_id', '')) AS users \
+                          FROM raw_envelopes WHERE {window} GROUP BY 1) \
+             SELECT ever.fp, ever.release, coalesce(met.users, 0) AS users, \
+                    (EXTRACT(EPOCH FROM ever.ingested_at) * 1000)::bigint AS first_ms, \
+                    coalesce(s.status, 'open') AS status, \
+                    coalesce((EXTRACT(EPOCH FROM s.updated_at) * 1000)::bigint, 0) AS updated_ms \
+             FROM ever LEFT JOIN met USING (fp) \
+             LEFT JOIN issue_states s ON s.tenant_id = $1 AND s.fingerprint = ever.fp"
+        ))
+        .bind(tenant)
+        .bind(service)
+        .bind(from)
+        .bind(to)
+        .bind(&fingerprints)
+        .fetch_all(&mut *tx)
+        .await
+        .context("issue facts")?;
+        let mut issues = HashMap::new();
+        for r in &facts {
+            issues.insert(
+                r.try_get("fp")?,
+                IssueFacts {
+                    users: r.try_get("users")?,
+                    status: r.try_get("status")?,
+                    status_updated_ms: r.try_get("updated_ms")?,
+                    first_ms: r.try_get("first_ms")?,
+                    first_release: r.try_get("release")?,
+                },
+            );
+        }
+
+        let mut names: Vec<String> = groups
+            .iter()
+            .map(|g| g.release.clone())
+            .chain(
+                issues
+                    .values()
+                    .map(|i: &IssueFacts| i.first_release.clone()),
+            )
+            .flat_map(|name| [version_of(service, &name).to_string(), name])
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let known: Vec<PgRow> = sqlx::query(
+            "SELECT service, version, repo, commit_sha, build_root, path_prefix FROM releases \
+             WHERE tenant_id = $1 AND service = $2 AND version = ANY($3)",
+        )
+        .bind(tenant)
+        .bind(service)
+        .bind(&names)
+        .fetch_all(&mut *tx)
+        .await
+        .context("releases")?;
+        tx.commit().await?;
+        let mut releases = HashMap::new();
+        for r in &known {
+            let version: String = r.try_get("version")?;
+            releases.insert(
+                version.clone(),
+                Release {
+                    service: r.try_get("service")?,
+                    version,
+                    repo: r.try_get("repo")?,
+                    commit_sha: r.try_get("commit_sha")?,
+                    build_root: r.try_get("build_root")?,
+                    path_prefix: r.try_get("path_prefix")?,
+                },
+            );
+        }
+        Ok(EvidenceRows {
+            errors_total,
+            groups,
+            issues,
+            releases,
+        })
+    }
+
+    async fn upsert_release(&self, tenant: &str, release: &Release) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO releases \
+                (tenant_id, service, version, repo, commit_sha, build_root, path_prefix) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (tenant_id, service, version) DO UPDATE SET \
+                repo = excluded.repo, commit_sha = excluded.commit_sha, \
+                build_root = excluded.build_root, path_prefix = excluded.path_prefix",
+        )
+        .bind(tenant)
+        .bind(&release.service)
+        .bind(&release.version)
+        .bind(&release.repo)
+        .bind(&release.commit_sha)
+        .bind(&release.build_root)
+        .bind(&release.path_prefix)
+        .execute(&self.pool)
+        .await
+        .context("upsert release")?;
+        Ok(())
     }
 
     async fn tenant_daily_volume(

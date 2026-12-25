@@ -20,7 +20,9 @@ use std::collections::HashMap;
 use chrono::Utc;
 use serde::Deserialize;
 
-use s10_schema::envelope::{AttrValue, BugInfo, SignalEnvelope, SignalIdentity, SignalKind};
+use s10_schema::envelope::{
+    AttrValue, BugInfo, SignalEnvelope, SignalIdentity, SignalKind, StackFrame,
+};
 use s10_schema::ulid::Ulid;
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +88,7 @@ pub struct SentryFrame {
     pub module: Option<String>,
     pub lineno: Option<u64>,
     pub colno: Option<u64>,
+    pub in_app: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +254,19 @@ fn render_frames(frames: &[SentryFrame]) -> String {
         .join("\n")
 }
 
+/// The same frame with its fields kept apart, so a reader can find the file.
+/// A module name is not a path, so it stays in the text only.
+fn structured_frame(f: &SentryFrame) -> StackFrame {
+    let number = |n: Option<u64>| n.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+    StackFrame {
+        path: f.filename.clone().or_else(|| f.abs_path.clone()),
+        function: f.function.clone(),
+        line: number(f.lineno),
+        column: number(f.colno),
+        in_app: f.in_app,
+    }
+}
+
 /// The app's own grouping, if it set one. `["{{ default }}"]` (or anything
 /// containing it) means "group normally", so we leave the fingerprint empty
 /// and let `ensure_fingerprint` derive it from the message and stack.
@@ -312,6 +328,13 @@ fn sentry_event_to_envelope(event: SentryEvent) -> SignalEnvelope {
             .join("\n\n")
     });
 
+    let frames: Vec<StackFrame> = exceptions
+        .iter()
+        .filter_map(|v| v.stacktrace.as_ref()?.frames.as_deref())
+        .flat_map(|frames| frames.iter().rev())
+        .map(structured_frame)
+        .collect();
+
     let distinct_id = event
         .user
         .as_ref()
@@ -370,6 +393,7 @@ fn sentry_event_to_envelope(event: SentryEvent) -> SignalEnvelope {
             // the message and stack.
             fingerprint: custom_fingerprint(event.fingerprint.as_deref()),
             stack,
+            frames,
             breadcrumbs: vec![],
             release: event.release,
         }),

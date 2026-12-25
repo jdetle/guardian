@@ -72,6 +72,7 @@ fn violation_to_envelope(
         bug: Some(BugInfo {
             fingerprint: Some(format!("axe:{rule_id}")),
             stack: None,
+            frames: vec![],
             breadcrumbs: vec![],
             release: None,
         }),

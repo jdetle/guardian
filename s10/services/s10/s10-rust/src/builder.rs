@@ -84,6 +84,7 @@ impl EnvelopeBuilder {
         self.bug_info = Some(BugInfo {
             fingerprint: None,
             stack: Some(stack),
+            frames: vec![],
             breadcrumbs: vec![],
             release: None,
         });
