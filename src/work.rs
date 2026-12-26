@@ -579,8 +579,15 @@ impl Work {
     }
 }
 
-/// Wait for a job, ending its whole process group at the time limit.
 fn wait(child: &mut Child, group: i32, limit: Duration) -> Result<(), String> {
+    match wait_code(child, group, limit)? {
+        0 => Ok(()),
+        code => Err(format!("claude exited with status {code}")),
+    }
+}
+
+/// A normal nonzero exit is evidence for comparisons and a failure for queued jobs.
+fn wait_code(child: &mut Child, group: i32, limit: Duration) -> Result<i32, String> {
     use std::os::unix::process::ExitStatusExt;
     let started = Instant::now();
     // SAFETY (both calls): signals only the group this process created for the job.
@@ -590,11 +597,10 @@ fn wait(child: &mut Child, group: i32, limit: Duration) -> Result<(), String> {
             Ok(Some(status)) => {
                 // Anything the agent left running goes with it.
                 signal(libc::SIGTERM);
-                return match (status.success(), status.code(), status.signal()) {
-                    (true, _, _) => Ok(()),
-                    (_, Some(code), _) => Err(format!("claude exited with status {code}")),
-                    (_, _, Some(_)) => Err("it was stopped".to_string()),
-                    _ => Err("claude ended without a status".to_string()),
+                return match (status.code(), status.signal()) {
+                    (Some(code), _) => Ok(code),
+                    (_, Some(_)) => Err("it was stopped".to_string()),
+                    _ => Err("process ended without a status".to_string()),
                 };
             }
             Ok(None) if ENDING.load(Ordering::SeqCst) => {
@@ -609,7 +615,7 @@ fn wait(child: &mut Child, group: i32, limit: Duration) -> Result<(), String> {
                 std::thread::sleep(Duration::from_secs(5));
                 signal(libc::SIGKILL);
                 let _ = child.wait();
-                return Err(format!("it was stopped at the {} minute limit", limit.as_secs() / 60));
+                return Err(format!("it was stopped at the {} second limit", limit.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => return Err(e.to_string()),
