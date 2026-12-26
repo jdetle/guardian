@@ -187,6 +187,7 @@ def scan():
             "http5xx",
             "structured",
             "exception",
+            "platform",
         ):
             continue
         if row.get("route") not in ("", *PAGES):
@@ -204,9 +205,23 @@ def scan():
                 "status": "queued" if supported else "needs reproducer",
             },
         )
+        if category == "platform" and re.fullmatch(
+            r"[A-Za-z0-9_-]{1,80}", row.get("reason", "")
+        ):
+            item["signal"] = row["reason"]
         item.update(last=row["lastSeen"], count=int(row["occurrences"]))
     r.save(QUEUE, state)
-    r.save(ROOT / "scan.json", {"checked": time.time(), "groups": len(rows)})
+    r.save(
+        ROOT / "scan.json",
+        {
+            "checked": time.time(),
+            "groups": len(rows),
+            "matches": sum(int(row["occurrences"]) for row in rows),
+            "platform": sum(
+                int(row["occurrences"]) for row in rows if row["category"] == "platform"
+            ),
+        },
+    )
     return state
 
 
@@ -485,11 +500,28 @@ def main():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     op = sys.argv[1]
     if op == "status":
-        for key, item in read(QUEUE).items():
+        meta = read(ROOT / "scan.json")
+        stamp = datetime.datetime.fromtimestamp(
+            meta["checked"], datetime.UTC
+        ).isoformat()
+        print(
+            "Last successful scan",
+            stamp,
+            "· 24h groups",
+            meta["groups"],
+            "· matched lines",
+            meta.get("matches", "?"),
+            "· Azure system lines",
+            meta.get("platform", "?"),
+        )
+        for key, item in sorted(
+            read(QUEUE).items(), key=lambda x: x[1]["last"], reverse=True
+        ):
             print(
                 key,
                 item["service"],
-                item["category"],
+                item.get("signal", item["category"]),
+                item["last"],
                 item["count"],
                 item["status"],
                 item.get("url", ""),

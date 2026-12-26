@@ -51,6 +51,15 @@ class RepairTest(unittest.TestCase):
         m.r.save(m.QUEUE, state)
         self.assertEqual(self.scan(self.row), state)
 
+    def test_platform_warning_is_visible_but_never_an_edit(self):
+        state = self.scan(
+            self.row
+            | {"category": "platform", "reason": "KEDAScalerFailed", "occurrences": 3}
+        )
+        self.assertEqual(state["a" * 24]["signal"], "KEDAScalerFailed")
+        self.assertEqual(state["a" * 24]["status"], "needs reproducer")
+        self.assertEqual(m.read(self.out / "scan.json")["platform"], 3)
+
     def test_nonactionable_and_untrusted(self):
         row = self.row | {"service": "another-app", "message": "secret"}
         state = self.scan(row)
