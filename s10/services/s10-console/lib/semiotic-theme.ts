@@ -9,8 +9,9 @@
    globals.css replaces them wherever the chart draws SVG.
 
    Consumed two ways:
-   - <SemioticThemeStyle /> serializes it to `--semiotic-*` CSS custom
-     properties via `themeToCSS()` (zero client JS).
+   - `bun run generate` serializes it to `--semiotic-*` CSS custom properties
+     in lib/semiotic-theme.generated.ts, which <SemioticThemeStyle /> renders
+     (zero client JS).
    - Chart wrappers import S10_CATEGORICAL / resolveChartColor for
      per-series and per-datum colors that must match the chip colors
      defined in lib/enums.ts.
@@ -159,61 +160,4 @@ export function resolveChartColor(c: string | undefined): string | undefined {
   const m = /^var\((--[a-z0-9-]+)\)$/i.exec(c.trim());
   if (!m) return c;
   return VAR_TO_HEX[m[1]];
-}
-
-/**
- * Serialize S10_DARK_THEME to the `--semiotic-*` custom-property block that
- * semiotic's chart bundles read at render time.
- *
- * This hand-rolls what `themeToCSS()` from "semiotic/themes" produces.
- * We cannot call the upstream serializer from a server component because the
- * themes bundle ships behind a `"use client"` banner even though the function
- * is pure (SEMIOTIC-TRACKER SEM-002, docs/semiotic/tracker.md). Output parity
- * with the upstream serializer is pinned by lib/semiotic-theme.test.ts, which
- * runs both against the same theme — if upstream changes its serialization,
- * that test fails and this function gets updated alongside the bump.
- *
- * Note: the upstream var vocabulary carries chrome colors only — there are no
- * `--semiotic-categorical-*` variables. Chart wrappers must pass the palette
- * explicitly (`colors={S10_CATEGORICAL}`) until theming is reachable without
- * the root bundle (SEM-001).
- */
-export function semioticThemeCSS(selector = ":root"): string {
-  const { colors: c, typography: t, tooltip } = S10_DARK_THEME;
-  const lines: string[] = [];
-  const push = (name: string, v: string | number | undefined) => {
-    if (v !== undefined) lines.push(`  --semiotic-${name}: ${v};`);
-  };
-
-  push("bg", c.background);
-  push("text", c.text);
-  push("text-secondary", c.textSecondary);
-  push("grid", c.grid);
-  push("border", c.border);
-  push("primary", c.primary);
-  push("font-family", t.fontFamily);
-  push("focus", c.focus);
-  push("selection-color", c.selection);
-  push("selection-opacity", c.selectionOpacity);
-  push("diverging", c.diverging);
-  push("tooltip-bg", tooltip?.background);
-  push("tooltip-text", tooltip?.text);
-  push("tooltip-radius", tooltip?.borderRadius);
-  push("tooltip-font-size", tooltip?.fontSize);
-  push("tooltip-shadow", tooltip?.shadow);
-  push("border-radius", S10_DARK_THEME.borderRadius);
-  push("annotation-color", c.annotation);
-  push("legend-font-size", t.legendSize !== undefined ? `${t.legendSize}px` : undefined);
-  push("tick-font-family", t.tickFontFamily);
-  push("tick-font-size", `${t.tickSize}px`);
-  push("axis-label-font-size", `${t.labelSize}px`);
-  push("secondary", c.secondary);
-  push("surface", c.surface);
-  push("success", c.success);
-  push("danger", c.danger);
-  push("warning", c.warning);
-  push("error", c.error);
-  push("info", c.info);
-
-  return `${selector} {\n${lines.join("\n")}\n}`;
 }
