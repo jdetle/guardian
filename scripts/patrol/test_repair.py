@@ -169,6 +169,33 @@ class RepairTest(unittest.TestCase):
         ):
             m.page_patch(self.out, None, "a", self.row)
 
+    def publish_fails(self, exc, **extra):
+        item = {"status": "measured", "run": str(self.out)} | extra
+        m.r.save(m.QUEUE, {"a": item})
+        with patch.object(m, "publish", side_effect=exc):
+            m.dispatch()
+        return m.read(m.QUEUE)["a"]
+
+    def test_network_failure_is_retried_then_held(self):
+        gone = ValueError("gh exited 1")
+        self.assertEqual(self.publish_fails(gone)["status"], "measured")
+        with self.assertRaises(ValueError):
+            self.publish_fails(gone, publish_tries=m.PUBLISH_TRIES - 1)
+        self.assertEqual(m.read(m.QUEUE)["a"]["status"], "held")
+
+    def test_moved_main_is_measured_again(self):
+        stale = ValueError("stale main")
+        self.assertEqual(self.publish_fails(stale)["status"], "queued")
+        # A pushed branch needs a person, or the next run would call it proposed.
+        (self.out / "patch.sha").write_text("a")
+        with self.assertRaises(ValueError):
+            self.publish_fails(stale)
+
+    def test_failed_evidence_is_still_held(self):
+        with self.assertRaises(ValueError):
+            self.publish_fails(ValueError("did not reproduce"))
+        self.assertEqual(m.read(m.QUEUE)["a"]["status"], "held")
+
 
 if __name__ == "__main__":
     unittest.main()
