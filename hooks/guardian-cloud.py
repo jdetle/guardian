@@ -36,7 +36,7 @@ STALE_HOURS = 24
 HELLO = re.compile(r"containerapps-helloworld|aci-helloworld|/hello-world(?::|@|$)|k8se/quickstart", re.I)
 
 # List prices in USD a month, pay as you go, checked 2026-12-25. The container rates match a
-# real bill: 1 vCPU with 2 GiB, always busy, was billed 78.9 a month.
+# real bill, to within a dollar.
 CPU_BUSY, CPU_IDLE, GIB = 0.000024 * SECONDS, 0.000003 * SECONDS, 0.000003 * SECONDS
 FLAT = {
     "acr": {"basic": 5, "standard": 20, "premium": 50},
@@ -73,6 +73,22 @@ def policy():
             if isinstance(given.get(k), (int, float)) and not isinstance(given.get(k), bool):
                 p[k] = given[k]
     return p
+
+
+def is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def reading():
+    """The last reading of the bill, or None when it is missing or not in a shape this can use."""
+    snap = load(SNAPSHOT)
+    if not isinstance(snap, dict) or not (snap.get("runRate") is None or is_number(snap["runRate"])):
+        return None
+    for key in ("resources", "findings"):
+        rows = snap.get(key)
+        snap[key] = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    snap["findings"] = [f for f in snap["findings"] if isinstance(f.get("title"), str)]
+    return snap
 
 
 def money(n):
@@ -158,6 +174,10 @@ def price_postgres(name, sku, storage=32.0):
 # ---- commands ------------------------------------------------------------------------------
 
 WRAPPERS = {"sudo", "env", "time", "nohup", "command", "exec", "do", "then", "else", "{", "(", "!", "if", "while"}
+# These run another command after their own flags and numbers.
+RUNNERS = WRAPPERS | {"timeout", "gtimeout", "nice", "ionice", "xargs", "caffeinate", "stdbuf", "doas", "watch", "parallel"}
+TOOLS = {"az", "azd", "terraform", "tofu", "pulumi", "terragrunt"}
+SHELLS = {"bash", "sh", "zsh"}
 BILLABLE = re.compile(
     r"\baz\s+(?:containerapp|deployment|stack|postgres|mysql|sql|redis\w*|cosmosdb|acr|aks|vm\w*|webapp|functionapp|"
     r"appservice|network|storage|search|cognitiveservices|openai|monitor|servicebus|eventhubs|signalr)\b"
@@ -169,7 +189,8 @@ def segments(command):
     """The simple commands in a shell line. Raises ValueError when the line cannot be read."""
     text = command.replace("\\\n", " ")
     # A here-document is data for the command, unless a shell reads it.
-    text = re.sub(r"(?m)^(?!.*\b(?:bash|sh|zsh)\b)(.*<<-?\s*['\"]?(\w+)['\"]?.*)\n[\s\S]*?^\s*\2\s*$", r"\1", text)
+    text = re.sub(r"(?m)^(?!.*(?:^|[\s;|&(/])(?:bash|sh|zsh)(?:\s|$))(.*<<-?\s*['\"]?(\w+)['\"]?.*)\n[\s\S]*?^\s*\2\s*$", r"\1", text)
+    text = text.replace("`", " ; ").replace("$(", " ; ")
     lexer = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|()")
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -181,13 +202,22 @@ def segments(command):
         else:
             now.append(token)
     out.append(now)
+    # A shell that reads its commands from a pipe runs what was printed.
+    piped = any(w and os.path.basename(w[0]) in SHELLS and len(w) == 1 for w in out)
     for words in out:
+        if words and (words[0] == "eval" or piped and words[0] in ("echo", "printf")):
+            for inner in segments(" ".join(words[1:])):
+                yield inner
+            continue
+        if words and os.path.basename(words[0]) in RUNNERS:
+            at = next((i for i, w in enumerate(words) if os.path.basename(w) in TOOLS | SHELLS), None)
+            words = words[at:] if at is not None else words
         while words and (words[0] in WRAPPERS or re.match(r"^\w+=", words[0])):
             words = words[1:]
         if not words:
             continue
         head = os.path.basename(words[0])
-        if head in ("bash", "sh", "zsh") and any(re.match(r"^-\w*c$", w) for w in words[1:3]):
+        if head in SHELLS and any(re.match(r"^-\w*c$", w) for w in words[1:]):
             at = next(i for i, w in enumerate(words) if re.match(r"^-\w*c$", w))
             for inner in segments(words[at + 1]) if len(words) > at + 1 else []:
                 yield inner
@@ -210,14 +240,39 @@ def known_app(snap, name):
     return next((r for r in (snap or {}).get("resources") or [] if r.get("name") == name and r.get("size")), None)
 
 
+# Flags that every az command takes, before or after its group.
+GLOBAL_VALUE = {"-o", "--output", "--subscription", "--query"}
+GLOBAL_BARE = {"--debug", "--verbose", "--only-show-errors"}
+GROWS = {"create", "up", "start", "scale", "resize", "update", "add", "copy", "restart", "put"}
+# A change to one of these can change the bill, and this file has no price for it.
+UNPRICED = {"vm", "vmss", "aks", "mysql", "mariadb", "sql", "search", "signalr", "eventhubs", "servicebus", "webapp", "functionapp",
+            "appservice", "cognitiveservices", "ml", "databricks", "afd", "resource", "redis", "redisenterprise", "disk", "batch", "synapse",
+            "hdinsight", "kusto", "netappfiles", "vmware", "openai", "apim", "cdn", "grafana", "container"}
+# Parts of those that do not bill by themselves.
+FREE = {"firewall-rule", "tag", "identity", "config", "auth", "extension", "run-command", "secret", "log", "user", "lock", "diagnostic-settings"}
+
+
+def without_globals(words):
+    out, skip = [], False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in GLOBAL_VALUE:
+            skip = True
+        elif w.partition("=")[0] not in GLOBAL_VALUE and w not in GLOBAL_BARE:
+            out.append(w)
+    return out
+
+
 def price_words(words, snap=None):
     """The price of one simple command, or None when it adds no cost that is known of."""
     head = words[0]
-    if head in ("terraform", "tofu") and "apply" in words or head == "pulumi" and "up" in words or \
+    if head in ("terraform", "tofu", "terragrunt") and "apply" in words and "-destroy" not in words or head == "pulumi" and "up" in words or \
             head == "azd" and ({"up", "provision"} & set(words)):
         return line(head + " change", None, None, "the command does not say what it creates")
     if head != "az":
         return None
+    words = without_globals(words)
     verbs = []
     for w in words[1:]:
         if w.startswith("-"):
@@ -228,22 +283,32 @@ def price_words(words, snap=None):
     name = f.get("--name") or f.get("-n") or "(unnamed)"
     if "--help" in f or "-h" in f:
         return None
-    if group in ("deployment", "stack"):
+    if "--what-if" in f:
+        return None
+    if group == "rest":
+        method = (f.get("--method") or f.get("-m") or "get").lower()
+        return line("direct Azure change", None, None, "the request body sets the cost") if method in ("put", "patch") else None
+    if group in ("deployment", "stack") or verbs[:2] == ["group", "deployment"]:
         return line("deployment " + name, None, None, "the template sets the cost") if action == "create" else None
     if group == "containerapp":
         image = f.get("--image")
+        profile = f.get("--workload-profile-name")
+        if action in ("create", "update", "copy") and ("--yaml" in f or profile and profile.lower() != "consumption"):
+            return line("container app " + name, None, None, "a file or a workload profile sets the size", image)
         cpu, gib = number(f.get("--cpu")) if "--cpu" in f else None, number(f.get("--memory")) if "--memory" in f else None
         low = number(f["--min-replicas"]) if "--min-replicas" in f else None
         if "job" in verbs:
             if action not in ("create", "update"):
                 return None
             if "--cron-expression" not in f:
+                if (number(f.get("--min-executions")) or 0) > 0:
+                    return line("job " + name, None, None, "it always keeps some runs going", image)
                 return line("job " + name, 0.0, None, "it bills only while it runs", image) if image and HELLO.search(image) else None
             wait = number(f["--replica-timeout"]) if "--replica-timeout" in f else 1800.0
             return price_job(name, cpu if "--cpu" in f else 0.5, gib if "--memory" in f else 1.0, f["--cron-expression"], wait, image)
         if verbs[1:] == ["up"]:
             return line("container app " + name, 0.0, 10 * (0.5 * CPU_BUSY + GIB), "scales to zero by default", image)
-        if verbs[1:] == ["revision", "activate"]:
+        if verbs[1:] in (["revision", "activate"], ["revision", "copy"]):
             return line("another live copy of " + name, None, None, "two active revisions both bill")
         if verbs[1:] not in (["create"], ["update"]):
             return None
@@ -267,6 +332,13 @@ def price_words(words, snap=None):
             if got["floor"] <= was["floor"] and got["ceiling"] <= was["ceiling"] and not got["placeholder"]:
                 return None  # A cut, or no change.
         return got
+    if group == "postgres" and "server" in " ".join(verbs) and (action in ("start", "restore", "geo-restore") or
+            action == "update" and {"--sku-name", "--tier", "--storage-size", "--high-availability", "--zonal-resiliency"} & set(f)):
+        return price_postgres(name, f.get("--sku-name"), number(f["--storage-size"]) if "--storage-size" in f else 32.0)
+    if group == "cosmosdb" and ("throughput" in verbs or {"--throughput", "--max-throughput"} & set(f)) and action in GROWS | {"migrate"}:
+        return line("Cosmos DB throughput " + name, None, None, "reserved speed bills all day, used or not")
+    if group in UNPRICED and action in GROWS and not FREE & set(verbs):
+        return line("%s %s" % (group, name), None, None, "this kind usually bills all day; look up the size first")
     if action not in ("create", "up", "scale"):
         if group == "acr" and action == "update" and f.get("--sku"):
             return price_acr(name, f["--sku"])
@@ -281,11 +353,8 @@ def price_words(words, snap=None):
                 key = {"lb": "load balancer", "nat": "nat gateway"}.get(label, label.replace("-", " "))
                 return line(key + " " + name, FLAT[key], FLAT[key], "billed all day")
         return None
-    if group.startswith("redis") or group in ("aks", "vm", "vmss", "mysql", "sql", "search", "signalr", "eventhubs", "servicebus") or \
-            group == "cosmosdb" and verbs == ["cosmosdb", "create"] or group == "appservice" and "plan" in verbs:
-        if group in ("sql", "mysql", "eventhubs", "servicebus", "redis", "redisenterprise") and "firewall-rule" in " ".join(verbs):
-            return None
-        return line("%s %s" % (group, name), None, None, "this kind usually bills all day; look up the size first")
+    if verbs == ["cosmosdb", "create"]:
+        return line("cosmosdb " + name, None, None, "this kind usually bills all day; look up the size first")
     return None
 
 
@@ -426,7 +495,7 @@ def gate(fmt, event):
         command = " ".join(shlex.quote(str(c)) for c in command)
     if tool not in ("Bash", "shell", "local_shell", "exec_command") or not isinstance(command, str):
         return None
-    rules, snap = policy(), load(SNAPSHOT)
+    rules, snap = policy(), reading()
     budget = rules["monthly_budget"]
     found, title = price_command(command, snap), "Guardian cloud cost"
     if not found and re.search(r"\bgh\s+pr\s+create\b", command):
@@ -443,8 +512,11 @@ def gate(fmt, event):
         return None
     over = bool(budget and snap and (snap.get("runRate") or 0) > budget)
     text = "%s: %s. %s" % (title, "; ".join("%s: %s" % (p["what"], price_text(p)) for p in found[:4]), standing(snap, budget))
-    stop = any(p["placeholder"] or p["floor"] is None or p["floor"] >= rules["ask_above"] or
-               over and p["floor"] > 0 for p in found)
+    high = max(1000, 5 * (budget or 0))
+    stop = any(p["placeholder"] or p["floor"] is None or p["floor"] >= rules["ask_above"] or over and p["floor"] > 0 or
+               # Nobody watches a schedule, so a job that hangs reaches its ceiling.
+               p["what"].startswith("scheduled job") and (p["ceiling"] or 0) >= rules["ask_above"] or
+               (p["ceiling"] or 0) >= high for p in found)
     if not stop:
         return answer("context", text)
     if fmt == "claude":
@@ -463,20 +535,25 @@ def answer(kind, text):
 
 
 def banner():
-    snap, rules = load(SNAPSHOT), policy()
+    snap, rules = reading(), policy()
     old = age_hours(snap) if snap else None
     if old is None or old > STALE_HOURS:
         refresh()
     if not snap:
-        return ""
+        if not rules["monthly_budget"]:
+            return ""
+        return "CLOUD BILL NOT READ: a ceiling is set, but there is no reading, so nobody is watching the bill. Tell the user to run az login and then ~/.guardian/guardian-cloud collect"
     bad = [f for f in snap.get("findings") or [] if f.get("severity") != "info" and not f.get("id", "").startswith("over:")]
     budget = rules["monthly_budget"]
     over = budget and (snap.get("runRate") or 0) > budget
-    if not bad and not over:
-        return "CLOUD BILL: %s" % standing(snap, budget)
-    text = "%s: %s" % ("CLOUD BILL OVER BUDGET" if over else "CLOUD BILL NEEDS YOU", standing(snap, budget))
+    late = old is None or old > 3 * STALE_HOURS
+    if not bad and not over and not late:
+        return "CLOUD BILL: %s%s" % (standing(snap, budget), "" if snap.get("complete", True) else " At least one account did not answer, so the real bill is higher.")
+    text = "%s: %s" % ("CLOUD BILL OVER BUDGET" if over else "CLOUD BILL NEEDS YOU" if bad else "CLOUD BILL READING IS OLD", standing(snap, budget))
     for i, f in enumerate(bad[:3], 1):
         text += " %d) %s%s" % (i, f["title"], " (%s a month)." % money(f["monthly"]) if f.get("monthly") else ".")
+    if late:
+        text += " The reading is old: run az login, then guardian-cloud collect."
     return text + " Tell the user this before other work. Details: ~/.guardian/guardian-cloud"
 
 
@@ -713,12 +790,14 @@ def envelope(snap):
     at = int(dt.datetime.fromisoformat(snap["at"].replace("Z", "+00:00")).timestamp() * 1000)
     body = {k: snap.get(k) for k in ("at", "paceDays", "currency", "complete", "budget", "runRate", "monthToDate", "accounts")}
     body["findings"] = (snap.get("findings") or [])[:20]
-    body["resources"] = [{k: r.get(k) for k in ("name", "kind", "account", "monthly", "before", "size")} for r in (snap.get("resources") or [])[:40]]
+    body["resources"] = [{k: r.get(k) for k in ("name", "kind", "account", "monthly", "before", "size")} for r in (snap.get("resources") or [])[:200]]
+    # A reader can then tell a cost that is zero from one that was cut off.
+    body["resourceCount"] = len(snap.get("resources") or [])
     # The time names the reading, so sending it twice keeps one copy.
     bits = (at << 80) | (int(hashlib.sha256(("guardian.cloud" + snap["at"]).encode()).hexdigest(), 16) & ((1 << 80) - 1))
     ulid = "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(bits >> (i * 5)) & 31] for i in range(25, -1, -1))
-    amounts = {"run_rate": snap.get("runRate"), "month_to_date": snap.get("monthToDate"), "budget": snap.get("budget"),
-               "findings": len(snap.get("findings") or [])}
+    # Readers with a low role can see measurements, so no money goes in them.
+    amounts = {"findings": len(snap.get("findings") or [])}
     return {"schema_version": "s10/2", "kind": "event", "signal_id": ulid, "occurred_at": snap["at"], "source": "own", "received_via": "sdk",
             "resource": {"service_name": "guardian"}, "name": "cloud.snapshot", "attributes": {"provider": "azure"},
             "measurements": {k: v for k, v in amounts.items() if v is not None}, "body": body}
@@ -748,7 +827,7 @@ def main(argv):
     elif what == "gate":
         try:
             out = gate(rest[0] if rest else "claude", json.load(sys.stdin))
-        except (ValueError, OSError, AttributeError, subprocess.SubprocessError):
+        except Exception:  # A fault here must not stop the agent's other work.
             out = None
         if out:
             print(json.dumps(out))
@@ -765,9 +844,9 @@ def main(argv):
         if files is None:
             sys.exit("guardian-cloud: could not compare this branch with its base")
         print("\n".join(pull_lines(files)) if files else "No priced infrastructure changes. Prices cover Azure Bicep, Terraform and az commands.")
-        print(standing(load(SNAPSHOT), policy()["monthly_budget"]))
+        print(standing(reading(), policy()["monthly_budget"]))
     elif what in ("collect", "show"):
-        snap = collect() if what == "collect" else load(SNAPSHOT)
+        snap = collect() if what == "collect" else reading()
         if not snap:
             sys.exit("guardian-cloud: no reading yet. Run: guardian-cloud collect")
         if "--quiet" in rest:
@@ -789,7 +868,7 @@ def main(argv):
         for p in snap["problems"]:
             print("Not read: " + p)
     elif what == "push":
-        snap = load(SNAPSHOT)
+        snap = reading()
         if not snap:
             sys.exit("guardian-cloud: no reading yet. Run: guardian-cloud collect")
         push(snap)

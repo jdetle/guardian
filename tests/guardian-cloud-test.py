@@ -118,10 +118,10 @@ class Gate(Base):
 
 class Banner(Base):
     def test_over_budget_comes_first_and_names_the_worst(self):
-        self.snapshot(rate=859, findings=[cloud.finding("sample", "critical", "job pull runs Microsoft's sample image", 22.4, "pull", "x")])
+        self.snapshot(rate=640, findings=[cloud.finding("sample", "critical", "job pull runs Microsoft's sample image", 22.4, "pull", "x")])
         text = cloud.banner()
         self.assertTrue(text.startswith("CLOUD BILL OVER BUDGET"))
-        self.assertIn("$859", text)
+        self.assertIn("$640", text)
         self.assertIn("job pull", text)
 
     def test_quiet_when_nobody_uses_it(self):
@@ -259,6 +259,44 @@ class Reading(Base):
         self.assertEqual(one, two)
         self.assertRegex(one["signal_id"], r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
         self.assertNotIn("/s/x/", json.dumps(one))
+
+
+class Gaps(Base):
+    """Ways round the gate that a review found."""
+
+    def test_a_costly_command_is_stopped_however_it_is_written(self):
+        big = "az containerapp create -n x --cpu 4 --memory 8Gi --min-replicas 10"
+        for command in ("az -o json containerapp create -n x --cpu 4 --memory 8Gi --min-replicas 10", "timeout 600 " + big, "nice -n 5 " + big,
+                        "sudo -E " + big, "env -i A=1 " + big, "xargs " + big, "eval '%s'" % big, "echo `%s`" % big, "echo $(%s)" % big,
+                        "bash -euo pipefail -c '%s'" % big, "echo '%s' | bash" % big,
+                        "az --subscription s vm create -n v", "az vm start -n v", "az vm resize -n v --size L",
+                        "az postgres flexible-server start -n p", "az postgres flexible-server update -n p --sku-name Standard_D64s_v3",
+                        "az cosmosdb cassandra table throughput update -n t --max-throughput 1000000", "az containerapp update -n x --yaml a.yaml",
+                        "az containerapp create -n x --yaml a.yaml", "az containerapp create -n x --workload-profile-name D32",
+                        "az containerapp revision copy -n x --cpu 4", "az aks nodepool add -n n", "az appservice plan update -n p --sku P3V3",
+                        "az resource create -n r", "az rest --method put --url u", "az group deployment create -n d", "az webapp create -n w",
+                        "az containerapp job create -n j --cron-expression '* * * * *' --cpu 4 --memory 8Gi",
+                        "az containerapp create -n x --min-replicas 0 --max-replicas 1000", "terragrunt apply"):
+            with self.subTest(command):
+                self.assertEqual(ask(command)[0], "ask")
+
+    def test_harmless_commands_stay_silent(self):
+        for command in ("az -o json containerapp list", "az vm list", "az rest --method get --url u", "az vm run-command create -n r",
+                        "az deployment group create -g g --what-if", "terraform apply -destroy", "az sql server firewall-rule create -n f",
+                        "cat > deploy.sh <<'EOF'\naz vm create -n v\nEOF", "az cosmosdb show -n c", "timeout 5 az vm list"):
+            with self.subTest(command):
+                self.assertEqual(ask(command)[0], "silent")
+
+    def test_a_watcher_that_stopped_says_so(self):
+        self.assertEqual(cloud.banner(), "")
+        cloud.save(cloud.POLICY, {"monthly_budget": 100})
+        self.assertIn("NOT READ", cloud.banner())
+
+    def test_a_broken_reading_does_not_open_the_gate(self):
+        for snap in ({"runRate": "640"}, {"runRate": 1, "resources": 4, "findings": [{"severity": "critical"}]}, [1]):
+            cloud.save(cloud.SNAPSHOT, snap)
+            self.assertEqual(ask("az vm create -n v")[0], "ask")
+            cloud.banner()
 
 
 if __name__ == "__main__":

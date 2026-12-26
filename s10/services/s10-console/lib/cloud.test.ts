@@ -26,7 +26,7 @@ describe("the reading", () => {
   });
   test("an amount that did not arrive is unknown, not zero", () => {
     expect(money(parseCloud({ at: body.at })!.runRate)).toBe("unknown");
-    expect(money(858.84)).toBe("$859");
+    expect(money(123.84)).toBe("$124");
     expect(money(5.5)).toBe("$5.50");
   });
 });
