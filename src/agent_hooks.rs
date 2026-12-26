@@ -41,6 +41,7 @@ pub const ASSETS: &[(&str, &str)] = assets![
     "hooks/cursor-commands/guardian-snooze.md",
     "hooks/cursorignore-checklist.json",
     "hooks/cursorignore_check.py",
+    "hooks/guardian-cloud.py",
     "hooks/hook_policy.default.json",
     "hooks/hooks.json",
     "hooks/install-hooks.sh",

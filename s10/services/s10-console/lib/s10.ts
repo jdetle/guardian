@@ -183,12 +183,12 @@ async function call<T>(path: string, init: RequestInit, opts: CallOptions = {}):
 }
 
 /** Flexible search over recorded envelopes (role-redacted server-side). */
-export async function queryEnvelopes(f: QueryFilters, scope?: Scope): Promise<EnvelopeRow[]> {
+export async function queryEnvelopes(f: QueryFilters, scope?: Scope, opts?: CallOptions): Promise<EnvelopeRow[]> {
   const data = await call<{ rows: EnvelopeRow[] }>("/v1/admin/query", {
     method: "POST",
     headers: authHeaders(scope),
     body: JSON.stringify(queryBody(f, scope)),
-  });
+  }, opts);
   // The query API has no exclude filter, so self-telemetry is dropped here. The
   // server applied `limit` before this filter, so a self-heavy window may return
   // slightly fewer than `limit` rows — fine for the low volumes this console sees.

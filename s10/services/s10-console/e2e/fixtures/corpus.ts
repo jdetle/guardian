@@ -408,10 +408,34 @@ function flagshipBug(now: number): Envelope {
   };
 }
 
+/** One made-up cloud bill, over its ceiling, the way `guardian-cloud push` sends it. */
+function cloudSnapshot(now: number): Envelope {
+  const at = now - HOUR;
+  const app = (name: string, monthly: number, before: number, cpu: number) =>
+    ({ name, kind: "microsoft.app/containerapps", account: "shop", monthly, before, size: { cpu, gib: cpu * 2, min: 1, max: 2 } });
+  const body = {
+    at: new Date(at).toISOString(), paceDays: ["2026-12-20", "2026-12-23"], currency: "USD", complete: true,
+    budget: 100, runRate: 312.4, monthToDate: 240.1,
+    findings: [
+      { id: "over:all", severity: "critical", title: "The bill runs at $312 a month against a ceiling of $100", monthly: 212.4, resource: "all accounts", fix: "Start with the largest finding below." },
+      { id: "sample:pull-orders", severity: "critical", title: "job pull-orders runs Microsoft's sample image, not your code", monthly: 22.4, resource: "pull-orders", fix: "Deploy the real image or delete the job." },
+      { id: "idle:old-admin", severity: "warning", title: "old-admin is always on and had no requests in 7 days", monthly: 39.4, resource: "old-admin", fix: "az containerapp update -g rg -n old-admin --min-replicas 0" },
+    ],
+    resources: [app("storefront", 157.8, 78.9, 2), app("old-admin", 39.4, 39.4, 0.5),
+      { name: "pull-orders", kind: "microsoft.app/jobs", account: "shop", monthly: 22.4, before: 22.4, size: null }],
+  };
+  return {
+    tenant_id: "rust-blog", signal_id: "01KDCLOUDSNAPSHOT000000000", kind: "event", ingested_at_ms: at,
+    category: "system", source: "own", severity: "info", name: "cloud.snapshot", distinct_id: "",
+    envelope: { schema_version: "s10/2", kind: "event", name: "cloud.snapshot", body },
+  };
+}
+
 export function buildCorpus(now: number = Date.now(), count = 260): Corpus {
   const envelopes: Envelope[] = [];
   for (let i = 0; i < count; i++) envelopes.push(oneEnvelope(i, now));
   envelopes.push(flagshipBug(now));
+  envelopes.push(cloudSnapshot(now));
   for (let i = 0; i < 60; i++) envelopes.push(oneHttpSpan(i, now));
   for (let i = 0; i < 36; i++) envelopes.push(oneUptimeCheck(i, now));
   for (let i = 0; i < 48; i++) envelopes.push(oneWebVital(i, now));

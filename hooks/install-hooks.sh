@@ -37,6 +37,10 @@ cp "$SCRIPT_DIR/resources.md" "$HOOKS_DIR/"
 chmod +x "$HOOKS_DIR"/*.sh
 chmod +x "$HOOKS_DIR/cursorignore_check.py" "$HOOKS_DIR/iso_to_epoch.py" 2>/dev/null || true
 mkdir -p "$GUARDIAN_DIR"
+# The cloud bill: one paragraph at session start, and a price before a costly command.
+cp "$SCRIPT_DIR/guardian-cloud.py" "$GUARDIAN_DIR/guardian-cloud.new"
+chmod +x "$GUARDIAN_DIR/guardian-cloud.new"
+mv -f "$GUARDIAN_DIR/guardian-cloud.new" "$GUARDIAN_DIR/guardian-cloud"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [ -f "$REPO_ROOT/scripts/guardian-queue.sh" ]; then
     cp "$REPO_ROOT/scripts/guardian-queue.sh" "$GUARDIAN_DIR/"

@@ -46,6 +46,7 @@ Guardian targets that gap: **it makes “how hard are we pushing this laptop?”
 | Claude Code | `hooks/claude/`, `scripts/install-claude-hooks.sh` | CLI, desktop app, IDE extensions — `SessionStart`, `UserPromptSubmit`, `PreToolUse`, and session tracking: `PostToolUse`, `Stop`, `SessionEnd` (merged into `~/.claude/settings.json` → `hooks`). See [docs/claude-code.md](docs/claude-code.md). |
 | Policy | `~/.guardian/config.toml` | Thresholds, `[prompt_gate]`, `[tool_gate]`, `[session_budget]`, `[disk]`, `[queue]`, `[cursorignore_policy]` |
 | Agent work queue | `scripts/guardian-queue.sh`, `~/.guardian/agent_queue.jsonl` | CLI to add/list/pop deferred prompts; optional enqueue-on-block + clear-pressure notifier |
+| Cloud bill | `hooks/guardian-cloud.py`, `~/.guardian/cloud.json` | Reads Azure costs, prices a command or a pull request before it ships, and says what to fix first |
 | Weekly report | `scripts/guardian-report.py`, `~/.guardian/gate_events.jsonl` | Text, JSON or one self-contained HTML page: time at each level, work per agent, and what the gates held, refused or warned about |
 | Guardian.app | `app/`, `scripts/install-app.sh` | SwiftUI **menu bar app** (optional, no Dock icon) — level and why, snooze / allow once, memory, swap, disk, per-agent RAM, today's time at each level, config problems, and **Find space to free**. See [Menu bar app](#menu-bar-app). |
 | Stress tests | `tests/stress/` | **Containerized** hook validation (no bare-metal stress) |
@@ -454,6 +455,31 @@ Each one carries the machine name, Guardian's version and the time. It never sen
 Open **Machines** in S10 and select the site that owns the key. Use a unique, non-personal alias per machine to keep their samples separate.
 
 Sending never slows monitoring down. If S10 does not answer, Guardian keeps the last hour in memory, tries less and less often, and drops the oldest minute first.
+
+### Watch the cloud bill (`guardian-cloud`)
+
+Guardian can read your Azure bill and tell you, and your agents, before it grows. It is off until you set a ceiling:
+
+```bash
+~/.guardian/guardian-cloud budget 100   # monthly ceiling
+~/.guardian/guardian-cloud collect      # read costs with your own `az login`
+~/.guardian/guardian-cloud              # what is wrong, worst first
+```
+
+| When | What happens |
+|---|---|
+| A session starts | The bill is the first line. Over the ceiling, it names the worst findings and asks the agent to tell you |
+| An agent runs `az`, `azd`, `terraform`, `tofu` or `pulumi` | Claude Code asks you first when the change costs $10 a month or more, has no known price, runs a sample image, or adds any cost while you are over the ceiling. Codex has no such question, so the command is refused and you run it yourself |
+| An agent runs `gh pr create` | The agent gets the monthly price of the Bicep, Terraform and `az` changes on the branch, to put in the pull request. `guardian-cloud pr` shows the same |
+
+It looks for sample images left in production, scheduled jobs that keep failing, apps that are always on with no requests in 7 days, extra live revisions, costs that rose by half in a week, and accounts with no budget alert.
+
+What to know:
+
+- It reads Azure and never changes it. The readings stay in `~/.guardian`, readable only by you, unless [`[s10]`](#send-usage-to-s10-s10) is set up. Then each daily reading also goes to your S10, whose console shows it above every screen.
+- The monthly pace is the average of four recent whole days, because Azure takes a day or two to finish a day. A saving you made today shows later.
+- Prices are list prices in a small table. Anything else says "price unknown" and asks. It never counts as zero.
+- It guards commands that agents run. It does not see the Azure portal, a deploy that runs in CI, or Cursor's commands.
 
 ### Weekly report (`guardian-report`)
 
