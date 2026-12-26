@@ -1,0 +1,37 @@
+# Guardian dependency trials
+
+This optional macOS worker uses Guardian 0.21 foreground batches. It never enables automatic Claude jobs, signs reviews, merges or deploys. The reviewed repositories and supported update groups live in runner.py.
+
+| Repository | Direct update groups | Runtime checks |
+| --- | --- | --- |
+| jdetle/guardian, S10 console | Next.js, React with React DOM, Semiotic | Production builds, Bun tests, Chromium login, handoff, Machines and Guardian feed tests against a mock service |
+| jdetle/jacquard, web | pg, React with React DOM, Three.js | Production builds, type checks, Bun tests, disposable PostgreSQL JSONB and rollback, local Rust service with test GitHub OAuth, practice signing, stale readings, import and checkpoint restoration |
+
+## Operating the worker
+
+Use a logged-in Mac with Guardian and its daemon, Python 3.11+, Homebrew Git, authenticated GitHub CLI, Node, Bun, PostgreSQL tools, FFmpeg, the Playwright Chromium build matching the lockfile, and the pinned Jacquard Rust toolchain with cached crates. The login needs permission to fetch both repositories, add branches and open pull requests. The worker needs at least 8 GB free for a new pair. Use a trusted checkout.
+
+```sh
+python3 -B scripts/patrol/test_runner.py
+python3 -B scripts/patrol/install.py install
+launchctl print gui/$(id -u)/com.guardian.dependency-trials
+cat ~/.guardian/dependency-trials/{guardian,jacquard}.json
+```
+
+The LaunchAgent wakes at login and every 30 minutes. Each repository is normally due once a day. It waits for AC power, five minutes of input inactivity, a fresh daemon sample, low CPU use and no reported active agent. Guardian admits one heavy step at a time. An active step can finish when you return. Launching a new step checks for spare capacity again. Stale state, pressure, failures and missing evidence hold publication. Read history.jsonl and scheduler.log in the same directory for the reason. Failed work retries after six hours. Use the following commands separately to pause, resume or uninstall.
+
+```sh
+touch ~/.guardian/dependency-trials/paused
+rm ~/.guardian/dependency-trials/paused
+python3 scripts/patrol/install.py remove
+```
+
+Installation copies a reviewed snapshot. Reinstall after changing this worker. The scan command resolves candidates without publishing and refreshes the daily timer. Existing draft PRs hold additional updates for that repository until a later scan.
+
+## Trust and evidence
+
+Only trusted upstream main branches are tested. Never point this at third-party pull requests. The worker resolves compatible stable versions inside the existing manifest ranges. It prioritizes reductions in package/advisory pairs. It skips new findings, compares test names and browser outcomes, checks recordings, and rechecks the base before creating a draft. Timing differences are descriptive single measurements. The production services and customer accounts are outside the trial. These checks cover the listed journeys, not every code path in an upgraded package.
+
+Installs disable lifecycle scripts. The worker passes a limited environment to tests. The macOS trial profile limits filesystem writes and outbound connections during builds and test execution. It does not provide VM isolation. Dependency metadata and package downloads require network access. The worker uses a local GitHub login outside the test process. Only the manifest and lockfile go into the update branch. The two WebM files and metrics live on a separate evidence branch with the same repository visibility. Do not delete that branch while reviewers need the links. The S10 clips run at half speed. Raw service logs and fixture sessions are never attached.
+
+A matching evidence or update ref suppresses duplicate submissions for a version. If publication is interrupted after a ref is created, inspect the remote refs before retrying. Close or merge drafts manually. A new repository needs its own reviewed recipe and assertions before inclusion.
