@@ -1,0 +1,44 @@
+let recent=ago(1h);
+let silence=stream
+| extend pattern=iff(heartbeat,pattern,"all")
+| summarize occurrences=count(),firstSeen=min(TimeGenerated),lastSeen=max(TimeGenerated),slots=count_distinct(bin(TimeGenerated,15m)) by service,pattern,heartbeat
+| where heartbeat and slots>=85 and lastSeen<recent
+| extend reason="CadenceLost";
+let history=stream
+| summarize occurrences=count(),firstSeen=min(TimeGenerated),lastSeen=max(TimeGenerated),
+    previous=countif(TimeGenerated<recent),currentCount=countif(TimeGenerated>=recent),
+    p95=percentile(iff(TimeGenerated<recent,elapsed,long(null)),95),
+    p50Now=percentile(iff(TimeGenerated>=recent,elapsed,long(null)),50),
+    durations=countif(TimeGenerated<recent and isnotnull(elapsed)),
+    activeDurations=countif(TimeGenerated>=recent and isnotnull(elapsed))
+    by service,pattern
+| extend reason=case(
+    currentCount>=30 and currentCount>5.0*previous/23.0 and previous>=23,"VolumeSurge",
+    durations>=30 and activeDurations>=5 and p50Now>1000 and p50Now>3*p95,"LatencyShift","")
+| where isnotempty(reason);
+let windows=stream
+| summarize occurrences=count(),firstSeen=min(TimeGenerated),lastSeen=max(TimeGenerated),
+    limitedCount=countif(limited),zeros=countif(outputCount==0),maxAttempt=max(attempts),
+    retryRows=countif(attempts>1)
+    by service,pattern,bucket=bin(TimeGenerated,1h)
+| extend reason=case(limitedCount>=5 and limitedCount>=occurrences*0.8,"RepeatedLimits",
+    zeros>=10 and zeros==occurrences,"NoOutput",
+    maxAttempt>=5 and retryRows>=3,"RetryLoop","")
+| where isnotempty(reason);
+let churn=stream
+| where lifecycle in ("ContainerStarted","ContainerTerminated")
+| summarize occurrences=count(),firstSeen=min(TimeGenerated),lastSeen=max(TimeGenerated),
+    starts=countif(lifecycle=="ContainerStarted"),stops=countif(lifecycle=="ContainerTerminated")
+    by service,bucket=bin(TimeGenerated,1h)
+| where starts>=5 and stops>=5
+| extend reason="RestartLoop",pattern="lifecycle";
+let pending=stream
+| where isnotempty(correlation) and phase in ("started","start","completed","finished","end","cancelled","failed")
+| summarize began=maxif(TimeGenerated,phase in ("started","start")),ended=maxif(TimeGenerated,phase !in ("started","start")) by service,correlation
+| where began<ago(30m) and (isnull(ended) or ended<began)
+| summarize occurrences=count(),firstSeen=min(began),lastSeen=max(began) by service
+| where occurrences>=3
+| extend reason="MissingCompletions",pattern="operation";
+union history,windows,churn,pending,silence
+| summarize occurrences=sum(occurrences), firstSeen=min(firstSeen),lastSeen=max(lastSeen) by service,reason,pattern
+| extend signature=substring(hash_sha256(strcat(service,"|",reason,"|",pattern)),0,24),category="behavior",route=""

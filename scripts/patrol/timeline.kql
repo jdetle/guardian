@@ -1,0 +1,10 @@
+// Retain time, workload and anonymous patterns. Never persist request or trace IDs.
+stream
+| extend traceKey=iff(isempty(correlation),"",substring(hash_sha256(correlation),0,24))
+| summarize occurrences=count(), firstSeen=min(TimeGenerated), lastSeen=max(TimeGenerated),
+    starts=countif(lifecycle=="ContainerStarted"),stops=countif(lifecycle=="ContainerTerminated"),
+    limitedRows=countif(limited), emptyRows=countif(outputCount==0), measuredRows=countif(isnotnull(outputCount)), produced=sum(outputCount),
+    retries=countif(attempts>1), maxMs=max(elapsed),
+    patterns=make_set(pattern,8), traces=make_set_if(traceKey,isnotempty(traceKey),64)
+    by service,component,bucket=bin(TimeGenerated,5m)
+| extend category="timeline"
