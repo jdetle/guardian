@@ -79,6 +79,30 @@ class PatrolTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.publish(self.root)
 
+    def test_review_closed_advances_before_daily_scan(self):
+        status = self.root / "guardian.json"
+        worker.save(status, dict(status="waiting for review", next=10**12))
+        with (
+            patch.object(worker, "idle", return_value=True),
+            patch.object(worker, "pending", return_value=[]),
+            patch.object(worker, "checkout_main", return_value="a" * 40),
+            patch.object(worker, "scan", return_value=[]) as scan,
+        ):
+            worker.tick("guardian")
+            scan.assert_called_once()
+
+    def test_open_review_does_not_repeat_registry_scan(self):
+        worker.save(
+            self.root / "guardian.json", dict(status="waiting for review", next=10**12)
+        )
+        with (
+            patch.object(worker, "idle", return_value=True),
+            patch.object(worker, "pending", return_value=[1]),
+            patch.object(worker, "checkout_main") as checkout,
+        ):
+            worker.tick("guardian")
+            checkout.assert_not_called()
+
     def test_busy_defers(self):
         with (
             patch.object(worker, "idle", return_value=False),

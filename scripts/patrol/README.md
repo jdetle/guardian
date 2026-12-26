@@ -26,7 +26,7 @@ rm ~/.guardian/dependency-trials/paused
 python3 scripts/patrol/install.py remove
 ```
 
-Installation copies a reviewed snapshot. Reinstall after changing this worker. The scan command resolves candidates without publishing and refreshes the daily timer. Existing draft PRs hold additional updates for that repository until a later scan.
+Installation copies a reviewed snapshot. Reinstall after changing this worker. The scan command resolves candidates without publishing and refreshes the daily timer. Each idle wake rechecks open dependency PRs. When the current review closes, the worker refreshes the queue against main immediately, even before the next daily scan. Capacity deferrals retry after 30 minutes.
 
 ## Trust and evidence
 

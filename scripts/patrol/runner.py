@@ -731,10 +731,13 @@ def tick(repo, scan_only=False):
     status = ROOT / (repo + ".json")
     now = time.time()
     previous = json.loads(status.read_text()) if status.exists() else {}
-    if not scan_only and now < previous.get("next", 0):
-        return
-    if not scan_only and not idle():
-        return
+    if not scan_only:
+        if not idle():
+            return
+        if now < previous.get("next", 0):
+            # Recheck only the review, not the registry, until the daily scan is due.
+            if previous.get("status") != "waiting for review" or pending(repo):
+                return
     with tempfile.TemporaryDirectory(
         dir="/private/tmp", prefix="guardian-trial-"
     ) as tmp:
@@ -803,7 +806,18 @@ def tick(repo, scan_only=False):
                         timeout=1500,
                     ),
                 )
-            batch(tasks, dest)
+            try:
+                batch(tasks, dest)
+            except subprocess.CalledProcessError:
+                report = dest / "queue/status.json"
+                if report.exists():
+                    rows = json.loads(report.read_text())["tasks"]
+                    if any(
+                        row["status"] == "deferred" or row.get("exit") == 75
+                        for row in rows
+                    ):
+                        return finish("waiting for capacity", 1800)
+                raise
             for name in ["package.json", "bun.lock"]:
                 check(
                     (root / "after" / APPS[repo] / name).read_bytes()
@@ -848,8 +862,15 @@ def main():
             {"time": time.time(), "paused": (ROOT / "paused").exists()},
         )
     if op in ("services", "measure"):
-        if (ROOT / "paused").exists() or not idle():
-            sys.exit("deferred: machine in use")
+        # A build can briefly keep CPU high after it has exited.
+        for _ in range(12):
+            if (ROOT / "paused").exists():
+                sys.exit(75)
+            if idle():
+                break
+            time.sleep(5)
+        else:
+            sys.exit(75)
         if op == "services":
             services(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
         else:
