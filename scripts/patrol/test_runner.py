@@ -1,7 +1,11 @@
+import json
+import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+import fixes
 import runner as worker
 
 
@@ -110,6 +114,151 @@ class PatrolTest(unittest.TestCase):
         ):
             worker.tick("guardian")
             checkout.assert_not_called()
+
+    def offers(self):
+        return [
+            dict(package="semiotic", updates=[["semiotic", "3.7.1", "3.15.3"]]),
+            dict(package="react", updates=[["react", "19.2.6", "19.3.1"]]),
+        ]
+
+    def test_failed_update_lets_the_next_one_run(self):
+        first, second = self.offers()
+        worker.record_failure("guardian", first, "tree", "failed")
+        queue = worker.choose("guardian", [first, second], "tree")
+        self.assertEqual(queue, [second, first])
+        worker.record_failure("guardian", first, "tree", "failed")
+        self.assertEqual(worker.choose("guardian", [first, second], "tree"), [second])
+        # A code change may have fixed it.
+        self.assertEqual(
+            worker.choose("guardian", [first, second], "new tree"), [first, second]
+        )
+
+    def trial(self, rows):
+        dest = self.root / "run"
+
+        def fake(tasks, directory):
+            (directory / "queue").mkdir()
+            worker.save(directory / "queue/status.json", {"tasks": rows})
+            raise subprocess.CalledProcessError(1, "guardian")
+
+        with patch.object(worker, "batch", fake):
+            worker.attempt(self.root, dest, [])
+
+    def test_only_the_candidate_is_blamed(self):
+        ok = dict(id="guardian-before", status="passed")
+        with self.assertRaises(worker.UpdateFailed):
+            self.trial([ok, dict(id="guardian-after", status="failed", exit=1)])
+
+    def test_broken_main_is_not_the_updates_fault(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.trial(
+                [
+                    dict(id="guardian-before", status="failed", exit=1),
+                    dict(id="guardian-after", status="blocked"),
+                ]
+            )
+
+    def test_busy_mac_is_not_a_failure(self):
+        with self.assertRaises(worker.Deferred):
+            self.trial([dict(id="guardian-after", status="failed", exit=75)])
+
+    def test_excerpt_shows_why_a_test_failed(self):
+        lines = ["quiet"] * 200 + ["expected blue"] + ["(fail) theme"] + ["later"] * 200
+        (self.root / "after-logs/tests").write_text("\n".join(lines))
+        self.assertIn("expected blue", worker.excerpt(self.root))
+
+    def test_published_body_names_changed_files(self):
+        path = self.root / "fix/s10/services/s10-console/lib/theme.generated.ts"
+        path.parent.mkdir(parents=True)
+        path.write_text("export {}")
+        worker.compare(self.root)
+        self.assertIn("theme.generated.ts", (self.root / "body.md").read_text())
+
+
+class FixTest(unittest.TestCase):
+    """Claude is replaced by a script that makes one edit."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.source = self.root / "source"
+        for name, text in {
+            "web/lib/chart.ts": "export const size = 1;\n",
+            "web/lib/chart.test.ts": "test\n",
+            "web/lib/session.ts": "secret\n",
+            "web/package.json": "{}\n",
+        }.items():
+            (self.source / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.source / name).write_text(text)
+        self.outside = self.root / "private.txt"
+        self.outside.write_text("private")
+        modules = self.root / "after/web/node_modules"
+        modules.mkdir(parents=True)
+        (modules / "types.d.ts").write_text("types")
+        (modules / "planted").symlink_to(self.outside)
+
+    def run_with(self, script, ok=True):
+        tools = self.root / "bin"
+        tools.mkdir()
+        (tools / "claude").write_text(
+            "#!/bin/sh\ncat > /dev/null\n"
+            + script
+            + "\necho '"
+            + json.dumps({"is_error": not ok, "result": "signed out"})
+            + "'\n"
+        )
+        (tools / "claude").chmod(0o755)
+        path = str(tools) + ":" + os.environ["PATH"]
+        with patch.dict(os.environ, PATH=path):
+            fixes.ask_claude(
+                self.source, self.root, "web", [["three", "1", "2"]], "failed", "log"
+            )
+
+    def test_small_source_edit_is_kept(self):
+        self.run_with("echo 'export const size = 2;' > lib/chart.ts")
+        self.assertEqual(fixes.listed(self.root / "fix"), ["web/lib/chart.ts"])
+        self.assertTrue((self.root / "ai-fix").exists())
+
+    def test_planted_link_is_removed_and_types_stay(self):
+        self.run_with("test ! -e node_modules/planted && cp node_modules/types.d.ts lib/new.ts")
+        self.assertEqual(fixes.listed(self.root / "fix"), ["web/lib/new.ts"])
+        self.assertEqual(self.outside.read_text(), "private")
+
+    def refuse(self, script, why, ok=True):
+        with self.assertRaisesRegex(ValueError, why):
+            self.run_with(script, ok)
+        self.assertEqual(fixes.listed(self.root / "fix"), [])
+
+    def test_tests_cannot_be_edited(self):
+        self.refuse("echo skip > lib/chart.test.ts", "protected file")
+
+    def test_session_code_cannot_be_edited(self):
+        self.refuse("echo open > lib/session.ts", "protected file")
+
+    def test_package_file_cannot_be_edited(self):
+        self.refuse("echo '{ }' > package.json", "protected file")
+
+    def test_file_cannot_be_deleted(self):
+        self.refuse("rm lib/chart.ts", "removes or renames")
+
+    def test_link_cannot_be_added(self):
+        self.refuse("ln -s ../../../private.txt lib/x.ts", "unusable edit")
+
+    def test_silenced_error_is_refused(self):
+        self.refuse("echo '// @ts-ignore' >> lib/chart.ts", "hides a problem")
+
+    def test_rewrite_is_refused(self):
+        self.refuse("seq 1 400 > lib/chart.ts", "too large")
+
+    def test_no_change_is_reported(self):
+        self.refuse("true", "no safe fix")
+
+    def test_signed_out_claude_is_reported(self):
+        self.refuse("true", "signed out", ok=False)
+
+    def test_off_until_the_owner_turns_it_on(self):
+        self.assertFalse(fixes.enabled(self.root))
 
 
 if __name__ == "__main__":

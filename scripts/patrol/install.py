@@ -27,6 +27,7 @@ dest = root / "worker"
 dest.mkdir(parents=True, exist_ok=True)
 for name in (
     "runner.py",
+    "fixes.py",
     "validate.mjs",
     "postgres.cjs",
     "trial.config.ts",

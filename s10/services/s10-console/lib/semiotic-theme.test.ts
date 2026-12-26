@@ -8,8 +8,8 @@ import {
   S10_CHART_COLORS,
   S10_DARK_THEME,
   resolveChartColor,
-  semioticThemeCSS,
 } from "@/lib/semiotic-theme";
+import { SEMIOTIC_THEME_CSS } from "@/lib/semiotic-theme.generated";
 
 const HEX = /^#[0-9a-f]{6}$/;
 const HEX_OR_RGBA = /^(#[0-9a-f]{6}|rgba\(\d+, \d+, \d+, 0?\.\d+\)|transparent)$/;
@@ -61,18 +61,17 @@ describe("one palette", () => {
 
 describe("semioticThemeCSS", () => {
   test("serializes the theme to --semiotic-* custom properties", () => {
-    const css = semioticThemeCSS(":root");
+    const css = SEMIOTIC_THEME_CSS;
     expect(css).toContain(":root");
     expect(css).toContain("--semiotic-text: #e9ebf0");
     expect(css).toContain("--semiotic-primary: #4472e0");
   });
 
   // SEMIOTIC-TRACKER SEM-002: themes bundle is "use client"-bannered, so the
-  // server component uses our serializer. This parity pin guarantees the two
-  // never drift — when a semiotic bump changes themeToCSS output, this fails
-  // and semioticThemeCSS must be updated in the same PR.
+  // server component renders a generated copy. If this fails after a semiotic
+  // update or a theme change, run `bun run generate`.
   test("matches upstream themeToCSS byte for byte", () => {
-    expect(semioticThemeCSS(":root")).toBe(themeToCSS(S10_DARK_THEME, ":root"));
+    expect(SEMIOTIC_THEME_CSS).toBe(themeToCSS(S10_DARK_THEME, ":root"));
   });
 });
 

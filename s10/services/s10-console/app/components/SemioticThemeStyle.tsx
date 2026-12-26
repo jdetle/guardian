@@ -11,15 +11,13 @@
    // only from the root "semiotic" bundle — context theming would pull the
    // full library into the client chunk. Row: docs/semiotic/tracker.md
    // SEMIOTIC-TRACKER SEM-002: "semiotic/themes" ships a "use client" banner,
-   // so its themeToCSS() cannot be called from a server component; the CSS is
-   // serialized by our parity-tested semioticThemeCSS() instead.
+   // so its themeToCSS() cannot be called from a server component; `bun run
+   // generate` calls it ahead of time and a test keeps the result current.
    // Row: docs/semiotic/tracker.md
    ============================================================================ */
 
-import { semioticThemeCSS } from "@/lib/semiotic-theme";
-
-const THEME_CSS = semioticThemeCSS(":root");
+import { SEMIOTIC_THEME_CSS } from "@/lib/semiotic-theme.generated";
 
 export function SemioticThemeStyle() {
-  return <style id="s10-semiotic-theme" dangerouslySetInnerHTML={{ __html: THEME_CSS }} />;
+  return <style id="s10-semiotic-theme" dangerouslySetInnerHTML={{ __html: SEMIOTIC_THEME_CSS }} />;
 }
