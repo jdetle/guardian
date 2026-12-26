@@ -2046,8 +2046,22 @@ fn metrics_group_to_sql(group: &MetricsGroup) -> anyhow::Result<String> {
 /// the checksums in `_sqlx_migrations` are updated to match the current files
 /// before retrying. This handles cases where an applied migration is edited
 /// for correctness (e.g. removing CONCURRENTLY) without a data-schema change.
+///
+/// Services deploy one at a time, so an older image can meet a database that a
+/// newer one already upgraded. It warns and continues, which means every
+/// migration must stay readable by the previous release. A gap among the
+/// migrations this image should know is still an error.
 pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
-    match sqlx::migrate!("../migrations/postgres").run(pool).await {
+    let mut migrator = sqlx::migrate!("../migrations/postgres");
+    if let Some(version) = newer_release_applied(pool, &migrator).await? {
+        tracing::warn!(
+            version,
+            "migration {version} was previously applied but is missing in the resolved migrations; \
+             the database is newer than this image, continuing"
+        );
+        migrator.set_ignore_missing(true);
+    }
+    match migrator.run(pool).await {
         Ok(_) => Ok(()),
         Err(e)
             if e.to_string()
@@ -2060,13 +2074,38 @@ pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
             repair_migration_checksums(pool)
                 .await
                 .context("repair migration checksums")?;
-            sqlx::migrate!("../migrations/postgres")
+            migrator
                 .run(pool)
                 .await
                 .context("run Postgres migrations (post-repair)")
         }
         Err(e) => Err(anyhow::Error::from(e)).context("run Postgres migrations"),
     }
+}
+
+/// The latest applied migration this image has never heard of, if that is the
+/// only difference. Checked before running, because sqlx reports a missing
+/// migration without releasing its advisory lock, and a retry would wait on it.
+async fn newer_release_applied(
+    pool: &PgPool,
+    migrator: &sqlx::migrate::Migrator,
+) -> anyhow::Result<Option<i64>> {
+    let started: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .context("look for applied migrations")?;
+    if !started {
+        return Ok(None);
+    }
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+        .fetch_all(pool)
+        .await
+        .context("read applied migrations")?;
+    let newest = migrator.iter().map(|m| m.version).max().unwrap_or(0);
+    let gap = applied
+        .iter()
+        .any(|v| *v <= newest && !migrator.version_exists(*v));
+    Ok(applied.into_iter().max().filter(|v| *v > newest && !gap))
 }
 
 /// Update `_sqlx_migrations` checksums for any applied migrations whose file
