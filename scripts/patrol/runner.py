@@ -17,11 +17,16 @@ from pathlib import Path
 HOME = Path.home()
 ROOT = HOME / ".guardian/dependency-trials"
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 APPS = {"guardian": "s10/services/s10-console", "jacquard": "web"}
 PACKAGES = {
     "guardian": ["next", "react", "semiotic"],
     "jacquard": ["pg", "react", "three"],
 }
+# A bad release is usually pulled within days. Wait that long before running one.
+MIN_RELEASE_AGE = 3 * 86400
+# One retry separates a flaky check from an update that needs a code change.
+MAX_TRIES = 2
 PATH = (
     f"{HOME}/.local/bin:{HOME}/.bun/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 )
@@ -42,6 +47,14 @@ def cmd(args, cwd=None, env=None, timeout=180, codes=(0,), data=None):
     )
     check(p.returncode in codes, f"{args[0]} exited {p.returncode}")
     return p.stdout
+
+
+class Deferred(Exception):
+    """The Mac had no room. Nothing was learned about the update."""
+
+
+class UpdateFailed(ValueError):
+    """The current version passed and the candidate did not."""
 
 
 def save(path, data):
@@ -95,6 +108,8 @@ def run_logged(args, cwd, env, log, timeout=600):
 
 
 def measure(repo, root, side):
+    import fixes
+
     opts = json.loads((root / "plan.json").read_text())
     folder = root / side
     app = folder / APPS[repo]
@@ -120,6 +135,11 @@ def measure(repo, root, side):
             version == (old if side == "before" else new),
             "unexpected installed version",
         )
+    if side == "after" and "generate" in json.loads(
+        (app / "package.json").read_text()
+    ).get("scripts", {}):
+        step("generate", ["bun", "run", "generate"])
+        fixes.collect_generated(folder, root / "fix", APPS[repo])
     if repo == "guardian":
         env["NEXT_TELEMETRY_DISABLED"] = "1"
         build = step(
@@ -265,7 +285,12 @@ def prepare(repo, checkout, sha, pkg, root):
         shutil.copytree(a / "patches", b / "patches")
     env = env_for(b)
     group = [pkg, "react-dom"] if pkg == "react" else [pkg]
-    cmd(["bun", "update", *group, "--ignore-scripts", "--lockfile-only"], b, env)
+    cmd(
+        ["bun", "update", *group, "--ignore-scripts", "--lockfile-only"]
+        + ["--minimum-release-age", str(MIN_RELEASE_AGE)],
+        b,
+        env,
+    )
     plan = json.loads(
         cmd(["bun", str(HERE / "validate.mjs"), str(a), str(b), *group], b, env)
     )
@@ -284,10 +309,20 @@ def prepare(repo, checkout, sha, pkg, root):
     check(set(new) <= set(old), "new advisories")
     plan.update(repo=repo, base=sha, package=pkg, old=old, new=new)
     save(root / "plan.json", plan)
-    extract(repo, checkout, sha, root / "after")
-    for f in ["bun.lock", "package.json"]:
-        shutil.copyfile(b / f, root / "after" / APPS[repo] / f)
+    candidate(repo, checkout, sha, root, root / "after")
     return True
+
+
+def candidate(repo, checkout, sha, root, dest):
+    """Main plus the new versions, plus any code fix this update needed."""
+    import fixes
+
+    extract(repo, checkout, sha, dest)
+    for f in ["bun.lock", "package.json"]:
+        shutil.copyfile(root / "resolution" / f, dest / APPS[repo] / f)
+    for path in fixes.listed(root / "fix"):
+        (dest / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / "fix" / path, dest / path)
 
 
 def job(repo, root, side):
@@ -346,6 +381,8 @@ def verify(root):
 
 
 def compare(root):
+    import fixes
+
     plan, a, b = verify(root)
     repo = plan["repo"]
     title = "Update " + " and ".join(
@@ -407,7 +444,19 @@ def compare(root):
             )
             + ".",
         ]
-    save(root / "metrics.json", dict(plan=plan, before=a, after=b))
+    changed = fixes.listed(root / "fix")
+    if changed:
+        summary += [
+            "",
+            "### Code changed for this update, including edits written by Claude"
+            if (root / "ai-fix").exists()
+            else "### Files regenerated for this update",
+            "",
+            *[f"- `{path}`" for path in changed],
+            "",
+            "The update failed without these edits or they refresh a generated file. The same tests ran on both sides and none were changed. Read each edit before merging.",
+        ]
+    save(root / "metrics.json", dict(plan=plan, before=a, after=b, fixed=changed))
     (root / "body.md").write_text("\n".join(summary))
     return title
 
@@ -464,6 +513,8 @@ def commit_files(repo, files, title, parent=None):
 
 
 def publish(root, create=True):
+    import fixes
+
     check(not (ROOT / "paused").exists(), "publication paused")
     title = compare(root)
     plan = json.loads((root / "plan.json").read_text())
@@ -485,7 +536,7 @@ def publish(root, create=True):
                 files = {
                     APPS[repo] + "/" + n: root / "resolution" / n
                     for n in ["package.json", "bun.lock"]
-                }
+                } | {n: root / "fix" / n for n in fixes.listed(root / "fix")}
                 sha = commit_files(repo, files, title, base)
             state.write_text(sha)
         sha = state.read_text()
@@ -697,6 +748,80 @@ def batch(tasks, directory):
     )
 
 
+def excerpt(root):
+    """The end of the failed step, plus the detail above each failed test."""
+    logs = [p for p in (root / "after-logs").glob("*") if p.is_file()]
+    if not logs:
+        return ""
+    lines = max(logs, key=lambda p: p.stat().st_mtime).read_text(errors="replace")
+    lines = lines.splitlines()
+    keep = set(range(max(0, len(lines) - 60), len(lines)))
+    for i, line in enumerate(lines):
+        if line.startswith("(fail)"):
+            keep |= set(range(max(0, i - 60), i + 1))
+    return "\n".join(lines[i][:400] for i in sorted(keep))[-12000:]
+
+
+def attempt(root, dest, tasks):
+    """Run one trial and say whose fault a failure is."""
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        batch(tasks, dest)
+    except subprocess.CalledProcessError:
+        report = dest / "queue/status.json"
+        if not report.exists():
+            raise Deferred("another batch is running") from None
+        rows = json.loads(report.read_text())["tasks"]
+        if any(r["status"] == "deferred" or r.get("exit") == 75 for r in rows):
+            raise Deferred("no capacity") from None
+        bad = [r for r in rows if r["status"] in ("failed", "timeout")]
+        if [r["id"].rsplit("-", 1)[-1] for r in bad] != ["after"]:
+            raise
+        raise UpdateFailed(bad[0]["status"]) from None
+    try:
+        verify(root)
+    except (ValueError, OSError) as err:
+        raise UpdateFailed(str(err)) from None
+
+
+def tree_of(repo, checkout, sha):
+    ref = sha + ":" + APPS[repo]
+    return cmd(["git", "rev-parse", ref], checkout).decode().strip()
+
+
+def tries(repo):
+    path = ROOT / (repo + "-failed.json")
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def choose(repo, offers, tree):
+    """Untried updates first. A failed one returns when the app's code changes."""
+    failed = tries(repo)
+
+    def count(offer):
+        row = failed.get(offer_key(offer), {})
+        return row.get("count", 0) if row.get("tree") == tree else 0
+
+    return sorted((o for o in offers if count(o) < MAX_TRIES), key=count)
+
+
+def offer_key(offer):
+    return offer["package"] + "-" + offer["updates"][0][2]
+
+
+def record_failure(repo, offer, tree, reason):
+    failed = tries(repo)
+    key = offer_key(offer)
+    row = failed.get(key, {})
+    count = row.get("count", 0) if row.get("tree") == tree else 0
+    failed[key] = dict(tree=tree, count=count + 1, reason=reason[:240], at=time.time())
+    save(ROOT / (repo + "-failed.json"), failed)
+
+
+def state_plan(root):
+    return json.loads((root / "plan.json").read_text())["updates"]
+
+
 def remember(repo, event):
     with (ROOT / "history.jsonl").open("a") as stream:
         stream.write(json.dumps(dict(repo=repo, at=time.time(), **event)) + "\n")
@@ -728,6 +853,8 @@ def scan(repo, checkout, sha, temp):
 
 
 def tick(repo, scan_only=False):
+    import fixes
+
     status = ROOT / (repo + ".json")
     now = time.time()
     previous = json.loads(status.read_text()) if status.exists() else {}
@@ -764,9 +891,13 @@ def tick(repo, scan_only=False):
         if shutil.disk_usage(temp).free < 8_000_000_000:
             return finish("waiting for disk", 1800)
         # Respect a previous decline. Never open another PR for the same selected version.
-        for offer in offers:
+        tree = tree_of(repo, checkout, sha)
+        ready = choose(repo, offers, tree)
+        if not ready:
+            return finish("every update failed and needs a person")
+        for offer in ready:
             pkg = offer["package"]
-            key = pkg + "-" + offer["updates"][0][2]
+            key = offer_key(offer)
             refs = api(repo, "git/matching-refs/heads/codex/proactive-" + key + "-")
             if not refs and not api(
                 repo, "git/matching-refs/heads/evidence/codex/proactive-" + key + "-"
@@ -807,17 +938,31 @@ def tick(repo, scan_only=False):
                     ),
                 )
             try:
-                batch(tasks, dest)
-            except subprocess.CalledProcessError:
-                report = dest / "queue/status.json"
-                if report.exists():
-                    rows = json.loads(report.read_text())["tasks"]
-                    if any(
-                        row["status"] == "deferred" or row.get("exit") == 75
-                        for row in rows
-                    ):
-                        return finish("waiting for capacity", 1800)
-                raise
+                try:
+                    attempt(root, dest, tasks)
+                except UpdateFailed as err:
+                    if str(err) == "timeout" or not fixes.enabled(ROOT):
+                        raise
+                    log = excerpt(root)
+                    (dest / "failure.txt").write_text(log)
+                    source = root / "source"
+                    candidate(repo, checkout, sha, root, source)
+                    try:
+                        fixes.ask_claude(
+                            source, root, APPS[repo], state_plan(root), str(err), log
+                        )
+                    except (ValueError, OSError, subprocess.SubprocessError) as why:
+                        raise UpdateFailed(f"{err}; {why}") from None
+                    shutil.rmtree(root / "after")
+                    shutil.rmtree(root / "after-logs", ignore_errors=True)
+                    candidate(repo, checkout, sha, root, root / "after")
+                    attempt(root, dest / "fixed", [job(repo, root, "after")])
+            except Deferred:
+                return finish("waiting for capacity", 1800)
+            except UpdateFailed as err:
+                record_failure(repo, offer, tree, str(err))
+                state["failed"] = key
+                return finish("update failed, trying the next one", 1800)
             for name in ["package.json", "bun.lock"]:
                 check(
                     (root / "after" / APPS[repo] / name).read_bytes()
