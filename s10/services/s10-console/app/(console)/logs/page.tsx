@@ -1,3 +1,4 @@
+import { logFindings } from "@/lib/log-findings";
 import { PageHead } from "@/app/components/PageHead";
 import Link from "next/link";
 
@@ -106,8 +107,21 @@ function LogTable({ queryId, rows }: { queryId: AdminLogQueryId; rows: AdminLogR
     );
   }
 
-  // container_app_{stdout,errors}
+  // Keep the diagnosis scoped to rows already authorized for this operator.
+  const findings = logFindings(rows);
   return (
+    <>
+      {findings.length > 0 && (
+        <section className="panel-pad" aria-label="Findings in returned logs">
+          <h2>Findings in these rows</h2>
+          {findings.map(({ service, title, matches, next }) => (
+            <p key={JSON.stringify([service, title])}>
+              <strong>{service} · {title}</strong> · {matches} matching {matches === 1 ? "line" : "lines"}
+              <br />{next}
+            </p>
+          ))}
+        </section>
+      )}
     <table className="tbl">
       <thead>
         <tr>
@@ -128,6 +142,7 @@ function LogTable({ queryId, rows }: { queryId: AdminLogQueryId; rows: AdminLogR
         ))}
       </tbody>
     </table>
+    </>
   );
 }
 
