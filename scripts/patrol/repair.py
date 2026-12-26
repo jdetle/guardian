@@ -20,6 +20,8 @@ CONFIG = ROOT / "config.json"
 QUEUE = ROOT / "queue.json"
 REPO = "jacquard"
 GATEWAY = "ca-lovelace-gateway"
+# One wake is 15 minutes, so this rides out an outage of about two hours.
+PUBLISH_TRIES = 8
 PAUSE = ROOT / "paused"
 MIDDLEWARE = "web/middleware.ts"
 TOUR = "web/tour/prevent.mjs"
@@ -357,8 +359,16 @@ def process(foreground=False):
                     item["files"] = list(files)
                 except Exception as exc:
                     report = target / "queue/status.json"
-                    if report.exists() and any(
-                        task["status"] == "deferred" for task in read(report)["tasks"]
+                    # Another foreground batch leaves no report. Neither tested it.
+                    crowded = isinstance(exc, r.subprocess.CalledProcessError) and (
+                        (target / "jobs.json").exists() and not report.exists()
+                    )
+                    if crowded or (
+                        report.exists()
+                        and any(
+                            task["status"] == "deferred"
+                            for task in read(report)["tasks"]
+                        )
                     ):
                         item.update(status="queued", reason="waiting for capacity")
                         return
@@ -571,10 +581,30 @@ def dispatch():
         try:
             item.update(url=publish(key, item), status="draft")
         except Exception as exc:
-            item.update(status="held", reason=type(exc).__name__)
-            raise
+            item.update(after_publish_error(item, exc))
+            if item["status"] == "held":
+                raise
+            print(key, item["reason"], file=sys.stderr)
         finally:
             r.save(QUEUE, state)
+
+
+def after_publish_error(item, exc):
+    """Hold only what a person must look at. The rest resolves on a later wake."""
+    reason = str(exc)[:150] if isinstance(exc, ValueError) else type(exc).__name__
+    if reason == "paused":
+        return dict(status="measured", reason=reason)
+    if reason == "stale main" and not (Path(item["run"]) / "patch.sha").exists():
+        # Nothing was proposed yet, so measure again on the new base.
+        return dict(status="queued", reason=reason, publish_tries=0)
+    tries = item.get("publish_tries", 0) + 1
+    network = reason.startswith("gh exited") or isinstance(
+        exc, r.subprocess.TimeoutExpired
+    )
+    waiting = network and tries < PUBLISH_TRIES
+    return dict(
+        status="measured" if waiting else "held", reason=reason, publish_tries=tries
+    )
 
 
 def main():
