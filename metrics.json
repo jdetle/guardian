@@ -1,0 +1,85 @@
+{
+  "plan": {
+    "updates": [
+      [
+        "react",
+        "19.2.6",
+        "19.3.1"
+      ],
+      [
+        "react-dom",
+        "19.2.6",
+        "19.3.1"
+      ]
+    ],
+    "changes": [
+      [
+        "react",
+        "react@19.2.6",
+        "react@19.3.1"
+      ],
+      [
+        "react-dom",
+        "react-dom@19.2.6",
+        "react-dom@19.3.1"
+      ],
+      [
+        "scheduler",
+        "scheduler@0.27.0",
+        "scheduler@0.28.0"
+      ]
+    ],
+    "repo": "guardian",
+    "base": "566c13c3b049823327ffc301a757916acd84d805",
+    "package": "react",
+    "old": [
+      "@anthropic-ai/sdk 1119428",
+      "@faker-js/faker 1158500",
+      "baseline-browser-mapping 1193686",
+      "semver 1253088",
+      "source-map-js 1241209",
+      "uuid 1119441"
+    ],
+    "new": [
+      "@anthropic-ai/sdk 1119428",
+      "@faker-js/faker 1158500",
+      "baseline-browser-mapping 1193686",
+      "semver 1253088",
+      "source-map-js 1241209",
+      "uuid 1119441"
+    ]
+  },
+  "before": {
+    "build": 114.76,
+    "tests": 1.309,
+    "passed": 219,
+    "browser": 52.462,
+    "checks": [
+      "agent-handoff.spec.ts / a viewer's brief leaves out what the page hides from that role",
+      "agent-handoff.spec.ts / copies a brief for the flagship issue and shows it in the preview",
+      "auth.setup.ts / mint operator session cookie",
+      "guardian-feed.spec.ts / feed lists open prod issues with console deep links",
+      "guardian-feed.spec.ts / feed rejects a missing or wrong token without redirecting to login",
+      "login.spec.ts / anonymous visit to a gated route redirects to /login",
+      "login.spec.ts / login page renders the Entra sign-in card",
+      "machines.spec.ts / Guardian pressure uses observed time and stays within the selected site"
+    ]
+  },
+  "after": {
+    "build": 126.661,
+    "tests": 1.091,
+    "passed": 219,
+    "browser": 49.486,
+    "checks": [
+      "agent-handoff.spec.ts / a viewer's brief leaves out what the page hides from that role",
+      "agent-handoff.spec.ts / copies a brief for the flagship issue and shows it in the preview",
+      "auth.setup.ts / mint operator session cookie",
+      "guardian-feed.spec.ts / feed lists open prod issues with console deep links",
+      "guardian-feed.spec.ts / feed rejects a missing or wrong token without redirecting to login",
+      "login.spec.ts / anonymous visit to a gated route redirects to /login",
+      "login.spec.ts / login page renders the Entra sign-in card",
+      "machines.spec.ts / Guardian pressure uses observed time and stays within the selected site"
+    ]
+  },
+  "fixed": []
+}
