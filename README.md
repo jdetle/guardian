@@ -260,6 +260,10 @@ What git said about a worktree is saved the same way, because asking takes a sec
 
 **Forcing it.** `guardian disk delete --force <path>` (in the menu bar, ticking the row) deletes what those rules keep: a worktree with unsaved work or a lock, temp files, and caches that have a cleaner of their own. It first says everything that would be lost, then asks. `guardian disk delete --plan <path>` says the same and deletes nothing. With `--yes` it needs the `--plan-id` that `--plan --json` gave, and it refuses if a worktree's unsaved or ignored files, or the top level of anything else, have changed since. Folders Guardian does not recognize, your repositories' main checkouts, build folders git tracks files in, your home folder and symlinks are refused even then. The exception is a clone left at the top of a temp folder: it is listed as temp files and can be deleted, after saying how much in it is uncommitted or on no remote. Docker's disk is deleted only while Docker Desktop is not running, and takes volumes with it; `docker system prune -a` keeps them.
 
+### Run a queue of checks
+
+Use `guardian work batch checks.json` to preview independent test groups and their dependencies. Add `--run --out first` to run trusted checks under the Mac’s live resource budget. Guardian can split file lists, keep conflicting checks apart and use past durations to start long work earlier. [See the queue format and safety limits](docs/batch.md).
+
 ### Deferred work queue (`[queue]`)
 
 Guardian cannot auto-submit prompts into Cursor (no API for that). It **can** persist a **local queue** so you remember what to run when the machine cools off:
