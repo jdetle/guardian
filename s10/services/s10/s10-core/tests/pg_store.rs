@@ -1486,7 +1486,8 @@ async fn errors_reach_the_files_they_passed_through() {
         Coverage {
             errors_total: 7,
             errors_mapped: 6,
-            errors_without_commit: 6
+            errors_without_commit: 6,
+            errors_not_examined: 0,
         }
     );
     let paths: Vec<_> = answer.files.iter().map(|f| f.path.as_str()).collect();

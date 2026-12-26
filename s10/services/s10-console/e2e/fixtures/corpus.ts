@@ -416,6 +416,22 @@ export function buildCorpus(now: number = Date.now(), count = 260): Corpus {
   for (let i = 0; i < 36; i++) envelopes.push(oneUptimeCheck(i, now));
   for (let i = 0; i < 48; i++) envelopes.push(oneWebVital(i, now));
 
+  // Two minutes of Guardian readings plus one legacy sample without durations.
+  for (const [i, machine] of ["studio", "studio", "legacy"].entries()) {
+    const name = "guardian.cpu_percent";
+    envelopes.push({
+      tenant_id: "rust-blog", name, kind: "metric", signal_id: copycat.uuid("guardian-" + i),
+      ingested_at_ms: now - (i + 1) * 60_000,
+      category: "system", source: "own", severity: "info", distinct_id: "",
+      envelope: {
+        name, kind: "metric", attributes: { machine },
+        measurements: machine === "legacy" ? { value: 50 } : {
+          value: i ? 80 : 20, observed_s: 60, idle_s: i ? 0 : 30, critical_s: i ? 12 : 0,
+        },
+      },
+    });
+  }
+
   const REASONS = ["consent_denied", "quota_exceeded", "cardinality_cap"];
   const rejections: Rejection[] = Array.from({ length: 18 }, (_, i) => {
     const s = `rej-${i}`;
