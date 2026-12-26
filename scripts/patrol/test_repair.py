@@ -51,6 +51,37 @@ class RepairTest(unittest.TestCase):
         m.r.save(m.QUEUE, state)
         self.assertEqual(self.scan(self.row), state)
 
+    def test_context_joins_anonymous_traces_without_promoting_them_to_edits(self):
+        key = self.row["signature"]
+        row = self.row | {"category": "behavior", "reason": "NoOutput"}
+        event = {
+            "category": "timeline",
+            "bucket": "2026-01-01T00:00:00Z",
+            "service": m.GATEWAY,
+            "component": "web",
+            "occurrences": "5",
+            "traces": json.dumps(["a" * 24]),
+            "Log_s": "do not persist",
+        }
+        data = [
+            row,
+            event,
+            event | {"service": "db"},
+            event | {"service": "unrelated", "traces": []},
+            event | {"bucket": "2026-01-01T00:30:00Z"},
+        ]
+        with patch.object(m.r, "cmd", return_value=json.dumps(data).encode()):
+            state = m.scan()
+        self.assertEqual(state[key]["status"], "needs reproducer")
+        self.assertEqual(state[key]["signal"], "NoOutput")
+        self.assertNotIn("do not persist", (self.out / "timeline.json").read_text())
+        self.assertEqual(m.read(self.out / "scan.json")["scanned"], 20)
+        result = m.context(key)
+        self.assertEqual(
+            [r["link"] for r in result], ["same workload", "shared correlation"]
+        )
+        self.assertNotIn("traces", result[1])
+
     def test_platform_warning_is_visible_but_never_an_edit(self):
         state = self.scan(
             self.row

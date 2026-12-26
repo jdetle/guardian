@@ -20,3 +20,9 @@ The workspace value is the Log Analytics customer ID. Removal leaves evidence in
 * Only the page or middleware and the regression tour go in the draft. Videos and metrics live on a separate commit with the repository's visibility. Raw logs stay local. No automatic merge or deployment. A moved base, failed check or interrupted trial holds publication. Inspect the run folder and queue.json before retrying. Draft signatures stay deduplicated even after review. The queue is local to this Mac. Worker logs and recordings need periodic disk review.
 
 Both Container Apps console logs and Azure system events are scanned. The status command lists the last successful scan in UTC, matched lines over 24 hours, and retained queue records ordered by latest occurrence. Multiple lines can belong to one incident. System event reason codes guide investigation but never select automatic patches. Check ~/.guardian/repairs/worker.log and launchctl print gui/$(id -u)/com.guardian.s10-repairs if the scan time stops advancing.
+
+### Investigating ordinary activity
+
+The installed worker scans the last 24 hours of Container Apps console and system logs every 15 minutes. Run `python3 -I ~/.guardian/repairs/worker/repair.py status` and then use the same command with `context SIGNATURE` in place of `status`. Inspect five-minute buckets around the latest observation, including activity that triggered no rule. Shared correlation hashes can link other workloads. Timing alone does not establish causation.
+
+The rolling timeline.json stores aggregates, up to eight pattern hashes and up to 64 hashed correlation keys per bucket per workload and component. It omits raw messages and identifiers, so links can be incomplete. Behavioral findings require a reproducer before automated repair. Keep stream.kql and behavior.kql synchronized with Platform infra/alerts.

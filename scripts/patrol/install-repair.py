@@ -28,7 +28,16 @@ dest.mkdir(mode=0o700, parents=True, exist_ok=True)
 (root / "config.json").write_text(
     json.dumps({"subscription": args[1], "workspace": args[2]})
 )
-for name in ("runner.py", "repair.py", "postgres.cjs", "trial.sb", "discovery.kql"):
+for name in (
+    "runner.py",
+    "repair.py",
+    "postgres.cjs",
+    "trial.sb",
+    "discovery.kql",
+    "stream.kql",
+    "behavior.kql",
+    "timeline.kql",
+):
     tmp = dest / (name + ".new")
     shutil.copyfile(Path(__file__).resolve().parent / name, tmp)
     tmp.replace(dest / name)

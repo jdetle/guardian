@@ -144,6 +144,49 @@ def trial(root, checkout, sha, incident, output):
     return {k: output / k for k in files}
 
 
+def query():
+    # One snapshot for both incident detectors and context, with no raw payloads.
+    def script(name):
+        return (HERE / (name + ".kql")).read_text()
+
+    setup, result = script("behavior").rsplit("union history,", 1)
+    return (
+        script("stream")
+        + setup
+        + "union (union history,"
+        + result
+        + "),("
+        + script("discovery")
+        + "),("
+        + script("timeline")
+        + ")"
+    )
+
+
+def context(key):
+    item = read(QUEUE)[key]
+    anchor = datetime.datetime.fromisoformat(item["last"]).timestamp()
+
+    def nearby(row):
+        # Include five-minute buckets overlapping ten minutes either side.
+        delta = datetime.datetime.fromisoformat(row["bucket"]).timestamp() - anchor
+        return -900 < delta <= 600
+
+    def same(row):
+        return item["service"] in (row["service"], row["component"])
+
+    timeline = [row for row in read(ROOT / "timeline.json") if nearby(row)]
+    traces = {trace for row in timeline if same(row) for trace in row["traces"]}
+    result = []
+    for row in timeline:
+        shared = len(traces.intersection(row.pop("traces")))
+        if same(row) or shared:
+            row["link"] = "same workload" if same(row) else "shared correlation"
+            row["shared"] = shared
+            result.append(row)
+    return sorted(result, key=lambda row: row["bucket"])
+
+
 def scan():
     cfg = read(CONFIG)
     rows = json.loads(
@@ -158,7 +201,7 @@ def scan():
                 "-w",
                 cfg["workspace"],
                 "--analytics-query",
-                (HERE / "discovery.kql").read_text(),
+                query(),
                 "--timespan",
                 "PT24H",
                 "-o",
@@ -166,6 +209,39 @@ def scan():
             ]
         )
     )
+    timeline = [
+        {
+            field: row.get(field)
+            for field in (
+                "bucket",
+                "service",
+                "component",
+                "occurrences",
+                "starts",
+                "stops",
+                "limitedRows",
+                "emptyRows",
+                "measuredRows",
+                "traces",
+                "produced",
+                "retries",
+                "maxMs",
+                "patterns",
+            )
+        }
+        for row in rows
+        if row["category"] == "timeline"
+    ]
+    for row in timeline:
+        for field in ("patterns", "traces"):
+            values = row[field] or []
+            if isinstance(values, str):
+                values = json.loads(values)
+            row[field] = [
+                value for value in values if re.fullmatch("[0-9a-f]{20,24}", value)
+            ]
+    rows = [row for row in rows if row["category"] != "timeline"]
+    r.save(ROOT / "timeline.json", timeline)
     state = read(QUEUE) if QUEUE.exists() else {}
     # Only the lock owner can scan. A previous interrupted batch cannot be trusted.
     for entry in state.values():
@@ -188,6 +264,7 @@ def scan():
             "structured",
             "exception",
             "platform",
+            "behavior",
         ):
             continue
         if row.get("route") not in ("", *PAGES):
@@ -205,7 +282,7 @@ def scan():
                 "status": "queued" if supported else "needs reproducer",
             },
         )
-        if category == "platform" and re.fullmatch(
+        if category in ("platform", "behavior") and re.fullmatch(
             r"[A-Za-z0-9_-]{1,80}", row.get("reason", "")
         ):
             item["signal"] = row["reason"]
@@ -216,7 +293,11 @@ def scan():
         {
             "checked": time.time(),
             "groups": len(rows),
-            "matches": sum(int(row["occurrences"]) for row in rows),
+            "scanned": sum(int(row["occurrences"]) for row in timeline),
+            "behavior": sum(row["category"] == "behavior" for row in rows),
+            "matches": sum(
+                int(row["occurrences"]) for row in rows if row["category"] != "behavior"
+            ),
             "platform": sum(
                 int(row["occurrences"]) for row in rows if row["category"] == "platform"
             ),
@@ -499,6 +580,9 @@ def dispatch():
 def main():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     op = sys.argv[1]
+    if op == "context":
+        print(json.dumps(context(sys.argv[2]), indent=2))
+        return
     if op == "status":
         meta = read(ROOT / "scan.json")
         stamp = datetime.datetime.fromtimestamp(
@@ -509,6 +593,10 @@ def main():
             stamp,
             "· 24h groups",
             meta["groups"],
+            "· log lines scanned",
+            meta.get("scanned", "?"),
+            "· behavioral groups",
+            meta.get("behavior", "?"),
             "· matched lines",
             meta.get("matches", "?"),
             "· Azure system lines",
