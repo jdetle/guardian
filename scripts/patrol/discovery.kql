@@ -1,0 +1,35 @@
+union
+    (ContainerAppConsoleLogs_CL
+    | project TimeGenerated, ContainerName_s, Log_s, systemReason=""),
+    (ContainerAppSystemLogs_CL
+    | where Type_s in~ ("Warning","Error","Critical","Fatal")
+    | extend exitCode=toint(extract(@"(?i)exit code\D+(\d+)",1,Log_s))
+    | where Reason_s !in~ ("ContainerTerminated","ProcessExited") or exitCode != 0 or isnull(exitCode)
+    | where Type_s !~ "Warning" or Reason_s matches regex @"(?i)(fail|error|exceeded|backoff|unhealthy|crash|evict|oom|terminated|processexited)"
+    | project TimeGenerated, ContainerName_s=coalesce(JobName_s,ContainerAppName_s,"azure-container-apps"),
+        systemReason=coalesce(Reason_s,Type_s), Log_s)
+| extend line=trim(@"\s+", Log_s)
+| extend data=parse_json(iff(line startswith "s10 ", substring(line,4),line))
+| extend level=toupper(coalesce(tostring(data.severity),tostring(data.level),tostring(data.log.level),tostring(data.severityText))),
+    httpStatus=toint(coalesce(tostring(data.status),tostring(data.statusCode),tostring(data.fields.status),tostring(data.response.statusCode),tostring(data.httpRequest.status),
+        extract(@"HTTP/[0-9.]+""\s+(\d{3})\b",1,line))),
+    message=coalesce(tostring(data.name),tostring(data.fields.message),tostring(data.message),tostring(data.msg),line)
+| extend category=case(
+    isnotempty(systemReason),"platform",
+    line contains "Failed to find Server Action" or line contains "Server Reference ID did not match the expected format","action",
+    message == "catalogue.growth.stalled","growth",
+    line contains "Error: run Postgres migrations" or line contains "missing in the resolved migrations","migration",
+    httpStatus between (500 .. 599),"http5xx",
+    level in ("ERROR","FATAL","CRITICAL","PANIC","EMERGENCY","ALERT","SEVERE") or toint(data.severityNumber) >= 17,"structured",
+    tostring(data.failed) =~ "true" or tostring(data.fields.failed) =~ "true" or tostring(data.outcome) =~ "failure" or isnotempty(tostring(data.exception.type)),"failed",
+    tostring(data.ok) =~ "false" and message == "uptime.check" or (message == "uptime check" and tostring(data.fields.ok) =~ "false"),"failed",
+    message matches regex @"(?i)^(?:\d{4}-\d\d-\d\d[T ][0-9:.+Z-]+\s+)?(?:\[(?:err|error|fatal|critical)\]|err(?:or)?\b|fatal\b|critical\b)","exception",
+    message matches regex @"(?i)^(?:\[[^\]]{1,45}\]\s*)*(?:uncaught |unhandled )?(?:[\w.]*error|[\w.]*exception|panic|fatal|critical|traceback|unhandledpromiserejection|segmentation fault)\b" or message contains "panicked at","exception",
+    "")
+| where isnotempty(category)
+| extend pathHint=tostring(split(coalesce(tostring(data.path),tostring(data.fields.path),tostring(data.request.path),tostring(data.route)),"?")[0])
+| extend route=iff(pathHint in ("/about","/privacy","/goals"),pathHint,"")
+| extend shape=replace_regex(replace_regex(tolower(substring(message,0,260)),@"[a-f0-9-]{8,}|[0-9]+","#"),@"\s+"," ")
+| extend shape=case(category=="platform",systemReason,category=="http5xx" and line contains "HTTP/","access",shape)
+| extend signature=substring(hash_sha256(strcat(ContainerName_s,"|",category,"|",httpStatus,"|",route,"|",iff(category in ("action","growth","migration"),category,shape))),0,24)
+| summarize occurrences=count(), firstSeen=min(TimeGenerated), lastSeen=max(TimeGenerated) by service=ContainerName_s, category, signature, route, reason=systemReason
