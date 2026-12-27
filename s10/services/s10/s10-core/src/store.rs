@@ -153,6 +153,21 @@ pub trait RawStore: Send + Sync {
         to_ms: i64,
         limit: i64,
     ) -> anyhow::Result<Vec<IssueRow>>;
+    /// The newest architecture snapshot of each provider since `since_ms`, and
+    /// the calls our own services made in `[from_ms, to_ms)`.
+    async fn architecture(
+        &self,
+        tenant: &str,
+        since_ms: i64,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<(
+        Vec<crate::architecture::Snapshot>,
+        Vec<crate::architecture::OutboundCalls>,
+    )> {
+        let _ = (tenant, since_ms, from_ms, to_ms);
+        anyhow::bail!("architecture requires Postgres")
+    }
     /// Errors of one service in `[from_ms, to_ms)`, grouped by fingerprint,
     /// release and stack, with what is needed to join them to files.
     async fn file_evidence(

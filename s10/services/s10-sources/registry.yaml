@@ -91,6 +91,15 @@ sources:
     schema_version: "axe-core-4"
     description: "Scheduled synthetic axe-core a11y audits (S10_PULL_SOURCE=audit)"
 
+  - name: cloudflare
+    tenant_id: platform
+    transport: pull
+    enabled: false
+    owner: jdetle
+    quota_bytes_per_day: 10485760   # 10 MB — one snapshot per run
+    schema_version: "cloudflare-v4"
+    description: "Hostnames, origins (no addresses), status and changes for /v1/architecture. Read-only token. Enable once a token exists."
+
 # Reverse ETL targets — opt-in, gated by --confirm-reverse-etl at runtime.
 # Listing a target here is necessary but not sufficient: the source-runner
 # binary refuses to run reverse-etl mode unless --confirm-reverse-etl is

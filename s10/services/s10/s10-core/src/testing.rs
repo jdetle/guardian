@@ -379,6 +379,19 @@ impl RawStore for MemoryStore {
         Ok(())
     }
 
+    async fn architecture(
+        &self,
+        _tenant: &str,
+        _since_ms: i64,
+        _from_ms: i64,
+        _to_ms: i64,
+    ) -> anyhow::Result<(
+        Vec<crate::architecture::Snapshot>,
+        Vec<crate::architecture::OutboundCalls>,
+    )> {
+        Ok(Default::default())
+    }
+
     async fn upsert_issue_state(
         &self,
         _tenant: &str,

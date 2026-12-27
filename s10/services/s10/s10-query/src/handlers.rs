@@ -1961,6 +1961,58 @@ fn optional_text(
     Ok(value)
 }
 
+// ── /v1/architecture ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct ArchitectureParams {
+    /// Operators must pin a tenant; scoped roles are forced to their own.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// The window for calls and changes. The last seven days when left out.
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+}
+
+/// What this tenant's system depends on: providers, domains, hostnames and our
+/// own services, with how we know each link.
+pub async fn architecture(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ArchitectureParams>,
+) -> Result<Json<s10_core::architecture::Architecture>, (StatusCode, Json<Value>)> {
+    const DAY_MS: i64 = 86_400_000;
+    let principal = resolve(&headers, &state.config)?;
+    if matches!(principal.role, Role::Viewer) {
+        // Hostnames and what stands behind them help somebody plan an attack.
+        return Err(forbidden("role", "viewers may not read the architecture"));
+    }
+    let tenant = pin_single_tenant(&principal, q.tenant_id.as_deref())?;
+    let now_ms = Utc::now().timestamp_millis();
+    let to_ms = q.to_ms.unwrap_or(now_ms);
+    let from_ms = q
+        .from_ms
+        .unwrap_or_else(|| to_ms.saturating_sub(7 * DAY_MS));
+    if from_ms >= to_ms
+        || DateTime::from_timestamp_millis(from_ms).is_none()
+        || DateTime::from_timestamp_millis(to_ms).is_none()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_window", "detail": "from_ms must be before to_ms"})),
+        ));
+    }
+    let (snapshots, calls) = state
+        .store
+        .architecture(&tenant, now_ms - 30 * DAY_MS, from_ms, to_ms)
+        .await
+        .map_err(db_error)?;
+    Ok(Json(s10_core::architecture::build(
+        snapshots, &calls, from_ms, to_ms, now_ms,
+    )))
+}
+
 #[derive(Deserialize)]
 pub struct ProductionIssuesBody {
     tenants: Vec<String>,
