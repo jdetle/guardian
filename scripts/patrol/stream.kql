@@ -1,0 +1,20 @@
+// No severity filter. Compute behavior from the full stream before selecting findings.
+let stream=materialize(
+union
+ (ContainerAppConsoleLogs_CL
+ | project TimeGenerated, service=coalesce(ContainerAppName_s,ContainerName_s,"unknown"),component=ContainerName_s, line=trim(@"\s+",Log_s), lifecycle=""),
+ (ContainerAppSystemLogs_CL
+ | project TimeGenerated, service=coalesce(JobName_s,ContainerAppName_s,"unknown"), component="", line=Log_s, lifecycle=iff(isempty(JobName_s),Reason_s,strcat("job.",Reason_s)))
+| extend data=parse_json(iff(line startswith "s10 ",substring(line,4),line))
+| extend label=coalesce(lifecycle,tostring(data.name),tostring(data.fields.message),tostring(data.message),tostring(data.msg),line),
+    correlation=coalesce(tostring(data.operationId),tostring(data.requestId),tostring(data.fields.request_id),tostring(data.trace_id)),
+    outputCount=toint(coalesce(tostring(data.added),tostring(data.processed),tostring(data.recordsWritten))),
+    attempts=toint(coalesce(tostring(data.attempt),tostring(data.retryCount))),
+    elapsed=tolong(coalesce(tostring(data.duration_ms),tostring(data.elapsed_ms),tostring(data.latency_ms),tostring(data.fields.elapsed_ms)))
+| extend shape=replace_regex(replace_regex(tolower(substring(label,0,200)),@"[a-f0-9-]{8,}|[0-9]+","#"),@"\s+"," "),
+    phase=tolower(coalesce(tostring(data.phase),tostring(data.fields.phase),tostring(data.event.action))),
+    limited=tostring(data.state) =~ "limited" and toint(data.pages)==0 and outputCount==0
+| project TimeGenerated,service,component,lifecycle,correlation,phase,outputCount,attempts,elapsed,limited,
+    heartbeat=label matches regex @"(?i)\b(heartbeat|refreshed|completed|complete|stored|succeeded)\b" and isempty(lifecycle) and not(label matches regex @"(?i)error|fail|panic"),
+    pattern=substring(hash_sha256(shape),0,20)
+);

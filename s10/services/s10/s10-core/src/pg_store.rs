@@ -8,6 +8,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::HashMap;
 
+use crate::architecture::{OutboundCalls, Snapshot, SNAPSHOT_NAME};
 use crate::file_evidence::{version_of, ErrorGroup, EvidenceRows, IssueFacts, Release};
 use crate::raw_row::{RawEnvelopeRejectionRow, RawEnvelopeRow, ScrubEventRow};
 use crate::scrub::scrub;
@@ -1466,6 +1467,76 @@ impl RawStore for PostgresRawStore {
         Ok(())
     }
 
+    async fn architecture(
+        &self,
+        tenant: &str,
+        since_ms: i64,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> anyhow::Result<(Vec<Snapshot>, Vec<OutboundCalls>)> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '15s'")
+            .execute(&mut *tx)
+            .await?;
+        let bodies: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT DISTINCT ON (envelope->'body'->>'provider') envelope->'body' \
+             FROM raw_envelopes \
+             WHERE tenant_id = $1 AND kind = 'raw' AND ingested_at >= $2 \
+               AND envelope->>'name' = $3 AND envelope->'body'->>'provider' <> '' \
+             ORDER BY envelope->'body'->>'provider', ingested_at DESC LIMIT 100",
+        )
+        .bind(tenant)
+        .bind(ms_to_dt(since_ms))
+        .bind(SNAPSHOT_NAME)
+        .fetch_all(&mut *tx)
+        .await
+        .context("architecture snapshots")?;
+        // `server.address` is the current OpenTelemetry name, `net.peer.name` the
+        // one before it.
+        let calls: Vec<PgRow> = sqlx::query(
+            "SELECT service, host, count(*) AS calls, count(*) FILTER (WHERE failed) AS errors \
+             FROM (SELECT envelope->'resource'->>'service_name' AS service, \
+                          lower(coalesce(nullif(envelope->'attributes'->>'server.address', ''), \
+                                         envelope->'attributes'->>'net.peer.name')) AS host, \
+                          coalesce(envelope->'span'->>'status' = 'error', false) AS failed \
+                   FROM raw_envelopes \
+                   WHERE tenant_id = $1 AND kind = 'span' AND ingested_at >= $2 AND ingested_at < $3 \
+                     AND envelope->'span'->>'kind' = 'client') s \
+             WHERE service <> '' AND host LIKE '%.%' AND host ~ '[a-z]' \
+             GROUP BY service, host ORDER BY calls DESC, service, host LIMIT 500",
+        )
+        .bind(tenant)
+        .bind(ms_to_dt(from_ms))
+        .bind(ms_to_dt(to_ms))
+        .fetch_all(&mut *tx)
+        .await
+        .context("outbound calls")?;
+        tx.commit().await?;
+
+        let snapshots = bodies
+            .into_iter()
+            .filter_map(|body| match serde_json::from_value(body) {
+                Ok(snapshot) => Some(snapshot),
+                Err(e) => {
+                    tracing::warn!(error = %e, "unreadable architecture snapshot");
+                    None
+                }
+            })
+            .collect();
+        let calls = calls
+            .iter()
+            .map(|r| {
+                Ok(OutboundCalls {
+                    service: r.try_get("service")?,
+                    host: r.try_get("host")?,
+                    calls: r.try_get("calls")?,
+                    errors: r.try_get("errors")?,
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok((snapshots, calls))
+    }
+
     async fn tenant_daily_volume(
         &self,
         from_ms: i64,
@@ -2046,8 +2117,22 @@ fn metrics_group_to_sql(group: &MetricsGroup) -> anyhow::Result<String> {
 /// the checksums in `_sqlx_migrations` are updated to match the current files
 /// before retrying. This handles cases where an applied migration is edited
 /// for correctness (e.g. removing CONCURRENTLY) without a data-schema change.
+///
+/// Services deploy one at a time, so an older image can meet a database that a
+/// newer one already upgraded. It warns and continues, which means every
+/// migration must stay readable by the previous release. A gap among the
+/// migrations this image should know is still an error.
 pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
-    match sqlx::migrate!("../migrations/postgres").run(pool).await {
+    let mut migrator = sqlx::migrate!("../migrations/postgres");
+    if let Some(version) = newer_release_applied(pool, &migrator).await? {
+        tracing::warn!(
+            version,
+            "migration {version} was previously applied but is missing in the resolved migrations; \
+             the database is newer than this image, continuing"
+        );
+        migrator.set_ignore_missing(true);
+    }
+    match migrator.run(pool).await {
         Ok(_) => Ok(()),
         Err(e)
             if e.to_string()
@@ -2060,13 +2145,38 @@ pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
             repair_migration_checksums(pool)
                 .await
                 .context("repair migration checksums")?;
-            sqlx::migrate!("../migrations/postgres")
+            migrator
                 .run(pool)
                 .await
                 .context("run Postgres migrations (post-repair)")
         }
         Err(e) => Err(anyhow::Error::from(e)).context("run Postgres migrations"),
     }
+}
+
+/// The latest applied migration this image has never heard of, if that is the
+/// only difference. Checked before running, because sqlx reports a missing
+/// migration without releasing its advisory lock, and a retry would wait on it.
+async fn newer_release_applied(
+    pool: &PgPool,
+    migrator: &sqlx::migrate::Migrator,
+) -> anyhow::Result<Option<i64>> {
+    let started: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .context("look for applied migrations")?;
+    if !started {
+        return Ok(None);
+    }
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+        .fetch_all(pool)
+        .await
+        .context("read applied migrations")?;
+    let newest = migrator.iter().map(|m| m.version).max().unwrap_or(0);
+    let gap = applied
+        .iter()
+        .any(|v| *v <= newest && !migrator.version_exists(*v));
+    Ok(applied.into_iter().max().filter(|v| *v > newest && !gap))
 }
 
 /// Update `_sqlx_migrations` checksums for any applied migrations whose file

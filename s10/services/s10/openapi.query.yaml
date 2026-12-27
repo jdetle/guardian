@@ -592,6 +592,32 @@ paths:
         "401": { $ref: '#/components/responses/Unauthorized' }
         "403": { $ref: '#/components/responses/Forbidden' }
 
+  /v1/architecture:
+    get:
+      tags: [ops]
+      operationId: getArchitecture
+      summary: What the system depends on, and how we know
+      description: |
+        Contract `architecture/1`. Joins the newest snapshot of each provider
+        with the calls our own services made (client spans). A provider that is
+        not connected, or that has not reported for 26 hours, is `unknown` and
+        never healthy. A link is `observed` (we saw a call), `declared` (a
+        provider's settings say so) or `inferred` (we recognized a name). No
+        origin address and no person is ever in the answer. Viewers get 403.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/FromMs'
+        - $ref: '#/components/parameters/ToMs'
+      responses:
+        "200":
+          description: providers, nodes, links and recent changes
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Architecture' }
+        "400": { description: A window that ends before it starts. }
+        "401": { $ref: '#/components/responses/Unauthorized' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
   /v1/issues/production:
     post:
       tags: [errors]
@@ -1300,6 +1326,56 @@ components:
         application/json: { schema: { $ref: '#/components/schemas/Error' } }
 
   schemas:
+    Architecture:
+      type: object
+      required: [contract, from_ms, to_ms, providers, nodes, links, changes]
+      properties:
+        contract: { const: architecture/1 }
+        from_ms: { type: integer, format: int64 }
+        to_ms: { type: integer, format: int64 }
+        providers:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              state: { type: string, enum: [connected, stale, not_connected] }
+              captured_ms: { type: [integer, 'null'], format: int64 }
+              gaps: { type: array, items: { type: string }, description: What could not be read. }
+        nodes:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, example: 'host:shop.example' }
+              kind: { type: string, enum: [provider, service, domain, hostname, origin, other] }
+              name: { type: string }
+              health:
+                type: object
+                properties:
+                  state: { type: string, enum: [ok, degraded, down, unknown] }
+                  detail: { type: string }
+        links:
+          type: array
+          items:
+            type: object
+            properties:
+              from: { type: string, description: The node that depends. }
+              to: { type: string, description: The node it depends on. }
+              relation: { type: string, example: proxied_by }
+              evidence: { type: string, enum: [observed, declared, inferred] }
+              calls: { type: integer }
+              errors: { type: integer }
+        changes:
+          type: array
+          description: 'Newest first. A change never says who made it.'
+          items:
+            type: object
+            properties:
+              at_ms: { type: integer, format: int64 }
+              what: { type: string, example: dns_records update }
+              node: { type: string }
+              provider: { type: string }
     FileEvidence:
       type: object
       required: [contract, service, from_ms, to_ms, coverage, files]

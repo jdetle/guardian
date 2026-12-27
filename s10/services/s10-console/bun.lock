@@ -10,8 +10,8 @@
         "jose": "^5.9.6",
         "marked": "^14.1.4",
         "next": "^16.5.3",
-        "react": "^19.2.6",
-        "react-dom": "^19.2.6",
+        "react": "^19.3.1",
+        "react-dom": "^19.3.1",
         "semiotic": "^3.15.3",
       },
       "devDependencies": {
@@ -306,9 +306,9 @@
 
     "punycode": ["punycode@2.3.1", "", {}, "sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg=="],
 
-    "react": ["react@19.2.6", "", {}, "sha512-sfWGGfavi0xr8Pg0sVsyHMAOziVYKgPLNrS7ig+ivMNb3wbCBw3KxtflsGBAwD3gYQlE/AEZsTLgToRrSCjb0Q=="],
+    "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
 
-    "react-dom": ["react-dom@19.2.6", "", { "dependencies": { "scheduler": "^0.27.0" }, "peerDependencies": { "react": "^19.2.6" } }, "sha512-0prMI+hvBbPjsWnxDLxlCGyM8PN6UuWjEUCYmZhO67xIV9Xasa/r/vDnq+Xyq4Lo27g8QSbO5YzARu0D1Sps3g=="],
+    "react-dom": ["react-dom@19.3.1", "", { "dependencies": { "scheduler": "^0.28.0" }, "peerDependencies": { "react": "^19.3.1" } }, "sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ=="],
 
     "require-from-string": ["require-from-string@2.0.2", "", {}, "sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw=="],
 
@@ -316,7 +316,7 @@
 
     "saxes": ["saxes@6.0.0", "", { "dependencies": { "xmlchars": "^2.2.0" } }, "sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA=="],
 
-    "scheduler": ["scheduler@0.27.0", "", {}, "sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q=="],
+    "scheduler": ["scheduler@0.28.0", "", {}, "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw=="],
 
     "semiotic": ["semiotic@3.15.3", "", { "dependencies": { "d3-array": "^3.2.4", "d3-brush": "^3.0.0", "d3-chord": "^3.0.1", "d3-force": "^3.0.0", "d3-geo": "^3.1.0", "d3-hierarchy": "^3.1.3", "d3-interpolate": "^3.0.2", "d3-quadtree": "^3.0.1", "d3-scale": "^4.0.3", "d3-selection": "^3.0.1", "d3-shape": "^3.2.0", "d3-zoom": "^3.0.0", "topojson-client": "^3.1.0" }, "optionalDependencies": { "gifenc": "^1.0.3", "jsdom": "^30.1.3", "sharp": "^0.35.5" }, "peerDependencies": { "@chenglou/pretext": "0.0.9 || ^1.0.0", "@dimforge/rapier2d-compat": "^0.19.3", "matter-js": "^0.20.0", "react": "^18.1.0 || ^19.0.0", "react-dom": "^18.1.0 || ^19.0.0", "roughjs": "^4.6.6", "world-atlas": "^2.0.2" }, "optionalPeers": ["@chenglou/pretext", "@dimforge/rapier2d-compat", "matter-js", "roughjs", "world-atlas"], "bin": { "semiotic": "ai/dist/mcp-server.js", "semiotic-ai": "ai/cli.js", "semiotic-mcp": "ai/dist/mcp-server.js" } }, "sha512-0+LlUFB5gEqUJ8pRjlBQt4LEpBKcqhI7/NlLiDI73dpXVBddECKKj3MLSgqnIzYhd/WPhSIJkpYw3oW1Ql/IlA=="],
 
