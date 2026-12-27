@@ -124,6 +124,40 @@ async fn migrations_can_run_twice() {
     db.cleanup().await;
 }
 
+/// Record a migration as applied, the way another release would have.
+async fn pretend_applied(db: &TestDb, version: i64) {
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES ($1, 'other release', true, '\\x00', 0)",
+    )
+    .bind(version)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_older_image_starts_on_a_newer_database() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    pretend_applied(&db, 9_999).await;
+    run_migrations(db.store.pool()).await.unwrap();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_gap_in_known_migrations_is_still_an_error() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    pretend_applied(&db, 0).await;
+    pretend_applied(&db, 9_999).await;
+    let error = run_migrations(db.store.pool()).await.unwrap_err();
+    assert!(format!("{error:#}").contains("migration 0"), "{error:#}");
+    db.cleanup().await;
+}
+
 #[tokio::test]
 async fn inserts_are_deduplicated() {
     let Some(db) = TestDb::new().await else {
