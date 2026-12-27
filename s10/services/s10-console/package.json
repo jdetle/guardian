@@ -23,8 +23,8 @@
     "jose": "^5.9.6",
     "marked": "^14.1.4",
     "next": "^16.5.3",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "semiotic": "^3.15.3"
   },
   "devDependencies": {
