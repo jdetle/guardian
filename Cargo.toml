@@ -3,7 +3,7 @@ name = "guardian-daemon"
 version = "0.22.0"
 edition = "2021"
 description = "System resource monitor daemon for Cursor, Claude Code, and Codex agent throttling"
-license = "MIT"
+license-file = "LICENSE"
 
 [lib]
 name = "guardian_daemon"

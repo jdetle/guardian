@@ -294,6 +294,7 @@ guardian work log      # finished jobs, and the worktree each left its work in
 - **When there is nothing to do:** you get a notification that the Mac is free and no job is waiting, at most every six hours.
 - **Where it works:** in a git worktree of its own, `.claude/worktrees/guardian-<id>` in the repository. The folder you have open is not touched. Guardian does not merge, push or delete that work.
 - **What it may do:** edit files in its worktree, and run what your Claude settings, and the repository's own, already allow. Jobs can be queued only for folders you have told Claude Code you trust. Guardian passes no flag that skips permission checks, so a job that needs a command you have not allowed goes without it.
+- **Automatic recovery.** Set `recovery_step_seconds = 60` under `[queue]` to add a minute of quiet time after an automatic job experiences critical pressure. A successful job without critical pressure removes one step. The delay is local to this Mac, resets on daemon restart, and never exceeds four steps of up to 300 seconds each. Zero (default) disables it. Inspect `work.recovery_seconds` in `state.json`. All existing launch, spending and battery checks still apply.
 - **Limits:** `max_jobs_per_day` (10), `max_job_minutes` (60), `max_usd_per_job` (5), all in `[queue]`. Jobs use your Claude plan or API credit.
 - **When it goes wrong:** a job that fails is marked and skipped (`guardian work list`, then `retry` or `remove`). If Claude Code is signed out, or two jobs in a row fail at once, Guardian pauses and tells you; `guardian work on` carries on. Load and battery are checked before a job starts, not during it.
 - **Stopping:** `guardian work stop` ends the running job; `guardian work off` starts no more.
@@ -576,7 +577,13 @@ Pull requests to `main` (not direct pushes); bump **`Cargo.toml`** SemVer per [C
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+Free for hobbyists and one-person businesses, including commercial use.
+Businesses with two or more people need a paid enterprise license, even
+if only one person uses the software. These terms apply to Jacquard,
+Guardian and S10 individually and together. See the [license](LICENSE)
+or [request a quote](https://jacquard.automate-ethically.com/licensing).
+
+Earlier MIT releases retain their original terms.
 
 See [resource-aware agent hooks](docs/resource-budget.md) for shared CPU, memory and storage limits, profile selection and rollback.
 

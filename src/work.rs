@@ -754,6 +754,9 @@ pub struct WorkState {
     pub away: bool,
     /// How long there has been room and nobody using it.
     pub free_seconds: u64,
+    /// Additional quiet time required before automatically starting another job.
+    #[serde(default)]
+    pub recovery_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
 }
@@ -769,6 +772,33 @@ pub enum Use {
     Other,
 }
 
+/// Local to this daemon and Mac. Only a completed automatic job changes the
+/// delay. Many critical samples within one job count as a single observation.
+#[derive(Default)]
+struct Recovery {
+    critical: bool,
+    steps: u8,
+}
+
+impl Recovery {
+    fn observe(&mut self, pressure: PressureLevel) {
+        self.critical |= pressure == PressureLevel::Critical;
+    }
+
+    fn finish(&mut self, ran: bool, succeeded: bool) {
+        if ran && self.critical {
+            self.steps = (self.steps + 1).min(4);
+        } else if ran && succeeded {
+            self.steps = self.steps.saturating_sub(1);
+        }
+        self.critical = false;
+    }
+
+    fn delay(&self, step: u64) -> Duration {
+        Duration::from_secs(step.min(300) * u64::from(self.steps))
+    }
+}
+
 /// The daemon's side: watches for free time and starts jobs in it.
 pub struct KeepBusy {
     work: Work,
@@ -777,6 +807,7 @@ pub struct KeepBusy {
     looked: Option<Instant>,
     free_since: Option<Instant>,
     runner: Option<Child>,
+    recovery: Recovery,
     last_start: Option<Instant>,
     /// A job ended and nobody has used the machine since: the next needs no long wait.
     just_ran: bool,
@@ -793,6 +824,7 @@ impl KeepBusy {
             looked: None,
             free_since: None,
             runner: None,
+            recovery: Recovery::default(),
             last_start: None,
             just_ran: false,
             said_empty: None,
@@ -807,9 +839,15 @@ impl KeepBusy {
         let cpu = self.cpu.map_or(cpu, |was| was + (cpu - was) * weight);
         self.cpu = Some(cpu);
 
+        if cfg.recovery_step_seconds == 0 {
+            self.recovery = Recovery::default();
+        } else if self.runner.is_some() {
+            self.recovery.observe(pressure);
+        }
         if let Some(Ok(Some(status))) = self.runner.as_mut().map(Child::try_wait) {
             self.runner = None;
             self.just_ran = status.code() != Some(EXIT_NOTHING);
+            self.recovery.finish(self.just_ran, status.success());
             self.free_since = None;
             self.looked = None;
         }
@@ -844,11 +882,13 @@ impl KeepBusy {
         self.state.free_seconds = free.as_secs();
 
         let wanted = if self.just_ran { BETWEEN_JOBS } else { Duration::from_secs(cfg.idle_minutes.saturating_mul(60)) };
+        let recovery = self.recovery.delay(cfg.recovery_step_seconds);
+        self.state.recovery_seconds = recovery.as_secs();
         if used == Use::Free
             && self.state.on
             && self.runner.is_none()
             && self.state.paused.is_none()
-            && free >= wanted
+            && free >= wanted.saturating_add(recovery)
             && self.daemon_started.elapsed() >= STARTUP_GRACE
         {
             self.fill(cfg, free);
@@ -1009,6 +1049,33 @@ mod tests {
         work.turn_off().unwrap();
         assert!(!work.is_on());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pressure_extends_only_this_macs_quiet_time_and_clean_runs_restore_it() {
+        let mut recovery = Recovery::default();
+        recovery.observe(PressureLevel::Critical);
+        recovery.finish(false, false);
+        assert_eq!(recovery.delay(60), Duration::ZERO);
+        for _ in 0..2 {
+            recovery.observe(PressureLevel::Critical);
+        }
+        recovery.finish(true, true);
+        assert_eq!(recovery.delay(60).as_secs(), 60);
+        assert_eq!(Recovery::default().delay(60), Duration::ZERO);
+        for _ in 0..10 {
+            recovery.observe(PressureLevel::Critical);
+            recovery.finish(true, false);
+        }
+        assert_eq!(recovery.delay(u64::MAX).as_secs(), 1200);
+        assert_eq!(recovery.delay(0), Duration::ZERO);
+        recovery.finish(true, false);
+        assert_eq!(recovery.delay(60).as_secs(), 240);
+        for _ in 0..5 {
+            recovery.observe(PressureLevel::Clear);
+            recovery.finish(true, true);
+        }
+        assert_eq!(recovery.delay(60), Duration::ZERO);
     }
 
     #[test]

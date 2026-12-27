@@ -1,4 +1,5 @@
 [package]
+license-file.workspace = true
 name = "s10-ingest"
 default-run = "s10-ingest"
 version = "0.1.0"

@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock LICENSE ./
 COPY s10-core/ s10-core/
 COPY s10-ingest/ s10-ingest/
 COPY s10-query/ s10-query/
@@ -28,6 +28,7 @@ COPY migrations/ migrations/
 RUN cargo build --release -p s10-sentinel
 
 FROM debian:bookworm-slim
+COPY LICENSE /usr/share/doc/s10/LICENSE
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
