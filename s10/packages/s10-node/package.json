@@ -2,7 +2,7 @@
   "name": "@jdetle/s10-node",
   "version": "2.0.0-alpha.5",
   "description": "S10 Node/Bun server SDK \u2014 v2 ingest client for /v2/envelopes",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

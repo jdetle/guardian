@@ -64,6 +64,12 @@ pub enum Source {
     },
     /// Total LLM spend (USD) in the window — ai.usage + ai.generation.
     LlmCost {},
+    /// Alert on a single operation's rolling spend, bounded by the customer's ceiling.
+    AdaptiveLlmCost {
+        operation: String,
+        floor_usd: f64,
+        factor: f64,
+    },
     /// Failure fraction of terminal generations per service, operation and release.
     AiReleaseFailureRate { min_attempts: i64 },
     /// A /v1/metrics/aggregate statistic for one envelope name.
@@ -181,6 +187,25 @@ pub fn parse_rules(yaml: &str) -> anyhow::Result<Vec<Rule>> {
         }
         if !(1..=10_080).contains(&r.window_minutes) {
             anyhow::bail!("rule {} window_minutes out of range (1..=10080)", r.id);
+        }
+        if let Source::AdaptiveLlmCost {
+            operation,
+            floor_usd,
+            factor,
+        } = &r.source
+        {
+            if operation.trim().is_empty()
+                || operation.trim() != operation
+                || !factor.is_finite()
+                || *factor <= 1.0
+                || !r.threshold.is_finite()
+                || !floor_usd.is_finite()
+                || *floor_usd <= 0.0
+                || *floor_usd > r.threshold
+                || !matches!(r.comparison, Comparison::Gt | Comparison::Gte)
+            {
+                anyhow::bail!("rule {} needs an operation, factor > 1, 0 < floor_usd <= threshold and gt or gte", r.id);
+            }
         }
         if let Source::AiReleaseFailureRate { min_attempts } = r.source {
             if min_attempts <= 0

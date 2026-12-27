@@ -2,7 +2,7 @@
   "name": "@jdetle/s10-web",
   "version": "2.0.0-alpha.7",
   "description": "S10 browser + Edge SDK \u2014 the v2 ingest contract client for web apps",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
