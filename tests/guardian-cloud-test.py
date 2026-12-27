@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -15,6 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRATCH = tempfile.TemporaryDirectory()
 os.environ["GUARDIAN_DIR"] = SCRATCH.name
 os.environ["GUARDIAN_CLOUD_NO_REFRESH"] = "1"
+# A cache file in hooks/ would fail the check that every hook file is in the binary.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("cloud", os.path.join(ROOT, "hooks", "guardian-cloud.py"))
 cloud = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud)
