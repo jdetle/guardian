@@ -46,6 +46,7 @@ jobs:
           /bin/bash tests/stress/blocking-opt-in-test.sh
           /bin/bash tests/stress/gate-events-test.sh
           python3 tests/guardian-report-test.py
+          python3 tests/guardian-cloud-test.py
           /bin/bash demos/guardian-barriers-mock/run-demo.sh
 
   hooks:

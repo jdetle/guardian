@@ -40,6 +40,10 @@ chmod +x "$DEST/cursorignore_check.py" "$DEST/iso_to_epoch.py" 2>/dev/null || tr
 
 
 mkdir -p "$GUARDIAN_DIR"
+# The cloud bill: one paragraph at session start, and a price before a costly command.
+cp "$HOOKS_SRC/guardian-cloud.py" "$GUARDIAN_DIR/guardian-cloud.new"
+chmod +x "$GUARDIAN_DIR/guardian-cloud.new"
+mv -f "$GUARDIAN_DIR/guardian-cloud.new" "$GUARDIAN_DIR/guardian-cloud"
 if [ ! -f "$GUARDIAN_DIR/hook_policy.json" ]; then
     cp "$HOOKS_SRC/hook_policy.default.json" "$GUARDIAN_DIR/hook_policy.json"
     echo "  Installed default ~/.guardian/hook_policy.json"

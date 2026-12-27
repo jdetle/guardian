@@ -994,3 +994,16 @@ details > summary { cursor: pointer; }
   .board-tile.span2, .board-tile.span4 { grid-column: auto; }
   .bd-row { grid-template-columns: minmax(80px, 40%) 1fr 48px; }
 }
+
+/* ---------- cloud cost ---------- */
+.cost-banner { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 12px var(--gutter); background: color-mix(in oklch, var(--tone) 14%, var(--raised)); border-bottom: 2px solid var(--tone); color: var(--ink); text-decoration: none; }
+.cost-banner b { font-size: 16px; }
+.cost-banner-go { margin-left: auto; font-weight: 600; text-decoration: underline; }
+.cost-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); margin-bottom: 14px; }
+.cost-fix { list-style: none; margin: 0; padding: 0; }
+.cost-fix li { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 12px 18px; }
+.cost-fix li + li { border-top: 1px solid var(--line); }
+.cost-fix p, .cost-plan p { margin: 3px 0 0; overflow-wrap: anywhere; }
+.cost-plan { margin: 0; padding-left: 22px; }
+.cost-plan li + li { margin-top: 14px; }
+@media (max-width: 640px) { .cost-fix li { grid-template-columns: minmax(0, 1fr) auto; } .cost-fix li > div { grid-column: 1 / -1; grid-row: 2; } }

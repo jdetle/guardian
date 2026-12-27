@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { ConsoleShell } from "@/app/components/ConsoleShell";
 import { SemioticThemeStyle } from "@/app/components/SemioticThemeStyle";
 import { aggregateEnvelopes, listTenants } from "@/lib/s10";
+import { notice, readBill } from "@/lib/cloud";
 import { tenantName, windowRange } from "@/lib/enums";
 import { SESSION_COOKIE, verifySession } from "@/lib/session";
 
@@ -16,6 +17,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   const jar = await cookies();
   const session = await verifySession(jar.get(SESSION_COOKIE)?.value);
   if (!session) redirect("/login");
+
+  // Started first, so it adds no wait of its own to the two reads below.
+  const billing = readBill();
 
   // The switcher always lists every tenant (operator scope); per-role scoping
   // happens on the data screens themselves. This await sits on every page's
@@ -47,10 +51,12 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     bugCount = null;
   }
 
+  const cost = notice(await billing, Date.now());
+
   return (
     <>
       <SemioticThemeStyle />
-      <ConsoleShell user={{ name: session.name }} tenants={tenants} bugCount={bugCount} theme={jar.get("s10_theme")?.value ?? ""}>
+      <ConsoleShell user={{ name: session.name }} tenants={tenants} bugCount={bugCount} cost={cost} theme={jar.get("s10_theme")?.value ?? ""}>
         {children}
       </ConsoleShell>
     </>

@@ -9,10 +9,12 @@ import { useEffect, useId, useRef, useState, useTransition, type ReactNode } fro
 
 import { signOut } from "@/app/actions/auth";
 import { CorrelationBar } from "@/app/components/CorrelationBar";
+import { CostBanner } from "@/app/components/CostBanner";
 import { Finder, KeySheet } from "@/app/components/Finder";
 import { Icon } from "@/app/components/Icon";
 import { Tenants, type TenantLite } from "@/app/components/PickSite";
 import { SavedViewsMenu } from "@/app/components/SavedViewsMenu";
+import type { Notice } from "@/lib/cloud";
 import { ROLES, WINDOWS, tenantName as displayTenant, type RoleKey } from "@/lib/enums";
 import type { Found } from "@/lib/finder";
 import { GROUPS, SCREENS, isLocked, screenHref } from "@/lib/nav";
@@ -117,12 +119,14 @@ export function ConsoleShell({
   user,
   tenants,
   bugCount,
+  cost,
   theme: savedTheme,
   children,
 }: {
   user: { name: string };
   tenants: TenantLite[];
   bugCount: number | null;
+  cost: Notice | null;
   theme: string;
   children: ReactNode;
 }) {
@@ -322,6 +326,7 @@ export function ConsoleShell({
             </div>
           </header>
 
+          {cost && role === "operator" ? <CostBanner notice={cost} href={screenHref(params, "/cost")} /> : null}
           <CorrelationBar />
 
           <main

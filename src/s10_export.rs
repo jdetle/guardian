@@ -461,9 +461,10 @@ mod tests {
             f.write_all(text.as_bytes()).unwrap();
             read_key(&file)
         };
-        assert_eq!(write(0o600, " key-1\n").as_deref(), Ok("key-1"));
-        let refused = write(0o644, "key-1").unwrap_err();
-        assert!(refused.contains("chmod 600") && !refused.contains("key-1"), "{refused}");
+        // The error names the file, and the file name ends in the process id, so the key must not look like either.
+        assert_eq!(write(0o600, " sesame\n").as_deref(), Ok("sesame"));
+        let refused = write(0o644, "sesame").unwrap_err();
+        assert!(refused.contains("chmod 600") && !refused.contains("sesame"), "{refused}");
         assert!(write(0o600, "two\nlines").is_err());
         assert!(write(0o600, "").is_err());
         std::fs::remove_file(&file).unwrap();

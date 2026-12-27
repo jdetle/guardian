@@ -41,8 +41,9 @@ export const GROUPS: { label: string; screens: Screen[] }[] = [
     ],
   },
   {
-    label: "What does AI cost?",
+    label: "What does it cost?",
     screens: [
+      { href: "/cost", label: "Cloud cost", icon: "metric", key: "o", about: "The hosting bill, its ceiling, and what to fix first", restricted: true },
       { href: "/llm", label: "AI cost", icon: "metric", key: "c", about: "Spend, tokens and reliability of every model call" },
       { href: "/ask", label: "Ask", icon: "ask", key: "k", about: "Pick a question, get a chart, pin it to a board" },
     ],

@@ -1041,6 +1041,11 @@ mod tests {
         assert!(work.running());
         assert!(matches!(work.run_next(&QueueConfig::default()), Ok(Outcome::Nothing(_))));
         drop(held);
+        // A process that another test starts at this moment holds a copy of the lock until it execs.
+        let give_up = std::time::Instant::now() + Duration::from_secs(5);
+        while work.running() && std::time::Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(!work.running());
         std::os::unix::fs::symlink("/etc/hosts", work.marker()).unwrap();
         assert!(!work.is_on());
