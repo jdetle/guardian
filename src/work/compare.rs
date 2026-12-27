@@ -1,5 +1,5 @@
 //! One explicit local check. No queue entry, uploaded data or global opt-in.
-use super::{ENDING, Work, WorkState, end, lock, wait};
+use super::{ENDING, Work, WorkState, end, lock, wait_code};
 use std::{
     fs, io,
     os::unix::process::CommandExt,
@@ -28,13 +28,18 @@ fn error(e: io::Error) -> String {
     e.to_string()
 }
 
+fn worktree() -> Command {
+    // Git's own checkout subprocess also inherits a caller-supplied index.
+    // It must create the detached worktree's index, never reset the user's.
+    let mut git = Command::new("git");
+    git.env_remove("GIT_INDEX_FILE").arg("worktree");
+    git
+}
+
 struct Checkout(PathBuf);
 impl Drop for Checkout {
     fn drop(&mut self) {
-        let result = Command::new("git")
-            .args(["worktree", "remove", "--force"])
-            .arg(&self.0)
-            .status();
+        let result = worktree().args(["remove", "--force"]).arg(&self.0).status();
         if !result.is_ok_and(|s| s.success()) {
             eprintln!("Check temporary worktree {}", self.0.display())
         }
@@ -60,8 +65,8 @@ fn check(sha: &str, args: &[String], limit: Duration) -> Result<String, String> 
             .trim_end(),
     );
     let path = parent.join("check");
-    if !Command::new("git")
-        .args(["worktree", "add", "--quiet", "--detach"])
+    if !worktree()
+        .args(["add", "--quiet", "--detach"])
         .arg(&path)
         .arg(sha)
         .stdout(Stdio::null())
@@ -73,7 +78,22 @@ fn check(sha: &str, args: &[String], limit: Duration) -> Result<String, String> 
         return Err(format!("cannot check out {sha}"));
     }
     let tree = Checkout(path);
-    let mut child = Command::new(&args[0])
+    // A Git hook or IDE may have pinned Git to the caller's checkout.
+    // Changing directory alone would silently test the same revision twice.
+    let mut command = Command::new(&args[0]);
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_SUPER_PREFIX",
+        "GIT_NAMESPACE",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command
         .args(&args[1..])
         .current_dir(&tree.0)
         .process_group(0)
@@ -82,12 +102,9 @@ fn check(sha: &str, args: &[String], limit: Duration) -> Result<String, String> 
         .spawn()
         .map_err(error)?;
     let pid = child.id() as i32;
-    match wait(&mut child, pid, limit) {
-        Ok(()) => Ok("passed".into()),
-        Err(reason) if reason.starts_with("claude exited with status ") => {
-            Ok(reason.replacen("claude", "check", 1))
-        }
-        Err(reason) => Err(reason.replace("claude", "check")),
+    match wait_code(&mut child, pid, limit)? {
+        0 => Ok("passed".into()),
+        code => Ok(format!("check exited with status {code}")),
     }
 }
 

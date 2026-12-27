@@ -47,4 +47,4 @@ docker compose -f tests/stress/docker-compose.test.yml run --rm --build guardian
 
 ## License
 
-By contributing, you agree your contributions are licensed under the same terms as the project (MIT — see `LICENSE`).
+By contributing, you agree your contributions are licensed under the same terms as the project (see [LICENSE](LICENSE)).

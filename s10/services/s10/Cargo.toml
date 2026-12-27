@@ -3,6 +3,7 @@ resolver = "2"
 members = ["s10-core", "s10-ingest", "s10-query", "s10-schema", "s10-rust", "s10-sentinel", "s10-source-runner", "s10-mcp"]
 
 [workspace.package]
+license-file = "LICENSE"
 edition = "2021"
 rust-version = "1.80"
 

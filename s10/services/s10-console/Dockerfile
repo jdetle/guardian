@@ -16,6 +16,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN node node_modules/next/dist/bin/next build
 
 FROM node:22-alpine AS runner
+COPY LICENSE /usr/share/doc/s10-console/LICENSE
 WORKDIR /app
 
 ENV NODE_ENV=production \

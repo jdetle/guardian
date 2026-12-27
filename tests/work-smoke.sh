@@ -90,4 +90,23 @@ g add --in "$T/repo" FAIL two >/dev/null
 g run-next >/dev/null; g run-next >/dev/null
 has "$(g)" "two jobs in a row" "two quick failures pause it"
 [ "$(grep -c note "$HOME/.guardian/agent_queue.jsonl")" = 1 ] || die "the note was lost"
+# A hook can give us an explicit git directory, working tree and index.
+(
+  cd "$T/repo"
+  echo changed > change.txt
+  git add change.txt
+  git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm second
+  echo staged > change.txt
+  git add change.txt
+  echo unstaged > change.txt
+  count=$(git worktree list --porcelain | grep -c '^worktree ')
+  report=$(GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" GIT_INDEX_FILE="$PWD/.git/index" \
+    "$GUARDIAN" work compare --now --base HEAD^ --claim 'change.txt appears' -- \
+    git grep -q changed HEAD -- change.txt)
+  has "$report" '"before":"check exited with status 1"' 'base reads the isolated commit'
+  has "$report" '"after":"passed"' 'head reads the isolated commit'
+  test "$(git show :change.txt)" = staged || die "comparison changed the index"
+  test "$(cat change.txt)" = unstaged || die "comparison changed the working tree"
+  test "$count" = "$(git worktree list --porcelain | grep -c '^worktree ')"
+)
 echo "All good."

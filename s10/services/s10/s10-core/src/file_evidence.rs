@@ -77,7 +77,10 @@ pub struct Coverage {
     pub errors_total: i64,
     /// Errors that reached at least one file in the repository.
     pub errors_mapped: i64,
+    /// Examined errors whose release could not be resolved to a commit.
     pub errors_without_commit: i64,
+    /// Errors outside the group limit. Their commit and file are unknown.
+    pub errors_not_examined: i64,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -140,11 +143,12 @@ pub fn build(service: &str, from_ms: i64, to_ms: i64, rows: &EvidenceRows) -> Fi
         errors_total: rows.errors_total,
         ..Coverage::default()
     };
-    let mut with_commit = 0;
+    let mut examined = 0;
 
     for group in &rows.groups {
-        if commit_of(service, &group.release, rows).is_some() {
-            with_commit += group.count;
+        examined += group.count;
+        if commit_of(service, &group.release, rows).is_none() {
+            coverage.errors_without_commit += group.count;
         }
         let layout = recorded(service, &group.release, rows)
             .map(|r| Layout {
@@ -174,7 +178,7 @@ pub fn build(service: &str, from_ms: i64, to_ms: i64, rows: &EvidenceRows) -> Fi
             issue.frame_rank = issue.frame_rank.min(rank);
         }
     }
-    coverage.errors_without_commit = (rows.errors_total - with_commit).max(0);
+    coverage.errors_not_examined = (rows.errors_total - examined).max(0);
 
     let files = files
         .into_iter()
@@ -276,7 +280,8 @@ mod tests {
             Coverage {
                 errors_total: 20,
                 errors_mapped: 5,
-                errors_without_commit: 13
+                errors_without_commit: 5,
+                errors_not_examined: 8,
             }
         );
         let paths: Vec<_> = answer.files.iter().map(|f| f.path.as_str()).collect();

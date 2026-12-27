@@ -89,7 +89,7 @@ fn build_kql(req: &AdminLogsRequest) -> String {
             "ContainerAppConsoleLogs_CL \
              | where TimeGenerated > ago({hours}h) \
              {svc_clause}\
-             | where Log_s matches regex @\"(?i)(error|panic|exception|traceback|fatal)\" \
+             | where Log_s matches regex @\"(?i)(error|panic|exception|traceback|fatal|missing in the resolved migrations)\" \
              | project TimeGenerated, ContainerName_s, Log_s \
              | order by TimeGenerated desc \
              | take {limit}"
@@ -369,7 +369,8 @@ mod tests {
     fn errors_query_filters_by_regex() {
         let kql = build_kql(&req(AdminLogQueryId::ContainerAppErrors, None, None, None));
         assert!(kql.contains("matches regex"));
-        assert!(kql.contains("(?i)(error|panic|exception|traceback|fatal)"));
+        assert!(kql.contains("(?i)(error|panic|exception|traceback|fatal|"));
+        assert!(kql.contains("missing in the resolved migrations"));
     }
 
     #[test]

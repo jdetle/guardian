@@ -128,6 +128,9 @@ async fn main() -> anyhow::Result<()> {
     let mut evaluations = Vec::new();
     for rule in &loaded {
         let result = match rule.source {
+            rules::Source::AdaptiveLlmCost { .. } => {
+                eval::adaptive_spend(&store, rule, now_ms).await
+            }
             rules::Source::AiReleaseFailureRate { min_attempts } => {
                 release::evaluate(&store, rule, min_attempts, now_ms, &prior).await
             }
@@ -156,11 +159,14 @@ async fn main() -> anyhow::Result<()> {
     let mut persist_failures = 0usize;
     for (rule, value, breached) in &evaluations {
         let value = *value;
-        let prev = prior.get(&rule.id).map(|p| Prior {
-            firing: p.status == "firing",
-            since_ms: p.since_ms,
-            last_notified_ms: p.last_notified_ms,
-        });
+        let prev = prior
+            .get(&rule.id)
+            .filter(|p| p.tenant_id == rule.tenant_id)
+            .map(|p| Prior {
+                firing: p.status == "firing",
+                since_ms: p.since_ms,
+                last_notified_ms: p.last_notified_ms,
+            });
         let next = next_state(prev, *breached, now_ms, rule.renotify_minutes * 60_000);
         let status = if next.firing { "firing" } else { "ok" };
         let since_ms = next.since_ms;

@@ -261,6 +261,14 @@ What git said about a worktree is saved the same way, because asking takes a sec
 
 **Forcing it.** `guardian disk delete --force <path>` (in the menu bar, ticking the row) deletes what those rules keep: a worktree with unsaved work or a lock, temp files, and caches that have a cleaner of their own. It first says everything that would be lost, then asks. `guardian disk delete --plan <path>` says the same and deletes nothing. With `--yes` it needs the `--plan-id` that `--plan --json` gave, and it refuses if a worktree's unsaved or ignored files, or the top level of anything else, have changed since. Folders Guardian does not recognize, your repositories' main checkouts, build folders git tracks files in, your home folder and symlinks are refused even then. The exception is a clone left at the top of a temp folder: it is listed as temp files and can be deleted, after saying how much in it is uncommitted or on no remote. Docker's disk is deleted only while Docker Desktop is not running, and takes volumes with it; `docker system prune -a` keeps them.
 
+### Rehearse dependency updates
+
+[Install the optional dependency worker](scripts/patrol/README.md) to run paired browser checks on a spare Mac and open draft PRs with videos. The included recipes target Jacquard and the S10 console. Read the repository and access requirements before installation.
+
+### Run a queue of checks
+
+Use `guardian work batch checks.json` to preview independent test groups and their dependencies. Add `--run --out first` to run trusted checks under the Mac’s live resource budget. Guardian can split file lists, keep conflicting checks apart and use past durations to start long work earlier. [See the queue format and safety limits](docs/batch.md).
+
 ### Deferred work queue (`[queue]`)
 
 Guardian cannot auto-submit prompts into Cursor (no API for that). It **can** persist a **local queue** so you remember what to run when the machine cools off:
@@ -287,6 +295,7 @@ guardian work log      # finished jobs, and the worktree each left its work in
 - **When there is nothing to do:** you get a notification that the Mac is free and no job is waiting, at most every six hours.
 - **Where it works:** in a git worktree of its own, `.claude/worktrees/guardian-<id>` in the repository. The folder you have open is not touched. Guardian does not merge, push or delete that work.
 - **What it may do:** edit files in its worktree, and run what your Claude settings, and the repository's own, already allow. Jobs can be queued only for folders you have told Claude Code you trust. Guardian passes no flag that skips permission checks, so a job that needs a command you have not allowed goes without it.
+- **Automatic recovery.** Set `recovery_step_seconds = 60` under `[queue]` to add a minute of quiet time after an automatic job experiences critical pressure. A successful job without critical pressure removes one step. The delay is local to this Mac, resets on daemon restart, and never exceeds four steps of up to 300 seconds each. Zero (default) disables it. Inspect `work.recovery_seconds` in `state.json`. All existing launch, spending and battery checks still apply.
 - **Limits:** `max_jobs_per_day` (10), `max_job_minutes` (60), `max_usd_per_job` (5), all in `[queue]`. Jobs use your Claude plan or API credit.
 - **When it goes wrong:** a job that fails is marked and skipped (`guardian work list`, then `retry` or `remove`). If Claude Code is signed out, or two jobs in a row fail at once, Guardian pauses and tells you; `guardian work on` carries on. Load and battery are checked before a job starts, not during it.
 - **Stopping:** `guardian work stop` ends the running job; `guardian work off` starts no more.
@@ -594,7 +603,13 @@ Pull requests to `main` (not direct pushes); bump **`Cargo.toml`** SemVer per [C
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+Free for hobbyists and one-person businesses, including commercial use.
+Businesses with two or more people need a paid enterprise license, even
+if only one person uses the software. These terms apply to Jacquard,
+Guardian and S10 individually and together. See the [license](LICENSE)
+or [request a quote](https://jacquard.automate-ethically.com/licensing).
+
+Earlier MIT releases retain their original terms.
 
 See [resource-aware agent hooks](docs/resource-budget.md) for shared CPU, memory and storage limits, profile selection and rollback.
 

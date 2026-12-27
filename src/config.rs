@@ -162,6 +162,9 @@ pub struct QueueConfig {
     /// CPU use, averaged over about a minute, below which the machine can be free.
     #[serde(default = "default_idle_cpu_percent")]
     pub idle_cpu_percent: f64,
+    /// Extra quiet time after a job experiences critical pressure. Zero disables adaptation.
+    #[serde(default)]
+    pub recovery_step_seconds: u64,
     /// The highest pressure at which a job may start: clear | strained. Strained by
     /// default: a Mac with little memory is hardly ever clear, even with nobody at it.
     #[serde(default = "default_start_at")]
@@ -201,6 +204,7 @@ impl Default for QueueConfig {
             idle_minutes: default_idle_minutes(),
             wait_until_away: true,
             idle_cpu_percent: default_idle_cpu_percent(),
+            recovery_step_seconds: 0,
             start_at: default_start_at(),
             max_jobs_per_day: default_max_jobs_per_day(),
             max_job_minutes: default_max_job_minutes(),

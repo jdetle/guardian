@@ -2,6 +2,29 @@
 
 S10 is a self-hosted telemetry platform. One service takes in product analytics, errors, logs, metrics, traces and LLM calls. The data lands in one Postgres table that you can query over HTTP, through a web console, or from an AI agent over MCP. At small scale it covers what teams usually buy PostHog, Sentry, Datadog and Langfuse for. Sentry SDKs and OpenTelemetry exporters can send to it unchanged.
 
+## Tune AI spending alerts per customer
+
+Add a rule like this to your existing Sentinel rules file (`S10_ALERT_RULES_PATH`).
+Use a unique rule ID per tenant and operation. Replace the sample runbook with your own.
+
+```yaml
+  - id: shop-chat-cost
+    title: Chat spending above the usual range
+    tenant_id: shop
+    runbook_url: https://example.org/runbooks/chat-cost
+    source: { type: adaptive_llm_cost, operation: chat, floor_usd: 5, factor: 2 }
+    window_minutes: 60
+    comparison: gt
+    threshold: 40
+```
+
+Each evaluation compares this tenant’s estimated spend for `ai.operation=chat`
+in the last hour with twice the median of the three preceding hours.
+The effective threshold stays between $5 and $40. It starts at $40 if
+any historical window lacks observations. A silent current window leaves
+alert state unchanged. Check pricing coverage and use a separate absence rule
+for missing telemetry. Alerts do not enforce billing limits.
+
 ## What S10 can do
 
 **Collect from almost anything**
@@ -109,7 +132,13 @@ cd services/s10-console
 npx playwright test -c playwright.tour.config.ts
 ```
 
-The S10 SDKs retain the license declarations in their package manifests.
+## License
+
+Free for hobbyists and one-person businesses, including commercial use.
+Businesses with two or more people need a paid enterprise license, even
+if only one person uses the software. These terms apply to Jacquard,
+Guardian and S10 individually and together. See the [license](LICENSE)
+or [request a quote](https://jacquard.automate-ethically.com/licensing).
 
 ## Guardian alerts
 

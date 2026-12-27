@@ -229,6 +229,25 @@ enum BlockingAction {
 
 #[derive(Subcommand)]
 enum WorkAction {
+    /// Plan a trusted local check queue. Only --run starts commands (requires Python 3.9+).
+    Batch {
+        plan: PathBuf,
+        /// Execute the reviewed commands in the current checkout.
+        #[arg(long)]
+        run: bool,
+        /// New directory for the timeline, status and private task logs.
+        #[arg(long, requires="run")]
+        out: Option<PathBuf>,
+        /// Use a matching status.json to start longer checks first within each priority.
+        #[arg(long)]
+        history: Option<PathBuf>,
+        /// Ceiling on concurrent checks, subject to live Guardian headroom.
+        #[arg(long, default_value_t=4)]
+        slots: u8,
+        /// Maximum seconds without admitting work while idle.
+        #[arg(long, default_value_t=120)]
+        wait_seconds: u64,
+    },
     /// Run a trusted check on two trusted commits in separate worktrees. Prints JSON.
     Compare {
         #[arg(long)]
@@ -1112,6 +1131,20 @@ fn work_command(action: WorkAction) -> Result<(), String> {
     let queue = work::Work::default();
     let short = |id: &str| id.chars().take(8).collect::<String>();
     match action {
+        WorkAction::Batch { plan, run, out, history, slots, wait_seconds } => {
+            use std::os::unix::process::CommandExt;
+            let mut cmd = std::process::Command::new("python3");
+            cmd.args(["-I", "-c", include_str!("../work/batch.py")])
+                .args(["--slots", &slots.to_string(), "--wait", &wait_seconds.to_string()]);
+            if let Some(path) = history {
+                cmd.arg("--history").arg(path);
+            }
+            if run {
+                cmd.arg("--run").arg("--out").arg(out.ok_or("--run requires --out")?);
+            }
+            cmd.arg("--").arg(plan);
+            return Err(format!("Could not run Python 3: {}", cmd.exec()));
+        }
         WorkAction::Compare { base, head, claim, now, wait_seconds, timeout_seconds, command } => {
             let report = queue.compare(&base, &head, &claim, (!now).then_some(wait_seconds), timeout_seconds, &command)?;
             println!("{report}");

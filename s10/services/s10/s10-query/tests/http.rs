@@ -452,7 +452,7 @@ async fn file_evidence_answers_in_its_contract_and_keeps_tenants_apart() {
         body,
         serde_json::json!({
             "contract": "file-evidence/1", "service": "web", "from_ms": 1, "to_ms": 9,
-            "coverage": { "errors_total": 0, "errors_mapped": 0, "errors_without_commit": 0 },
+            "coverage": { "errors_total": 0, "errors_mapped": 0, "errors_without_commit": 0, "errors_not_examined": 0 },
             "files": [],
         })
     );
