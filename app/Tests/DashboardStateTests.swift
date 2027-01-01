@@ -14,6 +14,15 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertNotNil(ranked.last?.sharedText)
     }
 
+    func testDockerAvailabilityAcrossDaemonVersions() throws {
+        func decode(_ json: String) throws -> DockerState {
+            try JSONDecoder().decode(DockerState.self, from: Data(json.utf8))
+        }
+        XCTAssertFalse(try decode(#"{"available":false,"running_containers":0}"#).available)
+        XCTAssertTrue(try decode(#"{"available":true,"running_containers":0}"#).available)
+        XCTAssertTrue(try decode(#"{"running_containers":1}"#).available)
+    }
+
     func testConsoleOriginCanonicalization() throws {
         let origin = try S10AlertsClient(address: " https://EXAMPLE.test:443/ ").origin
         XCTAssertEqual(origin.absoluteString, "https://example.test")

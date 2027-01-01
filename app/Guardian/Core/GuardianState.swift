@@ -5,11 +5,13 @@ import Foundation
 // default, so the app keeps working across daemon versions.
 
 struct DockerState: Codable, Sendable {
+    var available = false
     var runningContainers: Int = 0
     var totalCpuPercent: Double = 0
     var totalMemoryMb: Int = 0
 
     enum CodingKeys: String, CodingKey {
+        case available
         case runningContainers = "running_containers"
         case totalCpuPercent = "total_cpu_percent"
         case totalMemoryMb = "total_memory_mb"
@@ -19,6 +21,8 @@ struct DockerState: Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Older daemons did not distinguish an empty engine from a failed read.
+        available = (try? c.decode(Bool.self, forKey: .available)) ?? c.contains(.runningContainers)
         runningContainers = (try? c.decodeIfPresent(Int.self, forKey: .runningContainers)) ?? 0
         totalCpuPercent = (try? c.decodeIfPresent(Double.self, forKey: .totalCpuPercent)) ?? 0
         totalMemoryMb = (try? c.decodeIfPresent(Int.self, forKey: .totalMemoryMb)) ?? 0

@@ -15,7 +15,7 @@ struct DockerView: View {
                 Text("Containers")
                     .font(.headline)
                 Spacer()
-                if loaded && !refreshError && !client.isStale { dockerSummary }
+                if loaded && !refreshError && !client.isStale && client.state.docker.available { dockerSummary }
                 Button("Refresh") {
                     refreshContainers()
                 }
@@ -153,6 +153,13 @@ struct DockerView: View {
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
+            // Bound read-only refreshes if Docker Desktop stops responding.
+            // Leave explicit pause/resume operations alone.
+            if arguments.first == "ps" {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+                    if process.isRunning { process.terminate() }
+                }
+            }
             let output = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             return process.terminationStatus == 0 ? String(decoding: output, as: UTF8.self) : nil

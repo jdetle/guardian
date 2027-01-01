@@ -429,7 +429,7 @@ fn default_critical_swap() -> f64 {
     50.0
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct DockerConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
