@@ -534,6 +534,7 @@ guardian_budget_prompt() {
     guidance=$(guardian_budget prompt "$1") || return 0
     if [ -n "$guidance" ] && [ -n "$(guardian_prompt_heavy_work "$1")" ]; then
         PG_MESSAGE="$guidance"
+        PG_WARNING_LEVEL=$(read_state_pressure)
         PG_OUTCOME=pass_msg
     fi
 }

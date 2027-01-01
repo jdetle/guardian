@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory() as tmp:
         decision = result.get("permission") if client == "cursor" else result.get("hookSpecificOutput", {}).get("permissionDecision")
         if client != "cursor":
             assert decision != "allow"
+            if result.get("hookSpecificOutput", {}).get("additionalContext"):
+                assert result["systemMessage"] == result["hookSpecificOutput"]["additionalContext"]
         return decision == "deny"
 
     def guidance(prompt):
@@ -53,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state()
     assert "one worker" not in guidance("Run all tests")
     state(memory="constrained", reasons=["Memory low"], heavy_limit=1, subagent_limit=0)
-    assert "one worker" in guidance("Run all tests")
+    assert "one worker" in json.loads(guidance("Run all tests"))["systemMessage"]
     for prompt in ("Run all tests in CI", "How do I build?", "Explain the latest commit"):
         assert "one worker" not in guidance(prompt)
     clients = ["cursor", "claude", "codex"]
