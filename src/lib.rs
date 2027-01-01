@@ -335,6 +335,16 @@ impl ConfigWatcher {
     }
 }
 
+// Absorb ordinary timer coalescing without accumulating drift. After a long
+// stall, reset the schedule so the next sleep is at least half an interval.
+fn cadence_anchor(target: Instant, woke: Instant, interval: Duration) -> Instant {
+    if woke.saturating_duration_since(target) >= interval / 2 {
+        woke
+    } else {
+        target
+    }
+}
+
 fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut docker = docker::Monitor::new();
     let mut prev_cpu = CpuSnapshot::sample().unwrap_or_default();
@@ -351,6 +361,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut prev_breakdown: Option<(MemoryBreakdown, Instant)> = None;
     let cpu_cores = core_count();
     let mut last_tick = Instant::now();
+    let mut anchor = last_tick;
     let mut scheduler = budget::Scheduler::default();
     let mut disk_scan = background_scan::BackgroundScan::new();
     let mut keep_busy = work::KeepBusy::new();
@@ -360,7 +371,9 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     loop {
         // Start-to-start cadence. Never replay missed ticks after a stall or sleep.
         let interval = Duration::from_secs(watcher.config.sample_interval());
-        thread::sleep(interval.saturating_sub(last_tick.elapsed()));
+        let target = anchor + interval;
+        thread::sleep(target.saturating_duration_since(Instant::now()));
+        anchor = cadence_anchor(target, Instant::now(), interval);
 
         // Pick up config.toml edits without a restart.
         let config_changed = watcher.poll();
@@ -393,6 +406,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
             break;
         }
 
+        let sampled_at = chrono::Utc::now();
         let curr_cpu = CpuSnapshot::sample().unwrap_or_default();
         let cpu_pct = cpu_usage_percent(&prev_cpu, &curr_cpu);
         prev_cpu = curr_cpu;
@@ -547,7 +561,6 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let used = keep_busy.tick(&config.queue, pressure, cpu_pct, tick_secs);
         stats.record_agent_use(&day, used, tick_secs);
 
-        let now = chrono::Utc::now().to_rfc3339();
         let mut guardian_state = GuardianState {
             resource_budget: None,
             work: Some(keep_busy.state.clone()),
@@ -572,7 +585,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
             swap: swap_state,
             top_apps,
             thresholds: Some(ThresholdsState::from_config(&merged)),
-            sampled_at: now,
+            sampled_at: sampled_at.to_rfc3339(),
         };
 
         guardian_state.resource_budget = Some(scheduler.sample(&guardian_state, &merged));
@@ -581,7 +594,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         }
 
         history.record_with_interval(
-            chrono::Utc::now().timestamp(),
+            sampled_at.timestamp(),
             history::HistorySample {
                 cpu_percent: cpu_pct,
                 memory_available_gb: mem_available_gb,
@@ -894,6 +907,25 @@ fn count_cursor_sessions() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_timer_wakes_do_not_accumulate_drift() {
+        let start = Instant::now();
+        let interval = Duration::from_secs(2);
+        let mut anchor = start;
+        for _ in 0..30 {
+            let target = anchor + interval;
+            anchor = cadence_anchor(target, target + Duration::from_millis(180), interval);
+        }
+        assert_eq!(anchor - start, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn long_stalls_reset_the_schedule() {
+        let target = Instant::now();
+        let woke = target + Duration::from_secs(60);
+        assert_eq!(cadence_anchor(target, woke, Duration::from_secs(2)), woke);
+    }
 
     // --- Hysteresis tests ---
 
