@@ -208,6 +208,18 @@ If you still see messages about **“Parallel workspace load”** and **`~/.curs
 
 **`[disk]`** (`enabled`, `warn_used_percent`, `critical_used_percent`, `background_scan_minutes`) samples the volume containing your home directory and sets `state.json` → **`disk.level`** to `clear`, `warn`, or `critical` from **`warn_used_percent`** / **`critical_used_percent`** (defaults **85** / **93**). **`sessionStart`** and **`subagentStart`** add short advisories when space is tight; see **`hooks/resources.md`** for cleanup ideas (worktrees, Docker images, caches).
 
+### Agent storage workflow
+
+[AGENTS.md](AGENTS.md) describes what agents should keep and what to remove at handoff.
+Claude Code also gets a [project rule](.claude/rules/guardian-storage.md) pointing to it.
+When the disk is tight, SessionStart reminds the agent to reuse shared caches and inspect
+the saved scan. PostToolUse, Stop and SessionEnd release resource reservations. They do
+not remove project files or package caches. Cleanup of task-owned scratch files belongs
+to the agent after their last use. Broader cleanup stays a separate decision.
+
+The System dashboard's Disk tile ranks candidates by estimated space recovered.
+Use the [read-only browser preview](demos/dashboard/README.md) to inspect the native layout.
+
 ### Finding space to free (`guardian disk`)
 
 ```bash

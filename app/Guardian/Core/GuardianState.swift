@@ -330,6 +330,14 @@ struct DiskTarget: Codable, Sendable, Identifiable {
         }
     }
 
+    /// Rank by recoverable space, with a stable order for equal estimates.
+    static func rankedForCleanup(_ targets: [DiskTarget]) -> [DiskTarget] {
+        targets.sorted {
+            if $0.freedBytes != $1.freedBytes { return $0.freedBytes > $1.freedBytes }
+            return $0.path < $1.path
+        }
+    }
+
     /// What deleting it would free; `+` marks a lower bound.
     var sizeText: String {
         let text = Self.sizeText(freedBytes)

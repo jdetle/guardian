@@ -81,7 +81,7 @@ struct SystemDashboard: View {
     private var storage: some View {
         DashboardCard {
             HStack {
-                Text("Largest items in the disk scan").font(.headline)
+                Text("Estimated space to recover").font(.headline)
                 Spacer()
                 if let date = client.diskReport?.scannedAt {
                     Text("Scanned \(date, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
@@ -91,19 +91,19 @@ struct SystemDashboard: View {
             }
             if let report = client.diskReport {
                 if report.unmeasured > 0 { Text("\(report.unmeasured) items still unmeasured").font(.caption) }
-                let targets = (report.targets + report.bundles.flatMap(\.members))
-                    .sorted { $0.bytes > $1.bytes }
+                let targets = DiskTarget.rankedForCleanup(report.targets + report.bundles.flatMap(\.members))
                 ForEach(targets.prefix(6)) { item in
                     HStack {
                         Text(item.displayPath).lineLimit(1).truncationMode(.middle).help(item.path)
                         Spacer()
                         Text(item.safety == "regenerates" ? "Rebuildable" : "Review")
                             .foregroundStyle(.secondary).font(.caption)
-                        Text(DiskTarget.sizeText(item.bytes))
+                        Text(item.sizeText)
+                            .help(item.sharedText ?? item.cost)
                             .monospacedDigit().frame(minWidth: 70, alignment: .trailing)
                     }.font(.callout)
                 }
-                Text("Sizes can overlap. Review items in the menu bar before deleting anything.")
+                Text("Shared bytes are excluded. Rows can overlap. Review items in the menu bar.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if !client.diskScanning {
                 Text("Run a scan to measure disk usage.").foregroundStyle(.secondary)
