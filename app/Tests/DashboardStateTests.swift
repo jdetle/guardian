@@ -3,6 +3,17 @@ import XCTest
 @testable import Guardian
 
 final class DashboardStateTests: XCTestCase {
+    func testSharedCopiesRankBelowSmallerPrivateBuilds() throws {
+        let list = try JSONDecoder().decode([DiskTarget].self, from: Data("""
+        [{"path":"/clone","bytes":900000000,"freed_bytes":0},
+         {"path":"/build","bytes":50000000,"freed_bytes":50000000,"complete":false}]
+        """.utf8))
+        let ranked = DiskTarget.rankedForCleanup(list)
+        XCTAssertEqual(ranked.map(\.path), ["/build", "/clone"])
+        XCTAssertEqual(ranked.first?.sizeText, "48 MB+")
+        XCTAssertNotNil(ranked.last?.sharedText)
+    }
+
     func testConsoleOriginCanonicalization() throws {
         let origin = try S10AlertsClient(address: " https://EXAMPLE.test:443/ ").origin
         XCTAssertEqual(origin.absoluteString, "https://example.test")

@@ -248,5 +248,18 @@ wait
 check "upgrading again, from two hooks at once, loses nothing and relabels nothing" "3|5|cursor|claude" "$(q "select tool_call_count, (select count(*) from sessions), (select client from sessions where conversation_id='old-cursor'), (select coalesce(client, '') from sessions where conversation_id='old-unknown') from sessions where conversation_id='new'")"
 
 echo ""
+for agent in claude codex; do
+    for level in clear warn critical; do
+        fresh_home
+        write_state clear
+        jq --arg level "$level" '.disk = {level:$level, used_percent:90, available_gb:10}' "$G/state.json" > "$G/sample"
+        mv "$G/sample" "$G/state.json"
+        hook "$agent/session-start.sh" '{"session_id":"storage","source":"startup"}'
+        expected=true
+        if [ "$level" = clear ]; then expected=false; fi
+        check "$agent disk $level gives scoped advice only under pressure" "0|$expected" "$HOOK_RC|$(jq -r '.hookSpecificOutput.additionalContext | contains("guardian disk --cached") and contains("Reuse shared caches") and contains("only your own disposable output")' <<< "$HOOK_OUT")"
+    done
+done
+
 echo "session-hooks-test: $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

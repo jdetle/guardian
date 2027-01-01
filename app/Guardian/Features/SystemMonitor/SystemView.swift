@@ -3,10 +3,13 @@ import SwiftUI
 /// The System tab: what the level is and why, the four readings it is judged by, how they
 /// have moved over the last hour, and what is using the memory.
 struct SystemView: View {
+    var metric: TrendMetric?
     var body: some View {
-        ScrollView {
-            SystemDashboard()
-                .padding(20)
+        GeometryReader { geo in
+            ScrollView {
+                SystemDashboard(metric: metric, width: geo.size.width - 32)
+                    .padding(16)
+            }
         }
     }
 }
@@ -14,50 +17,130 @@ struct SystemView: View {
 /// The tab's content without its scroll view, so it can also be drawn to an image.
 struct SystemDashboard: View {
     @EnvironmentObject private var client: GuardianClient
+    @State private var memoryOpen = CommandLine.arguments.contains("--memory-details")
+    @State private var weekOpen = CommandLine.arguments.contains("--week")
+    @State private var systemOpen = CommandLine.arguments.contains("--details")
+    @State private var activityOpen = CommandLine.arguments.contains("--activity")
     @State private var selectedMetric: TrendMetric?
-    @State private var showAllApps = false
-    @State private var showSystemDetails = false
-    var metric: TrendMetric = .cpu
+    @State private var showAllApps = CommandLine.arguments.contains("--all-apps")
+    @State private var showSystemDetails = CommandLine.arguments.contains("--storage")
+    var metric: TrendMetric?
+    var width: CGFloat = 800
 
     private var activeMetric: TrendMetric {
         if let selectedMetric { return selectedMetric }
+        if let metric { return metric }
         let reasons = whyText.lowercased()
         if reasons.contains("swap") { return .swap }
         if reasons.contains("memory") { return .memory }
-        return metric
+        return .cpu
     }
 
     private var state: GuardianStateData { client.state }
     private var hasSample: Bool { !state.sampledAt.isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             statusHeader
             notices
             vitals
+            if showSystemDetails { storage }
+            columns {
+                HistoryChart(points: client.timeline, thresholds: state.thresholds, metric: activeMetric)
+            } secondary: {
+                topAppsCard
+            }
             if let budget = state.resourceBudget {
-                BudgetPanel(budget: budget)
-            }
-            HistoryChart(points: client.timeline, thresholds: state.thresholds, metric: activeMetric)
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    topAppsCard.frame(minWidth: 260)
-                    controls.frame(minWidth: 230)
+                columns {
+                    BudgetPanel(budget: budget)
+                } secondary: {
+                    hookPanel(budget)
                 }
-                VStack(spacing: 16) {
-                    topAppsCard
-                    controls
-                }
+            } else {
+                controls
             }
-            DisclosureGroup("Memory breakdown") { memoryCard }
-            DisclosureGroup("Today and the past week") { weekCard }
-            DisclosureGroup("System and storage details", isExpanded: $showSystemDetails) { systemCard }
+            DisclosureGroup("Memory breakdown", isExpanded: $memoryOpen) { memoryCard }.previewLink("memory-details")
+            DisclosureGroup("Today and the past week", isExpanded: $weekOpen) { weekCard }.previewLink("week")
+            DisclosureGroup("System details", isExpanded: $systemOpen) { systemCard }.previewLink("details")
         }
     }
 
-    private var controls: some View {
+    @ViewBuilder
+    private func columns<A: View, B: View>(@ViewBuilder primary: () -> A, @ViewBuilder secondary: () -> B) -> some View {
+        if width >= 730 {
+            HStack(alignment: .top, spacing: 24) {
+                primary()
+                secondary().frame(width: min(460, width * 0.39))
+            }
+        } else {
+            primary()
+            secondary()
+        }
+    }
+
+    private var storage: some View {
         DashboardCard {
-            Text("Prompt controls").font(.headline)
+            HStack {
+                Text("Estimated space to recover").font(.headline)
+                Spacer()
+                if let date = client.diskReport?.scannedAt {
+                    Text("Scanned \(date, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
+                }
+                Button(client.diskScanning ? "Scanning…" : "Rescan") { client.scanDisk() }
+                    .disabled(client.diskScanning)
+            }
+            if let report = client.diskReport {
+                if report.unmeasured > 0 { Text("\(report.unmeasured) items still unmeasured").font(.caption) }
+                let targets = DiskTarget.rankedForCleanup(report.targets + report.bundles.flatMap(\.members))
+                ForEach(targets.prefix(6)) { item in
+                    HStack {
+                        Text(item.displayPath).lineLimit(1).truncationMode(.middle).help(item.path)
+                        Spacer()
+                        Text(item.safety == "regenerates" ? "Rebuildable" : "Review")
+                            .foregroundStyle(.secondary).font(.caption)
+                        Text(item.sizeText)
+                            .help(item.sharedText ?? item.cost)
+                            .monospacedDigit().frame(minWidth: 70, alignment: .trailing)
+                    }.font(.callout)
+                }
+                Text("Shared bytes are excluded. Rows can overlap. Review items in the menu bar.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !client.diskScanning {
+                Text("Run a scan to measure disk usage.").foregroundStyle(.secondary)
+            }
+            if let error = client.diskScanError { Text(error).foregroundStyle(DashboardPalette.warning) }
+        }.onAppear { client.loadSavedDiskScan() }
+    }
+
+    private func hookPanel(_ budget: ResourceBudget) -> some View {
+        DashboardCard("Agent hooks", trailing: client.isStale ? "Offline" : "Last 15 min") {
+            ForEach(client.hookStatus, id: \.client) { hook in
+                let age = Int(Date().timeIntervalSince1970) - (budget.seen[hook.client] ?? 0)
+                let active = hook.installed && !client.isStale && (0...900).contains(age)
+                HStack {
+                    Circle().fill(active ? DashboardPalette.good : DashboardPalette.inactive).frame(width: 7, height: 7)
+                    Text(hook.label)
+                    Spacer()
+                    Text(!hook.installed ? "Not installed" : active ? "Observed" : "Unverified")
+                        .foregroundStyle(.secondary)
+                }.font(.callout)
+            }
+            DisclosureGroup("Recent hook activity", isExpanded: $activityOpen) {
+                if budget.activity.isEmpty { Text("No recent decisions") }
+                ForEach(budget.activity.indices, id: \.self) { i in
+                    Text(budget.activity[i]).font(.caption.monospacedDigit()).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .previewLink("activity")
+            if client.blockingOn || client.snoozeUntil != nil || budget.profile == "legacy" {
+                controls
+            }
+        }.onAppear { client.loadHookStatus() }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Prompts").font(.callout.weight(.medium))
             if client.isStale || !hasSample {
                 Text("Inactive").foregroundStyle(.secondary)
             } else if client.snoozeUntil != nil {
@@ -72,7 +155,7 @@ struct SystemDashboard: View {
                     .disabled(client.allowOncePending)
                 }
             } else {
-                Text("Warnings only · Prompts continue").foregroundStyle(.secondary)
+                Text("Warnings only").foregroundStyle(.secondary)
             }
         }
     }
@@ -90,7 +173,7 @@ struct SystemDashboard: View {
                 .padding(.top, 4)
             VStack(alignment: .leading, spacing: 3) {
                 Text(live ? state.pressure.title : hasSample ? "Guardian is offline" : "Waiting for the first sample")
-                    .font(.title.weight(.semibold))
+                    .font(.title2.weight(.semibold))
                 Text(live ? whyText : hasSample ? "Showing last known readings. Prompt gates are inactive." : "Start guardiand to see live readings.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -119,7 +202,7 @@ struct SystemDashboard: View {
             .multilineTextAlignment(.trailing)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .leading) {
             Rectangle().fill(color).frame(width: 2)
@@ -202,22 +285,24 @@ struct SystemDashboard: View {
     // MARK: - Readings
 
     private var vitals: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                metricButton(.cpu, tile: cpuTile)
-                metricButton(.memory, tile: memoryTile)
-                metricButton(.swap, tile: swapTile)
-                diskButton
-            }
-            .frame(minWidth: 640)
-            VStack(spacing: 8) {
+        Group {
+            if width >= 430 {
                 HStack(spacing: 8) {
                     metricButton(.cpu, tile: cpuTile)
                     metricButton(.memory, tile: memoryTile)
-                }
-                HStack(spacing: 8) {
                     metricButton(.swap, tile: swapTile)
                     diskButton
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        metricButton(.cpu, tile: cpuTile)
+                        metricButton(.memory, tile: memoryTile)
+                    }
+                    HStack(spacing: 8) {
+                        metricButton(.swap, tile: swapTile)
+                        diskButton
+                    }
                 }
             }
         }
@@ -230,7 +315,7 @@ struct SystemDashboard: View {
             selectedMetric = reading
         } label: {
             tile
-                .background(activeMetric == reading ? DashboardPalette.selection : .clear)
+                .overlay(activeMetric == reading ? DashboardPalette.series.opacity(0.055) : .clear)
                 .overlay(alignment: .top) {
                     if activeMetric == reading {
                         Rectangle().fill(DashboardPalette.series).frame(height: 2)
@@ -239,6 +324,7 @@ struct SystemDashboard: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(activeMetric == reading ? .isSelected : [])
+        .previewLink("metric-" + reading.rawValue)
         .accessibilityHint("Shows the \(reading.title) chart")
     }
 
@@ -261,6 +347,7 @@ struct SystemDashboard: View {
         }
         details.append("Thermal: \(state.thermalState)")
         return VitalTile(
+            compact: width < 675,
             title: "CPU",
             value: DashboardFormat.percent(state.cpuPercent),
             status: status,
@@ -285,6 +372,7 @@ struct SystemDashboard: View {
         }
         let status = max(ownStatus, kernelStatus)
         return VitalTile(
+            compact: width < 675,
             title: "Memory",
             value: DashboardFormat.gb(state.memoryAvailableGb),
             status: status,
@@ -313,6 +401,7 @@ struct SystemDashboard: View {
             details.append("of swap space used")
         }
         return VitalTile(
+            compact: width < 675,
             title: "Swap",
             value: DashboardFormat.percent(state.swapUsedPercent),
             status: status,
@@ -327,9 +416,12 @@ struct SystemDashboard: View {
         Button {
             showSystemDetails.toggle()
         } label: {
-            diskTile
+            diskTile.overlay(alignment: .top) {
+                if showSystemDetails { Rectangle().fill(DashboardPalette.series).frame(height: 2) }
+            }
         }
         .buttonStyle(.plain)
+        .previewLink("storage")
         .accessibilityHint("Toggles storage details")
     }
 
@@ -348,6 +440,7 @@ struct SystemDashboard: View {
             details.append("Limits: \(DashboardFormat.percent(t.diskWarnUsedPercent)) and \(DashboardFormat.percent(t.diskCriticalUsedPercent))")
         }
         return VitalTile(
+            compact: width < 675,
             title: "Disk",
             value: DashboardFormat.gb(disk.availableGb),
             status: status,
@@ -417,8 +510,9 @@ struct SystemDashboard: View {
                 if state.topApps.count > 4 {
                     Button(showAllApps ? "Show fewer apps" : "Show all apps") { showAllApps.toggle() }
                         .buttonStyle(.link)
+                        .previewLink("all-apps")
                 }
-                Text("Resident memory, added up over each app's processes.")
+                Text("Resident memory across all processes.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -481,6 +575,7 @@ struct SystemDashboard: View {
 
 private struct BudgetPanel: View {
     @EnvironmentObject private var client: GuardianClient
+    @State private var limitsOpen = CommandLine.arguments.contains("--limits")
     let budget: ResourceBudget
 
     private var mode: String {
@@ -504,7 +599,8 @@ private struct BudgetPanel: View {
                         client.runPromptControl(["budget", "--profile", name])
                     } label: {
                         Text(name.capitalized).frame(maxWidth: .infinity).padding(.vertical, 6)
-                            .background(name == budget.profile ? Color.primary.opacity(0.13) : .clear)
+                            .background(name == budget.profile ? DashboardPalette.selection : .clear)
+                            .foregroundStyle(name == budget.profile ? DashboardPalette.series : Color.primary)
                             .fontWeight(name == budget.profile ? .semibold : .regular)
                             .contentShape(Rectangle())
                     }
@@ -512,58 +608,24 @@ private struct BudgetPanel: View {
                     .accessibilityAddTraits(name == budget.profile ? .isSelected : [])
                 }
             }
-            .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.25)))
+            .overlay(Rectangle().strokeBorder(DashboardPalette.hairline))
             if budget.profile != "legacy" && !client.isStale {
-                Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 5) {
-                    GridRow {
-                        Text("Heavy jobs")
-                        Text("\(budget.active) / \(budget.heavy_limit)")
-                        Text("Subagents")
-                        Text("\(budget.subagents) / \(budget.legacy_deny ? 0 : budget.subagent_limit)")
-                    }
-                    GridRow {
-                        Text("CPU")
-                        Text(budget.cpu.capitalized)
-                        Text("Memory")
-                        Text(budget.memory.capitalized)
-                    }
-                    GridRow {
-                        Text("Paging")
-                        Text(budget.paging.capitalized)
-                        Text("Disk")
-                        Text(budget.disk.capitalized)
-                    }
+                HStack {
+                    FactRow(label: "Heavy jobs", value: "\(budget.active) / \(budget.heavy_limit)")
+                    Divider().frame(height: 14)
+                    FactRow(label: "Subagents", value: "\(budget.subagents) / \(budget.legacy_deny ? 0 : budget.subagent_limit)")
                 }
-                .monospacedDigit()
-                ForEach(budget.reasons, id: \.self) { reason in Text(reason).foregroundStyle(.secondary) }
-                if budget.recovering { Text("Recovering · limits ease after 10 stable seconds") }
-                if budget.legacy_deny { Text("Existing subagent policy also requests a pause.") }
-                Divider()
-                ForEach(client.hookStatus, id: \.client) { hook in
-                    let age = Int(Date().timeIntervalSince1970) - (budget.seen[hook.client] ?? 0)
-                    HStack {
-                        Text(hook.label)
-                        Spacer()
-                        Text(!hook.installed ? "Not installed" : (0...900).contains(age)
-                             ? "Tool hook observed · last 15 min" : "Installed · unverified")
-                            .foregroundStyle(.secondary)
+                if budget.recovering { Text("Recovering after high load").font(.caption) }
+                if budget.legacy_deny { Text("Subagent policy requests a pause.").font(.caption) }
+                DisclosureGroup(budget.reasons.isEmpty ? "Resource limits" : "Resource limits · \(budget.reasons.count) under pressure", isExpanded: $limitsOpen) {
+                    ForEach(["CPU": budget.cpu, "Memory": budget.memory, "Paging": budget.paging, "Thermal": budget.thermal, "Disk": budget.disk].sorted(by: { $0.key < $1.key }), id: \.key) { pair in
+                        FactRow(label: pair.key, value: pair.value.capitalized)
                     }
-                }
-                DisclosureGroup("Recent hook activity") {
-                    if budget.activity.isEmpty { Text("No recent decisions") }
-                    ForEach(budget.activity.indices, id: \.self) { i in
-                        Text(budget.activity[i]).monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(budget.reasons, id: \.self) { reason in
+                        Text(reason).font(.caption).foregroundStyle(.secondary)
                     }
-                }
-                if client.blockingOn && budget.profile != "advisory" {
-                    if client.snoozeUntil != nil {
-                        Button("Resume restrictions") { client.runPromptControl(["clear-snooze"]) }
-                    } else {
-                        Button("Pause restrictions for 15 min") { client.runPromptControl(["snooze", "15"]) }
-                    }
-                }
+                }.previewLink("limits")
             }
         }
-        .onAppear { client.loadHookStatus() }
     }
 }

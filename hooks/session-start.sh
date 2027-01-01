@@ -165,7 +165,14 @@ case "$disk_level" in
         context="${context} Disk tight: ~${disk_used}% used (~${disk_avail} GB free on ${disk_vol})."
         ;;
     critical)
-        context="${context} Disk critical: ~${disk_used}% used (~${disk_avail} GB free on ${disk_vol}) — free space soon; ${G_home}/guardian disk lists quick targets."
+        context="${context} Disk critical: ~${disk_used}% used (~${disk_avail} GB free on ${disk_vol})."
+        ;;
+esac
+
+# Keep session startup cheap. The agent can inspect the cached scan on demand.
+case "$disk_level" in
+    warn|critical)
+        context="$context Check guardian disk --cached before large builds. Reuse shared caches. At handoff remove only your own disposable output after its last use. Preserve work and deliverables."
         ;;
 esac
 

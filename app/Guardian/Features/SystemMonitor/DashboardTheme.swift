@@ -1,20 +1,19 @@
 import AppKit
 import SwiftUI
 
-/// Neutral surfaces and ink for the dashboard and menu bar.
+/// Adaptive surfaces, with separate colors for selection and severity.
 enum DashboardPalette {
-    static let canvas = Color(lightGray: 0.96, darkGray: 0.10)
-    static let sidebar = Color(lightGray: 0.92, darkGray: 0.13)
-    static let card = Color(lightGray: 0.99, darkGray: 0.15)
-    static let hairline = Color(lightGray: 0.81, darkGray: 0.29)
-    static let selection = Color(lightGray: 0.89, darkGray: 0.23)
-    static let track = Color(lightGray: 0.87, darkGray: 0.21)
-
-    static let series = Color(lightGray: 0.15, darkGray: 0.88)
-    static let good = Color(lightGray: 0.48, darkGray: 0.57)
-    static let warning = Color(lightGray: 0.34, darkGray: 0.72)
-    static let critical = series
-    static let inactive = good
+    static let canvas = Color(day: 0xFAFBFD, night: 0x14181F)
+    static let sidebar = Color(day: 0xEEF2F7, night: 0x10141A)
+    static let card = Color(day: 0xFFFFFF, night: 0x1B212B)
+    static let hairline = Color(day: 0xD7DFE9, night: 0x343F50)
+    static let selection = Color(day: 0xE6EFFE, night: 0x20344F)
+    static let track = Color(day: 0xE5EAF0, night: 0x303B49)
+    static let series = Color(day: 0x205DB5, night: 0x82B8FF)
+    static let good = Color(day: 0x13765E, night: 0x63D4AA)
+    static let warning = Color(day: 0xA45B08, night: 0xF7BB61)
+    static let critical = Color(day: 0xBB394A, night: 0xFF8492)
+    static let inactive = Color.secondary
 
     static let wired = Color.primary.opacity(0.64)
     static let compressed = Color.primary.opacity(0.45)
@@ -23,13 +22,12 @@ enum DashboardPalette {
 }
 
 private extension Color {
-    init(lightGray: CGFloat, darkGray: CGFloat) {
+    init(day: Int, night: Int) {
         self.init(nsColor: NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return NSColor(srgbRed: dark ? darkGray : lightGray,
-                           green: dark ? darkGray : lightGray,
-                           blue: dark ? darkGray : lightGray,
-                           alpha: 1)
+            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? night : day
+            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
         })
     }
 }
