@@ -1,3 +1,4 @@
+mod recovery;
 mod stats;
 mod throttle;
 
@@ -10,6 +11,8 @@ struct Slot {
     generation: u64,
     policy: Option<(DockerConfig, PressureLevel)>,
     reading: Option<(Instant, DockerState)>,
+    watching: Option<Instant>,
+    warning: Option<&'static str>,
 }
 
 /// One worker, one pending wakeup, no queue of old pressure decisions.
@@ -29,6 +32,7 @@ impl Monitor {
             .name("guardian-docker".into())
             .spawn(move || {
                 let mut limits = throttle::Limits::default();
+                let mut health = recovery::Health::default();
                 while events.recv().is_ok() {
                     let (generation, config) = {
                         let state = shared.lock().unwrap();
@@ -37,16 +41,36 @@ impl Monitor {
                         };
                         (state.generation, config.clone())
                     };
+                    if !health.due(generation, Instant::now()) {
+                        continue;
+                    }
                     let result = stats::DockerClient::new(&config.socket_path).sample();
+                    let current = || shared.lock().unwrap().generation == generation;
+                    if result.is_err() && current() {
+                        shared.lock().unwrap().reading = None;
+                        let warning = health.failure(Instant::now(), config.auto_recover, || {
+                            recovery::recover(&config.socket_path, current)
+                        });
+                        let mut state = shared.lock().unwrap();
+                        if state.generation == generation && state.warning != warning {
+                            state.warning = warning;
+                            if let Some(text) = warning {
+                                eprintln!("[guardiand] {text}");
+                            }
+                        }
+                        continue;
+                    }
                     let (containers, pressure) = {
                         let mut state = shared.lock().unwrap();
                         if state.generation != generation {
                             continue;
                         }
                         let Ok((reading, containers)) = result else {
-                            state.reading = None;
                             continue;
                         };
+                        health.success();
+                        state.warning = None;
+                        state.watching = Some(Instant::now());
                         state.reading = Some((Instant::now(), reading));
                         (containers, state.policy.as_ref().unwrap().1)
                     };
@@ -76,6 +100,8 @@ impl Monitor {
         if state.policy.as_ref().map(|(c, _)| c) != enabled {
             state.generation = state.generation.wrapping_add(1);
             state.reading = None;
+            state.warning = None;
+            state.watching = enabled.map(|_| Instant::now());
             state.policy = enabled.map(|c| (c.clone(), pressure));
         }
         let Some((_, latest)) = state.policy.as_mut() else {
@@ -90,7 +116,19 @@ impl Monitor {
             .as_ref()
             .filter(|(time, _)| time.elapsed() <= interval * 3)
             .map(|(_, reading)| reading.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                // A blocked connect or subprocess must also surface on the host side.
+                let overdue = state
+                    .watching
+                    .is_some_and(|t| t.elapsed() >= (interval * 4).max(Duration::from_secs(30)));
+                DockerState {
+                    warning: state
+                        .warning
+                        .or(overdue.then_some(recovery::RETRY))
+                        .map(str::to_owned),
+                    ..Default::default()
+                }
+            })
     }
 }
 

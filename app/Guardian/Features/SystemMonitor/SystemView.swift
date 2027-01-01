@@ -558,6 +558,11 @@ struct SystemDashboard: View {
                 )
                 FactRow(label: "Thermal", value: state.thermalState.capitalized)
                 FactRow(label: "Docker", value: dockerText)
+                if let warning = state.docker.warning {
+                    Text(warning).font(.callout).foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let sampled = state.sampledDate {
                     FactRow(label: "Last sample", value: sampled.formatted(date: .abbreviated, time: .standard))
                 }

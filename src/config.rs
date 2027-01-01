@@ -439,6 +439,8 @@ pub struct DockerConfig {
     pub essential_containers: Vec<String>,
     #[serde(default = "default_true")]
     pub auto_throttle: bool,
+    #[serde(default)]
+    pub auto_recover: bool,
 }
 
 impl Default for DockerConfig {
@@ -448,6 +450,7 @@ impl Default for DockerConfig {
             socket_path: default_docker_socket(),
             essential_containers: Vec::new(),
             auto_throttle: true,
+            auto_recover: false,
         }
     }
 }

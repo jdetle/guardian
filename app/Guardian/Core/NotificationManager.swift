@@ -3,10 +3,26 @@ import UserNotifications
 
 /// Tells the person, not just the agent, when something needs them.
 ///
-/// Only two events notify: the machine entering `critical` (rare by design since 0.8) and the
-/// disk crossing into `critical`. Strained and recovery are visible in the menu bar and do
-/// not interrupt.
+/// Disk alerts escalate at 15, 5 and 1 GB. Re-arm only after a 2 GB margin
+/// above each threshold so swap fluctuations don't produce repeated alerts.
+struct DiskAlerts {
+    private var level = 0
+
+    mutating func crossed(free: Double) -> Bool {
+        let limits = [15.0, 5.0, 1.0]
+        let next = limits.filter { free < $0 }.count
+        if next > level {
+            level = next
+            return true
+        }
+        while level > 0 && free >= limits[level - 1] + 2 { level -= 1 }
+        return false
+    }
+}
+
 final class NotificationManager {
+    private var diskAlerts = DiskAlerts()
+    private var dockerAlerted = false
     private var lastPressure: PressureLevel?
     private var lastDiskLevel: String?
 
@@ -25,8 +41,22 @@ final class NotificationManager {
             lastPressure = state.pressure
             lastDiskLevel = state.disk.level
         }
-        // The first sample after launch sets the baseline without notifying.
-        guard let lastPressure, let lastDiskLevel else { return }
+        if let warning = state.docker.warning {
+            if !dockerAlerted {
+                post(id: "guardian-docker", title: "Guardian: Docker needs attention", body: warning)
+                dockerAlerted = true
+            }
+        } else if state.docker.available {
+            dockerAlerted = false
+        }
+        let disk = state.disk
+        if disk.totalGb > 0 && (diskAlerts.crossed(free: disk.availableGb)
+            || (disk.level == "critical" && lastDiskLevel != "critical")) {
+            post(id: "guardian-disk-critical", title: "Guardian: low disk space",
+                body: String(format: "%.1f GB free. Defer large builds to protect Docker and open Find space to free in Guardian.", disk.availableGb))
+        }
+        // Pressure transitions need a previous sample.
+        guard let lastPressure else { return }
 
         if state.pressure == .critical && lastPressure != .critical {
             let why = state.pressureReasons.prefix(2).joined(separator: "; ")
@@ -34,16 +64,6 @@ final class NotificationManager {
                 id: "guardian-pressure-critical",
                 title: "Guardian: load is critical",
                 body: why.isEmpty ? "Hold off on heavy work until it clears." : "\(why). Hold off on heavy work until it clears."
-            )
-        }
-        if state.disk.level == "critical" && lastDiskLevel != "critical" {
-            post(
-                id: "guardian-disk-critical",
-                title: "Guardian: disk is nearly full",
-                body: String(
-                    format: "%.1f GB free (%.0f%% used). Open Guardian in the menu bar and choose Find space to free.",
-                    state.disk.availableGb, state.disk.usedPercent
-                )
             )
         }
     }

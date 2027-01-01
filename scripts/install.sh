@@ -113,6 +113,8 @@ exit_band = 0.10
 [docker]
 enabled = true
 auto_throttle = true
+# Opt in to recovery only after verified Docker Desktop VM shutdown.
+auto_recover = false
 # Containers that should never be paused or throttled
 essential_containers = ["postgres"]
 

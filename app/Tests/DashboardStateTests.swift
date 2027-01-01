@@ -14,10 +14,22 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertNotNil(ranked.last?.sharedText)
     }
 
+    func testDiskEscalationAndRearm() {
+        var alerts = DiskAlerts()
+        XCTAssertTrue(alerts.crossed(free: 12))
+        XCTAssertFalse(alerts.crossed(free: 15.1))
+        XCTAssertFalse(alerts.crossed(free: 14))
+        XCTAssertTrue(alerts.crossed(free: 4))
+        XCTAssertTrue(alerts.crossed(free: 0.9))
+        XCTAssertFalse(alerts.crossed(free: 18))
+        XCTAssertTrue(alerts.crossed(free: 14))
+    }
+
     func testDockerAvailabilityAcrossDaemonVersions() throws {
         func decode(_ json: String) throws -> DockerState {
             try JSONDecoder().decode(DockerState.self, from: Data(json.utf8))
         }
+        XCTAssertEqual(try decode(#"{"available":false,"warning":"Check Docker"}"#).warning, "Check Docker")
         XCTAssertFalse(try decode(#"{"available":false,"running_containers":0}"#).available)
         XCTAssertTrue(try decode(#"{"available":true,"running_containers":0}"#).available)
         XCTAssertTrue(try decode(#"{"running_containers":1}"#).available)

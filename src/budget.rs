@@ -220,6 +220,10 @@ impl Scheduler {
                 reasons.push(reason)
             }
         }
+        // Advisory context only. Docker availability never reduces the work limits.
+        if let Some(warning) = &s.docker.warning {
+            reasons.push(warning.clone());
+        }
         let compute = cpu_level.max(memory).max(paging).max(thermal);
         let heavy_limit = match compute {
             Comfortable if !responsive => 2,

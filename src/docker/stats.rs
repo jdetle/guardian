@@ -91,6 +91,7 @@ impl DockerClient {
         Ok((
             DockerState {
                 available: true,
+                warning: None,
                 running_containers: count,
                 total_cpu_percent: (total_cpu * 10.0).round() / 10.0,
                 total_memory_mb: total_mem / (1024 * 1024),
@@ -114,7 +115,7 @@ impl DockerClient {
         serde_json::from_str(&response).map_err(|e| format!("parse stats: {e}"))
     }
 
-    fn http_get(&self, path: &str, deadline: Instant) -> std::io::Result<String> {
+    pub(super) fn http_get(&self, path: &str, deadline: Instant) -> std::io::Result<String> {
         use std::io::{Error, ErrorKind};
         let remaining = || {
             deadline

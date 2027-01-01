@@ -134,6 +134,8 @@ impl Default for DiskState {
 pub struct DockerState {
     /// False while disabled, awaiting a sample, or after a failed or expired poll.
     pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub running_containers: u32,
     pub total_cpu_percent: f64,
     pub total_memory_mb: u64,
