@@ -496,11 +496,13 @@ struct MenuBarView: View {
         // branch and then removes the worktree.
         let unsaved = (members + report.targets).filter(\.saveable)
             .largestFirst { ($0.freedBytes, $0.bytes) }
-        let manual = (members + report.targets).filter { !$0.deletable && !$0.saveable }
+        let manual = (members + report.targets).filter { !$0.deletable && !$0.saveable && !$0.isSuggestion }
+            .largestFirst { ($0.freedBytes, $0.bytes) }
+        let suggestions = report.targets.filter(\.isSuggestion)
             .largestFirst { ($0.freedBytes, $0.bytes) }
         let chosen = picked(from: members + report.targets)
         let old = Set(bundles.filter { $0.isOld && $0.isProject }.flatMap(\.deletePaths))
-        let canDelete = !members.isEmpty || !report.targets.isEmpty
+        let canDelete = !members.isEmpty || report.targets.contains { !$0.isSuggestion }
 
         if canDelete {
             Text((bundles.isEmpty ? "" : "Stale things come first, bundled by project; the largest lead each group. ")
@@ -508,7 +510,7 @@ struct MenuBarView: View {
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Text(counts(bundles: bundles.count, unsaved: unsaved.count, singles: singles.count, manual: manual.count))
+        Text(counts(bundles: bundles.count, unsaved: unsaved.count, singles: singles.count, manual: manual.count, suggestions: suggestions.count))
             .font(.caption2)
             .foregroundStyle(.secondary)
         ScrollView {
@@ -540,6 +542,15 @@ struct MenuBarView: View {
                     )
                     ForEach(manual) { target in
                         commandRow(target)
+                    }
+                }
+                if !suggestions.isEmpty {
+                    listLabel(
+                        "Not used lately: apps, their data and large files. Guardian never deletes these; show one in Finder, or copy its command.",
+                        first: bundles.isEmpty && singles.isEmpty && unsaved.isEmpty && manual.isEmpty
+                    )
+                    ForEach(suggestions) { target in
+                        suggestionRow(target)
                     }
                 }
             }
@@ -578,13 +589,14 @@ struct MenuBarView: View {
             .padding(.top, first ? 0 : 6)
     }
 
-    private func counts(bundles: Int, unsaved: Int, singles: Int, manual: Int) -> String {
+    private func counts(bundles: Int, unsaved: Int, singles: Int, manual: Int, suggestions: Int) -> String {
         let plural = { (n: Int, one: String, many: String) in n == 1 ? "1 \(one)" : "\(n) \(many)" }
         var parts: [String] = []
         if bundles > 0 { parts.append(plural(bundles, "stale bundle", "stale bundles")) }
         if unsaved > 0 { parts.append("\(unsaved) with unsaved work") }
         if singles > 0 { parts.append(plural(singles, "single folder", "single folders")) }
         if manual > 0 { parts.append("\(manual) to look at closely") }
+        if suggestions > 0 { parts.append("\(suggestions) not used lately") }
         return parts.joined(separator: ", ") + ". Scroll for more."
     }
 
@@ -762,15 +774,29 @@ struct MenuBarView: View {
     }
 
     private func commandRow(_ target: DiskTarget) -> some View {
-        tickableRow(target) {
-            Button(copiedPath == target.path ? "Copied" : "Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(target.remove, forType: .string)
-                copiedPath = target.path
-            }
-            .controlSize(.small)
-            .help("Copy the command that does it by hand: \(target.remove)")
+        tickableRow(target) { copyButton(target) }
+    }
+
+    /// Something only the user can judge: no checkbox, since Guardian would refuse it.
+    private func suggestionRow(_ target: DiskTarget) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            targetText(target)
+            Spacer(minLength: 0)
+            finderButton(target)
+            copyButton(target)
         }
+        .padding(6)
+        .background(Rectangle().fill(Color.primary.opacity(0.05)))
+    }
+
+    private func copyButton(_ target: DiskTarget) -> some View {
+        Button(copiedPath == target.path ? "Copied" : "Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(target.remove, forType: .string)
+            copiedPath = target.path
+        }
+        .controlSize(.small)
+        .help("Copy the command that does it by hand: \(target.remove)")
     }
 
     private func targetText(_ target: DiskTarget) -> some View {

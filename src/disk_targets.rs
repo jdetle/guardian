@@ -6,6 +6,9 @@
 //! comes back on its own or as something to look at first, with how long it has gone
 //! untouched.
 //!
+//! It also lists what no tool made: apps with no sign of use, the data they keep, and
+//! large files unread for months (`unused`). Those are only suggested, never deleted here.
+//!
 //! It also reports three things that fill a disk without being any of those: what is left
 //! in the temp folders, grouped by name (deleted only when picked by name: something still running
 //! may own it), the space swap files take, and how free space changed between the last two
@@ -27,6 +30,7 @@
 
 mod force;
 mod save;
+mod unused;
 pub use force::{force_delete, plan_force, ForcePlan};
 
 pub use save::{plan_save, save_worktree, SaveOptions, SavePlan, Saved};
@@ -62,6 +66,20 @@ pub enum Kind {
     /// Files and folders left in a temp folder (`$TMPDIR`, `/private/tmp`), grouped by name.
     /// Deleted only when a person picks them (`force`): something still running may own them.
     Temp,
+    /// An installed app with no sign of use. This and the two below are never deleted by
+    /// Guardian, forced or not: `remove` moves them to the Trash or shows them in Finder.
+    App,
+    /// The folder such an app keeps its data in.
+    AppData,
+    /// A large file of the user's own with no sign of use.
+    File,
+}
+
+impl Kind {
+    /// Only suggested: see [`unused`].
+    pub fn is_unused(self) -> bool {
+        matches!(self, Kind::App | Kind::AppData | Kind::File)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,7 +105,7 @@ pub struct Target {
     pub measured_at: Option<u64>,
     /// Whole days since the project (or worktree) was last touched. `None` for tool caches.
     pub age_days: Option<u64>,
-    /// The repository or worktree it belongs to, shown as `~/…`.
+    /// The repository or worktree it belongs to, shown as `~/…`; for app data, the app.
     pub repo: Option<String>,
     /// A worktree's branch.
     pub branch: Option<String>,
@@ -242,6 +260,10 @@ pub struct Report {
     /// `review_bytes`: Guardian deletes them only when a person picks them.
     pub temp_bytes: u64,
     pub temp_freed_bytes: u64,
+    /// What unused apps, their data and large untouched files occupy, and what removing
+    /// them would free. Not part of `review_bytes`: Guardian only suggests them.
+    pub unused_bytes: u64,
+    pub unused_freed_bytes: u64,
     /// What changed between the scan before and this one. `None` until two scans have
     /// been saved.
     pub growth: Option<Growth>,
@@ -286,6 +308,9 @@ pub struct Options {
     /// Temp folders whose top-level entries are listed (see [`temp_roots`]). Empty lists
     /// none.
     pub temp_roots: Vec<PathBuf>,
+    /// Look for unused apps and large untouched files too. They are asked of this Mac's
+    /// Applications folder and Spotlight, not only of the home folder being searched.
+    pub unused: bool,
 }
 
 impl Default for Options {
@@ -298,6 +323,7 @@ impl Default for Options {
             older_than_days: 0,
             max_age: DEFAULT_MAX_AGE,
             temp_roots: Vec::new(),
+            unused: false,
         }
     }
 }
@@ -372,6 +398,7 @@ const KNOWN: &[(&str, &str, &str, &str, Safety)] = &[
     ("Library/Developer/CoreSimulator/Caches", "iOS Simulator caches", "rebuilt when the Simulator next runs", "", Safety::Regenerates),
     ("Library/Developer/CoreSimulator/Devices", "iOS Simulator devices and their app data", "this command removes only simulators whose runtime is gone", "xcrun simctl delete unavailable", Safety::Review),
     ("Library/Developer/Xcode/Archives", "Xcode archives of past builds", "needed to re-symbolicate crashes from those builds", "", Safety::Review),
+    ("Library/Application Support/Google/GoogleUpdater/crx_cache", "Google updater downloads", "kept to make the next Chrome update smaller; downloaded again when needed", "", Safety::Regenerates),
     ("Library/Caches/Homebrew", "Homebrew downloads", "re-downloaded when a formula is next installed", "brew cleanup -s", Safety::Regenerates),
     (".cargo/registry/cache", "Cargo crate downloads", "re-downloaded by the next cargo build (needs network)", "", Safety::Regenerates),
     (".cargo/registry/src", "Cargo unpacked crate sources", "unpacked again by the next cargo build", "", Safety::Regenerates),
@@ -596,22 +623,28 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Run git in `dir`; `Some(stdout)` on success. Never takes optional locks, so asking for
 /// status does not rewrite the index (which would make the checkout look freshly used).
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = git_command(dir);
+    cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
+    output_of(cmd, GIT_TIMEOUT)
+}
+
+/// What `cmd` prints, if it succeeds within `timeout`; it is stopped after that.
+fn output_of(mut cmd: Command, timeout: Duration) -> Option<String> {
     use std::io::Read;
-    let mut child = git_command(dir)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+    let mut child = cmd
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    // Read on another thread, so a long answer never stalls git on a full pipe.
+    // Read on another thread, so a long answer never stalls the command on a full pipe.
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
         buf
     });
-    let deadline = Instant::now() + GIT_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -1899,6 +1932,7 @@ fn survey_with(
             // is gone, or is covered by something else now.
             let still_there = |c: &Candidate| {
                 c.kind != Kind::Temp
+                    && !c.kind.is_unused()
                     && is_real_dir(&c.path)
                     && (c.kind != Kind::Worktree
                         || fs::symlink_metadata(c.path.join(".git")).is_ok_and(|m| m.is_file()))
@@ -1926,6 +1960,18 @@ fn survey_with(
         }
     }
     entries.extend(temp);
+
+    // Like temp entries, listed in full by every scan.
+    if opts.unused {
+        let mut idle = unused::candidates(home, opts, &entries, earlier.values(), deadline);
+        for c in &mut idle {
+            if let Some(before) = earlier.remove(&c.path) {
+                c.size = before.size;
+                c.measured_at = before.measured_at;
+            }
+        }
+        entries.extend(idle);
+    }
 
     let due = plan_measuring(&mut entries, opts.max_age, unix_now());
 
@@ -2070,8 +2116,8 @@ fn plan_measuring(entries: &mut Vec<Candidate>, max_age: Duration, now: u64) -> 
     // Measuring order, for when the budget runs out first. What has never been measured
     // comes first, then what was measured longest ago, so that successive scans work
     // through everything rather than repeating the same start. Within that: tool caches
-    // (few and large), then projects from the longest untouched to the most recent, since
-    // stale ones are what will actually be deleted. A worktree comes after the build
+    // (few and large), then unused apps and files (fewer still), then projects from the
+    // longest untouched to the most recent, since stale ones are what will actually be deleted. A worktree comes after the build
     // folders inside it that are being measured. Temp entries come after all of those:
     // they are only listed, and there can be thousands of them.
     let unknown_touch = SystemTime::now();
@@ -2085,8 +2131,9 @@ fn plan_measuring(entries: &mut Vec<Candidate>, max_age: Duration, now: u64) -> 
             c.measured_at.unwrap_or(0).max(inner(c).unwrap_or(0)),
             match c.kind {
                 Kind::Cache => 0u8,
-                Kind::Build | Kind::Worktree => 1,
-                Kind::Temp => 2,
+                Kind::App | Kind::AppData | Kind::File => 1,
+                Kind::Build | Kind::Worktree => 2,
+                Kind::Temp => 3,
             },
             touched.unwrap_or(unknown_touch),
             group,
@@ -2291,10 +2338,10 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
                 .filter(|w| w.size.is_some() && w.path != c.path && c.path.starts_with(&w.path))
                 .map(|w| w.path.clone())
                 .max_by_key(|w| w.as_os_str().len()),
-            Kind::Cache | Kind::Temp => None,
+            Kind::Cache | Kind::Temp | Kind::App | Kind::AppData | Kind::File => None,
         };
         let project = match c.kind {
-            Kind::Cache | Kind::Temp => None,
+            Kind::Cache | Kind::Temp | Kind::App | Kind::AppData | Kind::File => None,
             Kind::Worktree => c.repo.clone(),
             Kind::Build => match inside.as_ref().and_then(|w| worktrees.get(w)) {
                 Some(worktree) => worktree.repo.clone(),
@@ -2305,8 +2352,10 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
             },
         };
         let age = age_days(c.last_touch);
-        // A build folder is as stale as the worktree around it, so the two stay together.
         let staleness = match inside.as_ref().and_then(|w| worktrees.get(w)) {
+            // Only suggested, so never part of a bundle that can be deleted as one.
+            _ if c.kind.is_unused() => Staleness::InUse,
+            // A build folder is as stale as the worktree around it, so the two stay together.
             Some(worktree) => Staleness::of(age_days(worktree.last_touch)),
             None => Staleness::of(age),
         };
@@ -2355,6 +2404,12 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
     let mut targets: Vec<Target> = alone.into_iter().map(|r| r.target).collect();
     targets.retain(|t| t.bytes >= opts.min_bytes);
     targets.sort_by(by_size);
+    // Apart from the rest for the same reasons as temp folders, below.
+    let (mut unused_listed, mut targets): (Vec<Target>, Vec<Target>) =
+        targets.into_iter().partition(|t| t.kind.is_unused());
+    let unused_bytes: u64 = unused_listed.iter().map(|t| t.bytes).sum();
+    let unused_freed_bytes: u64 = unused_listed.iter().map(|t| t.freed_bytes).sum();
+    unused_listed.truncate(opts.top.max(1));
 
     // Temp folders are listed and totalled apart from what can be deleted: they neither
     // take a place in the list from something that can go, nor count as space to free.
@@ -2400,6 +2455,7 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
     targets.truncate(opts.top.max(1));
     bundles.truncate(opts.top.max(1));
     targets.extend(temp_listed);
+    targets.extend(unused_listed);
     targets.sort_by(by_size);
 
     let (volume, used_percent, available_gb) =
@@ -2433,6 +2489,8 @@ fn report_from(home: &Path, opts: &Options, index: &Index, from_cache: bool) -> 
         listed_bytes: listed_total(&index.entries, home),
         temp_bytes,
         temp_freed_bytes,
+        unused_bytes,
+        unused_freed_bytes,
         growth: index.growth,
     }
 }
@@ -2463,7 +2521,7 @@ fn cached_at(home: &Path, opts: &Options, index_file: &Path) -> Option<Report> {
     let mut index = load_index(index_file, home)?;
     index.entries.retain(|c| match c.kind {
         // A temp entry may be a file. Never a symlink: one put where an entry was is not it.
-        Kind::Temp => fs::symlink_metadata(&c.path).is_ok_and(|m| m.is_dir() || m.is_file()),
+        Kind::Temp | Kind::File => fs::symlink_metadata(&c.path).is_ok_and(|m| m.is_dir() || m.is_file()),
         _ => is_real_dir(&c.path),
     });
     Some(report_from(home, opts, &index, true))
@@ -2545,6 +2603,8 @@ impl Target {
             (Kind::Temp, 0) => "modified today".to_string(),
             (Kind::Temp, 1) => "last modified 1 day ago".to_string(),
             (Kind::Temp, n) => format!("last modified {n} days ago"),
+            (Kind::App | Kind::AppData | Kind::File, 1) => "no sign of use for 1 day".to_string(),
+            (Kind::App | Kind::AppData | Kind::File, n) => format!("no sign of use for {n} days"),
             (_, 0) => "used today".to_string(),
             (_, 1) => "untouched 1 day".to_string(),
             (_, n) => format!("untouched {n} days"),
@@ -2694,10 +2754,15 @@ impl Report {
             out.push('\n');
         }
         for (label, safety) in [
-            ("Comes back on its own", Safety::Regenerates),
-            ("Look before deleting", Safety::Review),
+            ("Comes back on its own", Some(Safety::Regenerates)),
+            ("Look before deleting", Some(Safety::Review)),
+            ("Not used lately (your call: Guardian never deletes these)", None),
         ] {
-            let group: Vec<&Target> = self.targets.iter().filter(|t| t.safety == safety).collect();
+            let group: Vec<&Target> = self
+                .targets
+                .iter()
+                .filter(|t| if t.kind.is_unused() { safety.is_none() } else { safety == Some(t.safety) })
+                .collect();
             if group.is_empty() {
                 continue;
             }
@@ -2723,6 +2788,12 @@ impl Report {
             out.push_str(&format!(
                 "Temp folders: {} more, which Guardian deletes only when you pick them.\n",
                 human_size(self.temp_freed_bytes)
+            ));
+        }
+        if self.unused_bytes > 0 {
+            out.push_str(&format!(
+                "Not used lately: {} more in apps, their data and large files. What goes to the Trash takes space until you empty it.\n",
+                human_size(self.unused_freed_bytes)
             ));
         }
         let shared = (self.regenerates_bytes + self.review_bytes)
@@ -4864,6 +4935,65 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the index lock never came free");
+    }
+
+    /// An index entry for something with no sign of use for 40 days, 10 MB in size.
+    fn unused_entry(path: PathBuf, kind: Kind) -> Candidate {
+        Candidate {
+            path,
+            kind,
+            what: "Something unused".to_string(),
+            cost: String::new(),
+            remove: Some("trash it".to_string()),
+            safety: Safety::Review,
+            repo: None,
+            last_touch: Some(SystemTime::now() - Duration::from_secs(40 * 86_400)),
+            branch: None,
+            note: Some("your call".to_string()),
+            deletable: false,
+            size: Some(Size { bytes: 10 << 20, freed: 10 << 20, complete: true }),
+            measured_at: Some(unix_now()),
+            needs_check: false,
+            saveable: false,
+        }
+    }
+
+    #[test]
+    fn unused_things_are_listed_apart_and_never_bundled_or_deleted() {
+        let s = Scratch::new("unused-report");
+        s.file("Movies/film.mov", 4096);
+        s.file("Applications/Old.app/Contents/MacOS/Old", 4096);
+        let (film, old) = (s.path("Movies/film.mov"), s.path("Applications/Old.app"));
+        let mut index = survey_with(&s.0, &small_floor(), None, &mut |_| {}).1;
+        index.entries = vec![unused_entry(film.clone(), Kind::File), unused_entry(old.clone(), Kind::App)];
+        save_index(&index_file(&s), &index).unwrap();
+        let report = cached_at(&s.0, &small_floor(), &index_file(&s)).unwrap();
+        assert!(report.bundles.is_empty());
+        assert_eq!(report.targets.len(), 2);
+        assert_eq!((report.unused_freed_bytes, report.review_bytes), (20 << 20, 0));
+        let text = report.render();
+        assert!(text.contains("Not used lately (your call"), "{text}");
+        assert!(text.contains("no sign of use for 40 days; your call"), "{text}");
+        assert!(!text.contains("Look before deleting"), "{text}");
+        for path in [&film, &old] {
+            assert!(delete_target(path, &s.0).is_err());
+            assert!(plan_force(path, &s.0, &[]).unwrap_err().contains("Trash yourself"));
+            assert!(path.exists());
+        }
+    }
+
+    #[test]
+    fn a_scan_short_of_time_measures_unused_things_before_projects() {
+        let fresh = |path: &str, kind| Candidate { size: None, measured_at: None, ..unused_entry(PathBuf::from(path), kind) };
+        let mut entries = vec![
+            fresh("/t/tmp", Kind::Temp),
+            fresh("/t/repo/target", Kind::Build),
+            fresh("/t/film.mov", Kind::File),
+            fresh("/t/cache", Kind::Cache),
+        ];
+        plan_measuring(&mut entries, DEFAULT_MAX_AGE, unix_now());
+        let order: Vec<Kind> = entries.iter().map(|c| c.kind).collect();
+        assert_eq!(order, [Kind::Cache, Kind::File, Kind::Build, Kind::Temp]);
     }
 
     #[test]

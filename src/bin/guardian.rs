@@ -144,6 +144,7 @@ impl ScanArgs {
                 disk_targets::DEFAULT_MAX_AGE
             },
             temp_roots: disk_targets::temp_roots(),
+            unused: true,
         }
     }
 }

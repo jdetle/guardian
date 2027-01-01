@@ -37,6 +37,7 @@ const ATTR_BIT_MAP_COUNT: u16 = 5;
 const ATTR_CMN_NAME: u32 = 0x0000_0001;
 const ATTR_CMN_DEVID: u32 = 0x0000_0002;
 const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
+const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
@@ -46,6 +47,8 @@ const ATTR_CMNEXT_PRIVATESIZE: u32 = 0x0000_0008;
 /// Makes the "fork" attribute group mean the extended common attributes (private size).
 const FSOPT_ATTR_CMN_EXTENDED: u64 = 0x20;
 const VDIR: u32 = 2;
+/// The file is stored compressed by the file system, as installed apps often are.
+const UF_COMPRESSED: u32 = 0x20;
 
 #[repr(C)]
 struct AttrList {
@@ -136,6 +139,7 @@ fn parse_entry(data: &[u8]) -> Option<Entry> {
         0
     };
     let is_dir = common & ATTR_CMN_OBJTYPE != 0 && f.u32()? == VDIR;
+    let flags = if common & ATTR_CMN_FLAGS != 0 { f.u32()? } else { 0 };
     let inode = if common & ATTR_CMN_FILEID != 0 { f.u64()? } else { 0 };
     let links = if file & ATTR_FILE_LINKCOUNT != 0 { u64::from(f.u32()?) } else { 1 };
     let allocated = if file & ATTR_FILE_ALLOCSIZE != 0 { f.size()? } else { 0 };
@@ -144,6 +148,9 @@ fn parse_entry(data: &[u8]) -> Option<Entry> {
     } else {
         allocated
     };
+    // Compressed content is not in the file's data, which is all the private size counts:
+    // it reads zero for every such file, shared or not. Taken as the file's own.
+    let private = if private == 0 && flags & UF_COMPRESSED != 0 { allocated } else { private };
     Some(Entry {
         name: OsString::from_vec(name.to_vec()),
         is_dir,
@@ -180,6 +187,7 @@ fn list_bulk(dir: &Path, buf: &mut Vec<u8>, out: &mut Vec<Entry>) -> Option<()> 
             | ATTR_CMN_NAME
             | ATTR_CMN_DEVID
             | ATTR_CMN_OBJTYPE
+            | ATTR_CMN_FLAGS
             | ATTR_CMN_FILEID,
         volattr: 0,
         dirattr: 0,
@@ -380,5 +388,29 @@ mod tests {
             assert!(e.allocated >= 2_000_000, "{e:?}");
             assert_eq!(e.private, 0, "deleting one of two clones frees nothing: {e:?}");
         }
+    }
+
+    #[test]
+    fn a_compressed_file_is_its_own() {
+        let s = Scratch::new("compressed");
+        let text = "the same line, over and over\n".repeat(200_000);
+        fs::write(s.0.join("plain.txt"), text).unwrap();
+        fs::create_dir(s.0.join("out")).unwrap();
+        // `ditto` is only on macOS, and compresses only where the volume can.
+        let compressed = std::process::Command::new("ditto")
+            .arg("--hfsCompression")
+            .arg(s.0.join("plain.txt"))
+            .arg(s.0.join("out/small.txt"))
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|st| st.success());
+        if !compressed {
+            eprintln!("skipped: this volume cannot compress files");
+            return;
+        }
+        let (mut buf, mut out) = (Vec::new(), Vec::new());
+        assert!(list(&s.0.join("out"), &mut buf, &mut out));
+        assert!(out[0].allocated > 0 && out[0].allocated < 2_000_000, "{:?}", out[0]);
+        assert_eq!(out[0].private, out[0].allocated);
     }
 }

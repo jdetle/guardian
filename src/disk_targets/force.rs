@@ -424,6 +424,14 @@ fn decide(path: &Path, home: &Path, roots: &[PathBuf]) -> Result<Decided, String
         return decided(How::Entries(entries), loses);
     }
 
+    // Apps and files are the user's own; the listing only points at them.
+    if path.extension().is_some_and(|e| e == "app") {
+        return Err("Guardian does not delete apps: move it to the Trash yourself".to_string());
+    }
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("Guardian does not delete your files: move it to the Trash yourself".to_string());
+    }
+
     // A build or dependency folder kept because of what is, or may be, inside it. One that
     // is a checkout itself, or that git tracks files in, is source and is always kept; so is
     // one git cannot answer for.
