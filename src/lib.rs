@@ -345,6 +345,20 @@ fn cadence_anchor(target: Instant, woke: Instant, interval: Duration) -> Instant
     }
 }
 
+// Only unattended starts are deferred. Existing jobs and manual commands continue.
+fn queue_disk_room(config: &GuardianConfig, disk: &state::DiskState) -> bool {
+    if !config.disk.enabled {
+        return true;
+    }
+    let budget = &config.resource_budget;
+    let target = if budget.valid() {
+        budget.disk_gb[0]
+    } else {
+        budget::Settings::default().disk_gb[0]
+    };
+    disk.total_gb > 0.0 && disk.available_gb >= target
+}
+
 fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     let mut docker = docker::Monitor::new();
     let mut prev_cpu = CpuSnapshot::sample().unwrap_or_default();
@@ -558,7 +572,8 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         // `[disk] enabled = false` turns off everything Guardian does about the disk.
         let scan_minutes = if config.disk.enabled { config.disk.background_scan_minutes } else { 0 };
         disk_scan.tick(scan_minutes, pressure, &disk_state.level);
-        let used = keep_busy.tick(&config.queue, pressure, cpu_pct, tick_secs);
+        let disk_room = queue_disk_room(&merged, &disk_state);
+        let used = keep_busy.tick(&config.queue, pressure, cpu_pct, tick_secs, disk_room);
         stats.record_agent_use(&day, used, tick_secs);
 
         let mut guardian_state = GuardianState {
@@ -907,6 +922,22 @@ fn count_cursor_sessions() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unattended_starts_require_free_disk_budget() {
+        let mut cfg = GuardianConfig::default();
+        let mut disk = state::DiskState::default();
+        assert!(!queue_disk_room(&cfg, &disk));
+        disk.total_gb = 100.0;
+        disk.available_gb = 14.0;
+        assert!(!queue_disk_room(&cfg, &disk));
+        disk.available_gb = 15.0;
+        assert!(queue_disk_room(&cfg, &disk));
+        cfg.resource_budget.disk_gb[0] = 20.0;
+        assert!(!queue_disk_room(&cfg, &disk));
+        cfg.disk.enabled = false;
+        assert!(queue_disk_room(&cfg, &disk));
+    }
 
     #[test]
     fn late_timer_wakes_do_not_accumulate_drift() {

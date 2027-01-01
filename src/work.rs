@@ -833,7 +833,7 @@ impl KeepBusy {
     }
 
     /// Call once per sample, `secs` after the last. Says how the time was spent.
-    pub fn tick(&mut self, cfg: &QueueConfig, pressure: PressureLevel, cpu: f64, secs: f64) -> Use {
+    pub fn tick(&mut self, cfg: &QueueConfig, pressure: PressureLevel, cpu: f64, secs: f64, disk_room: bool) -> Use {
         // Averaged over about a minute: one busy sample is not somebody at work.
         let weight = (secs / 60.0).clamp(0.05, 1.0);
         let cpu = self.cpu.map_or(cpu, |was| was + (cpu - was) * weight);
@@ -865,7 +865,7 @@ impl KeepBusy {
         let agents = self.state.agents_working;
         let used = if self.state.running || agents.is_some_and(|n| n > 0) {
             Use::Agent
-        } else if agents == Some(0) && self.state.away && has_room(cfg, pressure, cpu) {
+        } else if disk_room && agents == Some(0) && self.state.away && has_room(cfg, pressure, cpu) {
             Use::Free
         } else {
             Use::Other

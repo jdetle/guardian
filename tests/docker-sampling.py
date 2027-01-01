@@ -22,7 +22,7 @@ def exercise(home, server, proc):
     held = []
     lists = 0
     start = time.monotonic()
-    deadline = start + 32
+    deadline = start + 54
     recovered = False
     while time.monotonic() < deadline:
         assert proc.poll() is None, "daemon exited early"
@@ -39,7 +39,7 @@ def exercise(home, server, proc):
                 if docker["available"]:
                     assert docker["running_containers"] == 2 and docker["total_memory_mb"] == 6
                     recovered = True
-                elif recovered:
+                elif recovered and "idle VM" in docker.get("warning", ""):
                     # Failed reads invalidate the preceding success. No queued
                     # throttle decisions should run during the second outage.
                     break
@@ -72,13 +72,13 @@ def exercise(home, server, proc):
                 respond(conn, {"memory_stats": {"usage": 3 * 1024 * 1024}})
     else:
         raise AssertionError(("no recovery and second outage", lists, times))
-    assert len(times) >= 9 and lists >= 4, times
+    assert len(times) >= 9 and lists == 7, times
     assert abs((times[-1] - times[0]) / (len(times) - 1) - 2) < 0.1, times
     commands = updates.read_text().splitlines()
     assert len(commands) == 1 and commands[0].endswith(" -- job"), commands
     assert commands[0].startswith(f"--host unix://{home}/engine.sock update --cpus "), commands
     print("Host sample intervals (seconds):", [round(b-a, 3) for a, b in zip(times, times[1:])])
-    print("List stall, stats stall, recovery, hung CLI and second outage passed")
+    print("List stall, stats stall, recovery, hung CLI and unsafe recovery warning passed")
     # Keep the socket stalled while checking that shutdown doesn't wait on it.
     proc.terminate()
     assert proc.wait(timeout=3.5) == 0
@@ -98,6 +98,7 @@ sample_interval_secs = 2
 socket_path = "{home}/engine.sock"
 enabled = true
 auto_throttle = true
+auto_recover = true
 essential_containers = ["db"]
 [disk]
 enabled = false

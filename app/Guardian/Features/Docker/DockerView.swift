@@ -25,7 +25,11 @@ struct DockerView: View {
             .padding(.horizontal)
             .padding(.top)
 
-            if refreshError {
+            if let warning = client.state.docker.warning, !client.isStale {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal)
+            } else if refreshError {
                 Label("Docker unavailable", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)

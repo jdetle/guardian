@@ -67,8 +67,26 @@ Host readings run on the configured interval (two seconds by default). One backg
 worker polls Docker and handles optional CPU limits. A stalled request can hold up Docker
 data, but the host sampler never waits for the socket or the CLI. Failed polls and readings
 older than three intervals mark Docker metrics unavailable. The worker retries automatically
-and skips CPU updates on a failed poll. Guardian never restarts Docker or its containers
-to recover from a socket timeout.
+and skips CPU updates on a failed poll. After three failures Guardian backs off to one
+poll per 30 seconds. The menu bar app reports persistent outages.
+
+### Docker Desktop recovery on macOS
+
+Set `auto_recover = true` under `[docker]` in `~/.guardian/config.toml` to opt in.
+The default is warning only. Guardian checks for another container-list timeout and
+requires the local Desktop socket, zero running and paused counts, a clean VM poweroff
+record, no VM process, a closed Docker.raw disk, the Desktop backend owning the socket,
+and 5 GB free on the data volume. Cached counts alone never authorize a restart.
+An active VM, custom socket, missing evidence or changed policy prevents the stop.
+Guardian tries a graceful Desktop stop, then starts Desktop. If the stop hangs, a
+forced Desktop stop requires a second timeout and fresh proof for the same backend.
+Guardian limits recovery checks to one per 30 minutes per daemon process and checks
+subsequent polls for recovery. It never prunes Docker data.
+
+The app warns at 15, 5 and 1 GB free in addition to the configured disk pressure
+threshold. When disk monitoring is enabled Guardian defers new automatic queue jobs
+below the resource budget's free-space target (15 GB by default). Active jobs continue.
+Use `guardian disk --cached --top 10` to review space usage before a large build.
 
 ---
 
