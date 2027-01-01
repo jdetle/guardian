@@ -73,6 +73,7 @@ def exercise(home, server, proc):
     else:
         raise AssertionError(("no recovery and second outage", lists, times))
     assert len(times) >= 9 and lists >= 4, times
+    assert abs((times[-1] - times[0]) / (len(times) - 1) - 2) < 0.1, times
     commands = updates.read_text().splitlines()
     assert len(commands) == 1 and commands[0].endswith(" -- job"), commands
     assert commands[0].startswith(f"--host unix://{home}/engine.sock update --cpus "), commands
