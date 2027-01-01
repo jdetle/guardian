@@ -7,6 +7,11 @@
 - Reuse a compatible build in the same checkout. Reuse the package manager's normal download cache across worktrees. Avoid copying dependency trees or creating a literal `~/` folder inside a checkout. Use an absolute path when overriding a cache location.
 - For one-off Rust validation in a disposable worktree, prefer command-scoped `CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0` when debug symbols are unnecessary. Keep the normal build cache for active development.
 
+## Disposable output
+
+- For one-off noninteractive checks, use `guardian disk scratch -- sh -ec 'git diff --stat > "$GUARDIAN_SCRATCH/stat.txt"; cat "$GUARDIAN_SCRATCH/stat.txt"'` as a pattern. Expand the variable inside the child shell. Guardian queue jobs already receive a private `GUARDIAN_SCRATCH` when available.
+- Use that folder only for intermediates whose last consumer finishes inside the command or job. Keep source, reports, previews, databases and reusable caches outside. A successful run cleans its private folder. A failed run or a `.keep` file preserves it for review. Never redirect global caches or all temporary files there.
+
 ## Before handing off
 
 - Put temporary output in a fresh task-specific directory. Track what you created. Stop your own temporary processes and remove only disposable output you created once its last consumer finishes. Keep deliverables, requested running previews and files needed for follow-up work. A turn ending does not imply a workflow is finished.

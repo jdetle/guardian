@@ -13,6 +13,9 @@ cat >"$HOME/.local/bin/claude" <<'C'
 #!/bin/bash
 if [ "$1" = auth ]; then [ ! -f "$HOME/signed_out" ]; exit; fi
 printf '%s\n' "$PWD" "$@" >"$HOME/args"
+[ -n "$GUARDIAN_SCRATCH" ] || exit 99
+echo "$GUARDIAN_SCRATCH" >"$HOME/last-scratch"
+echo disposable >"$GUARDIAN_SCRATCH/build.log"
 prompt=$(cat)
 printf '%s' "$prompt" >"$HOME/prompt"
 case "$prompt" in *FAIL*) exit 7 ;; *SLOW*) sleep 30 ;; esac
@@ -43,6 +46,7 @@ has "$(g)" "paused" "and pauses"
 has "$(g list)" "waiting" "and the job still waits"
 rm "$HOME/signed_out"
 has "$(g run-next)" "Finished" "runs the job"
+[ ! -e "$(cat "$HOME/last-scratch")" ] || die "successful job left scratch behind"
 has "$(cat "$HOME/prompt")" '--help me "$(touch x)"' "the prompt arrives as typed"
 has "$(cat "$HOME/args")" "--worktree" "in a worktree"
 has "$(cat "$HOME/args")" "acceptEdits" "with edits only"
@@ -52,6 +56,7 @@ has "$(g log)" "work: " "the log says where the work is"
 
 g add --in "$T/repo" FAIL >/dev/null
 has "$(g run-next)" "status 7" "a failure is reported"
+[ -s "$(cat "$HOME/last-scratch")/build.log" ] || die "failed job lost its logs"
 has "$(g run-next)" "no job is waiting" "and not repeated"
 id=$(g list | head -1 | cut -c1-8)
 g retry "$id" >/dev/null

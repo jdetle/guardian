@@ -239,8 +239,26 @@ If you still see messages about **“Parallel workspace load”** and **`~/.curs
 Claude Code also gets a [project rule](.claude/rules/guardian-storage.md) pointing to it.
 When the disk is tight, SessionStart reminds the agent to reuse shared caches and inspect
 the saved scan. PostToolUse, Stop and SessionEnd release resource reservations. They do
-not remove project files or package caches. Cleanup of task-owned scratch files belongs
-to the agent after their last use. Broader cleanup stays a separate decision.
+not remove project files or package caches.
+
+### Disposable agent output
+
+Guardian creates a private `$GUARDIAN_SCRATCH` for queued jobs. For a one-off check,
+wrap the whole noninteractive workflow, including its last consumer.
+
+```sh
+guardian disk scratch -- sh -ec 'git diff --stat > "$GUARDIAN_SCRATCH/stat.txt"; cat "$GUARDIAN_SCRATCH/stat.txt"'
+```
+
+A successful run removes only its own directory under `~/.guardian/scratch/`. Use
+single quotes so the child shell expands the variable. Standard input is disabled.
+Guardian leaves the working directory, TMPDIR and package caches unchanged.
+Keep deliverables and work outside scratch. To retain diagnostics, create
+`$GUARDIAN_SCRATCH/.keep` before the command exits. Failed runs, a busy process
+group, open files, changed directory identity, links, recognized source files,
+repositories, databases, credentials and cache markers cause retention.
+The guard list cannot recognize every file format. Guardian never sweeps old
+folders based on age or guesses that a chat turn ended the workflow.
 
 The System dashboard's Disk tile ranks candidates by estimated space recovered.
 Use the [read-only browser preview](demos/dashboard/README.md) to inspect the native layout.
