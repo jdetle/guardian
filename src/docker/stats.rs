@@ -2,16 +2,16 @@ use crate::state::DockerState;
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
-struct Container {
+pub(super) struct Container {
     #[serde(rename = "Id")]
-    id: String,
+    pub id: String,
     #[serde(rename = "Names")]
-    names: Vec<String>,
+    pub names: Vec<String>,
     #[serde(rename = "State")]
-    state: String,
+    pub state: String,
 }
 
 #[derive(Deserialize)]
@@ -49,102 +49,110 @@ impl DockerClient {
         }
     }
 
-    pub fn available(&self) -> bool {
-        std::path::Path::new(&self.socket_path).exists()
-    }
-
-    pub fn aggregate_stats(&self) -> DockerState {
-        let containers = match self.list_running_containers() {
-            Ok(c) => c,
-            Err(_) => return DockerState::default(),
-        };
-
+    pub(super) fn sample(&self) -> Result<(DockerState, Vec<Container>), String> {
+        // One deadline for the entire poll, even with many containers.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let containers = self.list_running_containers(deadline)?;
         let count = containers.len() as u32;
         let mut total_cpu = 0.0f64;
         let mut total_mem = 0u64;
 
         for container in &containers {
-            if let Ok(stats) = self.get_container_stats(&container.id) {
-                if let (Some(cpu), Some(precpu)) = (&stats.cpu_stats, &stats.precpu_stats) {
-                    let cpu_delta = cpu
-                        .cpu_usage
-                        .as_ref()
-                        .and_then(|u| u.total_usage)
-                        .unwrap_or(0)
-                        .saturating_sub(
-                            precpu
-                                .cpu_usage
-                                .as_ref()
-                                .and_then(|u| u.total_usage)
-                                .unwrap_or(0),
-                        );
-                    let sys_delta = cpu
-                        .system_cpu_usage
-                        .unwrap_or(0)
-                        .saturating_sub(precpu.system_cpu_usage.unwrap_or(0));
-                    let ncpus = cpu.online_cpus.unwrap_or(1);
+            let stats = self.get_container_stats(&container.id, deadline)?;
+            if let (Some(cpu), Some(precpu)) = (&stats.cpu_stats, &stats.precpu_stats) {
+                let cpu_delta = cpu
+                    .cpu_usage
+                    .as_ref()
+                    .and_then(|u| u.total_usage)
+                    .unwrap_or(0)
+                    .saturating_sub(
+                        precpu
+                            .cpu_usage
+                            .as_ref()
+                            .and_then(|u| u.total_usage)
+                            .unwrap_or(0),
+                    );
+                let sys_delta = cpu
+                    .system_cpu_usage
+                    .unwrap_or(0)
+                    .saturating_sub(precpu.system_cpu_usage.unwrap_or(0));
+                let ncpus = cpu.online_cpus.unwrap_or(1);
 
-                    if sys_delta > 0 {
-                        total_cpu +=
-                            (cpu_delta as f64 / sys_delta as f64) * ncpus as f64 * 100.0;
-                    }
+                if sys_delta > 0 {
+                    total_cpu += (cpu_delta as f64 / sys_delta as f64) * ncpus as f64 * 100.0;
                 }
+            }
 
-                if let Some(mem) = &stats.memory_stats {
-                    total_mem += mem.usage.unwrap_or(0);
-                }
+            if let Some(mem) = &stats.memory_stats {
+                total_mem += mem.usage.unwrap_or(0);
             }
         }
 
-        DockerState {
-            running_containers: count,
-            total_cpu_percent: (total_cpu * 10.0).round() / 10.0,
-            total_memory_mb: total_mem / (1024 * 1024),
-        }
+        Ok((
+            DockerState {
+                available: true,
+                running_containers: count,
+                total_cpu_percent: (total_cpu * 10.0).round() / 10.0,
+                total_memory_mb: total_mem / (1024 * 1024),
+            },
+            containers,
+        ))
     }
 
-    fn list_running_containers(&self) -> Result<Vec<Container>, String> {
+    fn list_running_containers(&self, deadline: Instant) -> Result<Vec<Container>, String> {
         let response = self
-            .http_get("/containers/json")
+            .http_get("/containers/json", deadline)
             .map_err(|e| format!("list containers: {e}"))?;
         serde_json::from_str(&response).map_err(|e| format!("parse containers: {e}"))
     }
 
-    fn get_container_stats(&self, id: &str) -> Result<ContainerStats, String> {
+    fn get_container_stats(&self, id: &str, deadline: Instant) -> Result<ContainerStats, String> {
         let path = format!("/containers/{id}/stats?stream=false&one-shot=true");
         let response = self
-            .http_get(&path)
+            .http_get(&path, deadline)
             .map_err(|e| format!("stats {id}: {e}"))?;
         serde_json::from_str(&response).map_err(|e| format!("parse stats: {e}"))
     }
 
-    fn http_get(&self, path: &str) -> std::io::Result<String> {
+    fn http_get(&self, path: &str, deadline: Instant) -> std::io::Result<String> {
+        use std::io::{Error, ErrorKind};
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(ErrorKind::TimedOut)
+        };
+        remaining()?;
         let mut stream = UnixStream::connect(&self.socket_path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-
-        let request = format!(
+        // Set options before writing. macOS can return EINVAL from setsockopt
+        // after a fast peer has already sent its response and closed the socket.
+        stream.set_read_timeout(Some(remaining()?))?;
+        stream.set_write_timeout(Some(remaining()?.min(Duration::from_secs(2))))?;
+        write!(
+            stream,
             "GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n"
-        );
-        stream.write_all(request.as_bytes())?;
-        stream.flush()?;
-
-        let mut response = String::new();
-        stream.read_to_string(&mut response)?;
-
-        let body_start = response
-            .find("\r\n\r\n")
-            .map(|i| i + 4)
-            .unwrap_or(0);
-        Ok(response[body_start..].to_string())
-    }
-
-    pub fn container_names(&self) -> Vec<String> {
-        self.list_running_containers()
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|c| c.names)
-            .map(|n| n.trim_start_matches('/').to_string())
-            .collect()
+        )?;
+        let mut response = Vec::new();
+        let mut buf = [0; 8192];
+        loop {
+            remaining()?;
+            let n = stream.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if response.len() + n > 8 * 1024 * 1024 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            response.extend_from_slice(&buf[..n]);
+        }
+        let response =
+            String::from_utf8(response).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .ok_or(ErrorKind::InvalidData)?;
+        if headers.split_whitespace().nth(1) != Some("200") {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(body.to_owned())
     }
 }

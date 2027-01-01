@@ -23,7 +23,6 @@ pub mod zeno;
 use classifier::{classify_with_band, ClassifierInput, PressureLevel};
 use config::{load_config_report, parse_config, ConfigSource, GuardianConfig};
 use hook_policy::write_hook_policy;
-use docker::stats::DockerClient;
 use sampler::cpu::{core_count, cpu_usage_percent, load_average, CpuSnapshot};
 use sampler::disk::compute_disk_state;
 use sampler::memory::{MemoryBreakdown, MemoryInfo, MemoryPressureLevel};
@@ -195,7 +194,14 @@ pub fn run_daemon() {
         eprintln!("[guardiand] session db init warning: {e}");
     }
 
-    validation::stamp_platform();
+    // Optional platform metadata includes a Docker CLI probe. It can finish
+    // after the first host sample without delaying daemon readiness.
+    if let Err(e) = thread::Builder::new()
+        .name("guardian-platform".into())
+        .spawn(validation::stamp_platform)
+    {
+        eprintln!("[guardiand] cannot start platform probe: {e}");
+    }
 
     unsafe {
         libc::signal(libc::SIGTERM, handle_signal as libc::sighandler_t);
@@ -206,23 +212,6 @@ pub fn run_daemon() {
 
     write_shutdown_state();
     eprintln!("[guardiand] shutdown complete");
-}
-
-fn docker_client_for(config: &GuardianConfig) -> Option<DockerClient> {
-    if !config.docker.enabled {
-        return None;
-    }
-    let client = DockerClient::new(&config.docker.socket_path);
-    if client.available() {
-        eprintln!(
-            "[guardiand] docker socket found at {}",
-            config.docker.socket_path
-        );
-        Some(client)
-    } else {
-        eprintln!("[guardiand] docker socket not found, docker monitoring disabled");
-        None
-    }
 }
 
 /// The settings in force, kept in step with `config.toml` while the daemon runs.
@@ -347,10 +336,9 @@ impl ConfigWatcher {
 }
 
 fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
-    let mut docker_client = docker_client_for(&watcher.config);
+    let mut docker = docker::Monitor::new();
     let mut prev_cpu = CpuSnapshot::sample().unwrap_or_default();
     let mut prev_pressure = PressureLevel::Clear;
-    let mut docker_throttled = false;
     let mut hysteresis = Hysteresis::default();
     let mut held_reasons: Vec<String> = Vec::new();
     let mut last_strained_reasons: Vec<String> = Vec::new();
@@ -370,12 +358,13 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
     exporter.apply(&watcher.config.s10);
 
     loop {
-        thread::sleep(Duration::from_secs(watcher.config.sample_interval()));
+        // Start-to-start cadence. Never replay missed ticks after a stall or sleep.
+        let interval = Duration::from_secs(watcher.config.sample_interval());
+        thread::sleep(interval.saturating_sub(last_tick.elapsed()));
 
         // Pick up config.toml edits without a restart.
         let config_changed = watcher.poll();
         if config_changed {
-            docker_client = docker_client_for(&watcher.config);
             exporter.apply(&watcher.config.s10);
         }
         let config = &watcher.config;
@@ -387,7 +376,6 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         // A sample that took far longer than the interval (slow Docker, a stalled disk) is
         // not evidence about the level for that whole time.
         let max_tick_secs = (config.sample_interval() * 5) as f64;
-        let docker_client = docker_client.as_ref();
 
         samples = samples.wrapping_add(1);
         if samples % LOG_CAP_CHECK_EVERY == 0 {
@@ -414,10 +402,6 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
         let thermal = ThermalState::sample();
         let memory_pressure = MemoryPressureLevel::sample();
         let procs = ProcessInfo::sample();
-
-        let docker_state = docker_client
-            .map(|c| c.aggregate_stats())
-            .unwrap_or_default();
 
         let mem_available_gb = mem.as_ref().map(|m| m.available_gb()).unwrap_or(4.0);
         let mem_total_gb = mem.as_ref().map(|m| m.total_gb()).unwrap_or(16.0);
@@ -516,8 +500,7 @@ fn run_loop(watcher: &mut ConfigWatcher, mut last_hook_steps: u32) {
             );
         }
 
-        // Docker throttle: continuous enforcement, not just on transition
-        handle_docker_throttle(config, docker_client, pressure, &mut docker_throttled);
+        let docker_state = docker.tick(&config.docker, pressure, interval);
 
         // Process killer: identify and kill top resource abusers
         handle_process_killer(config, &procs, pressure);
@@ -765,56 +748,6 @@ impl Hysteresis {
             }
         }
         current
-    }
-}
-
-fn handle_docker_throttle(
-    config: &GuardianConfig,
-    docker_client: Option<&DockerClient>,
-    pressure: PressureLevel,
-    throttled: &mut bool,
-) {
-    let Some(client) = docker_client else {
-        return;
-    };
-    if !config.docker.auto_throttle {
-        return;
-    }
-
-    match pressure {
-        PressureLevel::Critical => {
-            // Continuous enforcement: re-scan every cycle to catch new containers
-            let names = client.container_names();
-            if !*throttled {
-                eprintln!("[guardiand] throttling non-essential docker containers (critical)");
-            }
-            docker::throttle::throttle_non_essential(
-                &names,
-                &config.docker.essential_containers,
-                0.5,
-            );
-            *throttled = true;
-        }
-        PressureLevel::Strained => {
-            // Soft throttle at strained: cap to 0.75 CPUs instead of 0.5
-            let names = client.container_names();
-            if !*throttled {
-                eprintln!("[guardiand] soft-throttling docker containers (strained)");
-            }
-            docker::throttle::throttle_non_essential(
-                &names,
-                &config.docker.essential_containers,
-                0.75,
-            );
-            *throttled = true;
-        }
-        PressureLevel::Clear if *throttled => {
-            eprintln!("[guardiand] removing docker throttles (clear)");
-            let names = client.container_names();
-            docker::throttle::unthrottle_all(&names);
-            *throttled = false;
-        }
-        _ => {}
     }
 }
 

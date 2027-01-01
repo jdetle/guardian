@@ -63,6 +63,13 @@ Guardian targets that gap: **it makes “how hard are we pushing this laptop?”
 5. **`preToolUse` / `subagentStart`** remain **allow** + advisory (by default). Opt in to **`[tool_gate] deny_subagents_on = "critical"`** to deny *new subagent spawns* under pressure — the one thing a prompt gate cannot stop mid-turn.
 6. Under load, the **daemon** enforces Docker throttling, fork guard, etc.
 
+Host readings run on the configured interval (two seconds by default). One background
+worker polls Docker and handles optional CPU limits. A stalled request can hold up Docker
+data, but the host sampler never waits for the socket or the CLI. Failed polls and readings
+older than three intervals mark Docker metrics unavailable. The worker retries automatically
+and skips CPU updates on a failed poll. Guardian never restarts Docker or its containers
+to recover from a socket timeout.
+
 ---
 
 ## Quick start
@@ -567,7 +574,7 @@ cat ~/.guardian/state.json | jq '{
 | **`disk`** | Home volume: **`available_gb`**, **`used_percent`**, and **`level`** (`clear` / `warn` / `critical` from `[disk]` in `config.toml`). **Disk can hit `critical` while `pressure` is only `strained`** — free space still matters for builds, indexers, and swap files. |
 | **`agents`** | Resident memory per coding agent, in MB: **`cursor_mb`**, **`claude_mb`** (desktop app + Claude Code CLI), **`codex_mb`**, and **`total_mb`**. Matched on executable path via `ps`; agents launched through a generic runtime (e.g. an npm install running as `node`) are not attributed. |
 | **`cursor`** | Aggregate Cursor **`resident_memory_megabytes`** (processes running from `Cursor.app`), **`process_count`**, and related diagnostics. |
-| **`docker`** | Running-container CPU/memory when Docker is available. |
+| **`docker`** | Running-container CPU and memory. Check `docker.available` before interpreting the numbers. A missing or expired reading differs from a successful count of zero. |
 | **`memory_breakdown`** | Physical memory by use, in GB, as Activity Monitor splits it: **`app_gb`**, **`wired_gb`**, **`compressed_gb`**, **`cached_gb`** (given back on demand) and **`free_gb`**. For reading; the level is not computed from it. (0.12+) |
 | **`swap`** | **`used_gb`** / **`total_gb`**, and **`in_mb_per_sec`** / **`out_mb_per_sec`**: how fast pages moved through swap since the previous sample. A full but idle swap is history; a busy one means the machine is paging now. (0.12+) |
 | **`top_apps`** | The eight apps holding the most resident memory, largest first: **`name`**, **`memory_mb`**, **`cpu_percent`** (100 = one core) and **`processes`**. Helper processes are counted with the app bundle they run from, so the sums overstate memory the helpers share. (0.12+) |

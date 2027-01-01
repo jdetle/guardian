@@ -567,6 +567,7 @@ struct SystemDashboard: View {
 
     private var dockerText: String {
         let d = state.docker
+        guard d.available else { return "Metrics unavailable" }
         guard d.runningContainers > 0 else { return "Nothing running" }
         let containers = d.runningContainers == 1 ? "1 container" : "\(d.runningContainers) containers"
         return "\(containers) · \(DashboardFormat.percent(d.totalCpuPercent)) CPU · \(DashboardFormat.megabytes(d.totalMemoryMb))"
