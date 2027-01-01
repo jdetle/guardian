@@ -536,7 +536,13 @@ impl Work {
         let open = || {
             fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log).map_err(|e| e.to_string())
         };
-        let mut child = Command::new("claude")
+        let scratch = crate::scratch::Scratch::new().ok();
+        let mut command = Command::new("claude");
+        command.env_remove("GUARDIAN_SCRATCH");
+        if let Some(dir) = &scratch {
+            command.env("GUARDIAN_SCRATCH",dir.path());
+        }
+        let mut child = command
             .args(["--print", "--worktree", name, "--permission-mode", "acceptEdits"])
             .arg("--max-budget-usd")
             .arg(cfg.max_usd_per_job.to_string())
@@ -574,6 +580,9 @@ impl Work {
         if let Some(awake) = &mut awake {
             let _ = awake.kill();
             let _ = awake.wait();
+        }
+        if let Some(dir) = scratch {
+            dir.finish(pid, ended.is_ok());
         }
         ended
     }

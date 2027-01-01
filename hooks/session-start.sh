@@ -176,6 +176,12 @@ case "$disk_level" in
         ;;
 esac
 
+if [ -n "${GUARDIAN_SCRATCH:-}" ]; then
+    context="$context Use the GUARDIAN_SCRATCH directory only for disposable intermediate files. Guardian cleans it after success. Keep deliverables, source, databases and reusable caches outside."
+else
+    context="$context For one-off commands use guardian disk scratch -- COMMAND and put only disposable files in GUARDIAN_SCRATCH. Successful runs clean that directory automatically."
+fi
+
 # Overrides in force, so a forgotten snooze or allow-once is never silent.
 snooze_left=$(guardian_snooze_remaining_secs)
 if [ "${snooze_left:-0}" -gt 0 ] 2>/dev/null; then

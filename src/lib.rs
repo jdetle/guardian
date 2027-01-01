@@ -12,6 +12,7 @@ mod history;
 mod hook_policy;
 mod s10_export;
 mod sampler;
+pub mod scratch;
 mod session_db;
 mod state;
 pub mod stats;

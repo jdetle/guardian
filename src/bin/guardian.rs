@@ -58,7 +58,7 @@ enum Commands {
     /// Find disk space to free: old build output, git worktrees and tool caches across
     /// all your git repositories. Also lists what is left in the temp folders, the space
     /// swap takes, and what changed since the last scan.
-    /// Listing is read-only; `clean` and `delete` remove things, and never temp files.
+    /// Listing is read-only. Use `scratch` for disposable output from a single command.
     /// Scans remember what they measured (~/.guardian/disk_index.json), so each one only
     /// measures what is new or has changed.
     Disk {
@@ -151,6 +151,12 @@ impl ScanArgs {
 
 #[derive(Subcommand)]
 enum DiskAction {
+    /// Run a noninteractive command with private $GUARDIAN_SCRATCH. Only use it
+    /// for disposable files. Success cleans the folder if idle, failure keeps it.
+    Scratch {
+        #[arg(required = true, last = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Bring the saved scan up to date and print one line. guardiand runs this in the
     /// background; it does nothing if another scan is already running. Exits with status 3
     /// when it ran out of time with places still to measure.
@@ -1425,6 +1431,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 } else {
                     print!("{}", report.render());
                 }
+                Ok(())
+            }
+            Some(DiskAction::Scratch { command }) => {
+                let code = guardian_daemon::scratch::run(&command)?;
+                if code != 0 { std::process::exit(code); }
                 Ok(())
             }
             Some(DiskAction::Refresh) => disk_refresh(&scan),
