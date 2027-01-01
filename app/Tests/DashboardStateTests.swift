@@ -21,6 +21,21 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertNil(feed.hasMore)
     }
 
+    func testUnusedThingsAreSuggestionsAndNothingElseIs() throws {
+        func target(_ kind: String) throws -> DiskTarget {
+            try JSONDecoder().decode(DiskTarget.self, from: Data("""
+            {"path":"/x","kind":"\(kind)","safety":"review","age_days":40,"note":"your call"}
+            """.utf8))
+        }
+        for kind in ["app", "appdata", "file"] {
+            XCTAssertTrue(try target(kind).isSuggestion, kind)
+            XCTAssertEqual(try target(kind).detailText, "no sign of use for 40 days; your call")
+        }
+        for kind in ["cache", "build", "worktree", "temp"] {
+            XCTAssertFalse(try target(kind).isSuggestion, kind)
+        }
+    }
+
     func testLargestFirstKeepsArrivalOrderForEqualSizes() {
         let rows: [(name: String, shown: UInt64, whole: UInt64)] = [
             ("small", 65, 65), ("big", 6000, 6000), ("tie-a", 3400, 10), ("tie-b", 3400, 10),

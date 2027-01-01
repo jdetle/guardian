@@ -252,6 +252,7 @@ struct DiskTarget: Codable, Sendable, Identifiable {
     var path: String = ""
     var displayPath: String = ""
     /// cache | build | worktree | temp (temp: `deletable` is always false; a forced delete removes it)
+    /// | app | appdata | file (never deleted by Guardian: see `isSuggestion`)
     var kind: String = "cache"
     var what: String = ""
     var cost: String = ""
@@ -308,6 +309,10 @@ struct DiskTarget: Codable, Sendable, Identifiable {
 
     var regenerates: Bool { safety == "regenerates" }
 
+    /// An unused app, its data or a large untouched file. Guardian deletes none of these,
+    /// even when forced, so they cannot be ticked.
+    var isSuggestion: Bool { ["app", "appdata", "file"].contains(kind) }
+
     /// Untouched for this long counts as old (OLD_DAYS in src/disk_targets.rs).
     static let oldDays = 14
 
@@ -352,6 +357,9 @@ struct DiskTarget: Codable, Sendable, Identifiable {
             case 1: return "nothing new for 1 day"
             default: return "nothing new for \(ageDays) days"
             }
+        }
+        if isSuggestion {
+            return ageDays == 1 ? "no sign of use for 1 day" : "no sign of use for \(ageDays) days"
         }
         switch ageDays {
         case 0: return "used today"
