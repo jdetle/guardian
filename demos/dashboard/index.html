@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Guardian · Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:13px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:#fafbfd;color:#172339}
+body.dark{background:#14181f;color:#eef3fb;color-scheme:dark}
+header{display:flex;align-items:center;gap:10px;border-bottom:1px solid #8191a542;padding:0 15px;height:44px}
+header span{opacity:.7;font-size:12px}
+button{font:inherit;color:inherit;cursor:pointer;border:1px solid #8799af60;background:transparent;padding:4px 10px;border-radius:6px}
+button:hover{background:#678fc31a}
+button:focus-visible{outline:2px solid #478eff;outline-offset:-2px}
+#state{margin-left:auto;font-variant-numeric:tabular-nums}
+main{overflow:auto;height:calc(100dvh - 44px)}
+#view{position:relative;overflow:hidden;margin:auto}
+img{display:block}
+#view button{position:absolute;border:none;border-radius:0}
+select{display:none;border:0;color:inherit;background:transparent;font:inherit;max-width:120px}
+@media(max-width:699px){select{display:block}#mode{display:none}header{gap:5px;padding:0 6px}}
+@media(max-width:440px){#state{font-size:0}strong{display:none}}
+</style>
+<header><strong>Guardian</strong><span id="mode">Local preview · Read only</span><select id="nav" aria-label="Section"><option value="system">System</option><option value="sessions">Sessions</option><option value="docker">Docker</option><option value="errors">Production Errors</option><option value="alerts">S10 Alerts</option><option value="settings">Settings</option></select><span id="state" role="status"></span>
+<button id="theme">Dark mode</button><button id="refresh">Refresh</button></header>
+<main><div id="view"></div></main>
+<script>
+const $ = id => document.getElementById(id)
+const view = $('view'), main = view.parentElement
+const options = {tab:'system',metric:'auto',flags:[],theme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}
+const labels = {'tab-errors':'Production Errors','tab-alerts':'S10 Alerts',storage:'Disk usage',week:'Today and the past week',activity:'Recent hook activity',details:'System details','memory-details':'Memory breakdown',limits:'Resource limits'}
+let pending = false, again = false, timer
+function choose(key) {
+  if(key.startsWith('tab-')) {options.tab=key.slice(4);main.scrollTop=0}
+  else if(key.startsWith('metric-')) options.metric=key.slice(7)
+  else if(options.flags.includes(key)) options.flags=options.flags.filter(f=>f!==key)
+  else options.flags.push(key)
+  load()
+}
+async function load() {
+  if(pending){again=true;return}
+  pending=true
+  $('state').textContent='Updating…'
+  const config={...options,width:main.clientWidth,height:main.clientHeight}
+  try {
+    const res=await fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)})
+    if(!res.ok) throw Error()
+    const {image,width,height,links}=await res.json()
+    const img=new Image(width)
+    if(height)img.height=height
+    img.alt='Guardian '+config.tab+' dashboard, rendered by the Mac app'
+    img.src='data:image/png;base64,'+image
+    await img.decode()
+    if(again)return
+    const end=links.details
+    $('nav').value=config.tab
+    const crop=config.width<700 && height ? (links['tab-system']?.[2]||155)+20 : 0
+    const scale=Math.min(1,config.width/(width-crop))
+    view.style.zoom=scale
+    img.style.marginLeft=-crop+'px'
+    view.style.width=(width-crop)+'px'
+    view.style.height=!height?"auto":(end?Math.min(height,Math.max(config.height,end[1]+end[3]+20)):height)+'px'
+    const controls=[]
+    for(const [key,[x,y,w,h]] of Object.entries(links).sort((a,b)=>a[1][1]-b[1][1]||a[1][0]-b[1][0])){
+      if(crop && x<crop)continue
+      const b=document.createElement('button')
+      b.title=labels[key]||key.replace(/^(tab|metric)-/,'').replaceAll('-',' ')
+      b.setAttribute('aria-label',b.title)
+      Object.assign(b.style,{left:(x-crop)+'px',top:y+'px',width:w+'px',height:(labels[key]&&key!=='storage'?Math.min(26,h):h)+'px'})
+      b.onclick=()=>choose(key)
+      controls.push(b)
+    }
+    view.replaceChildren(img,...controls)
+    document.body.classList.toggle('dark',config.theme==='dark')
+    $('theme').textContent=config.theme==='dark'?'Light mode':'Dark mode'
+    $('state').textContent=new Date().toLocaleTimeString()
+  } catch { $('state').textContent='Preview unavailable' }
+  finally {pending=false;if(again){again=false;load()}}
+}
+$('nav').onchange=()=>choose('tab-'+$('nav').value)
+$('theme').onclick=()=>{options.theme=options.theme==='dark'?'light':'dark';load()}
+$('refresh').onclick=load
+window.onresize=()=>{clearTimeout(timer);timer=setTimeout(load,250)}
+load()
+</script>
+</html>

@@ -11,6 +11,8 @@ import SwiftUI
 /// directory of the same files (a fixture). `--dark` and `--light` pick the appearance.
 @MainActor
 enum PanelSnapshot {
+    static var links: [String: [CGFloat]] = [:]
+    static let web = CommandLine.arguments.contains("--render-links")
     private static func value(after flag: String) -> String? {
         let args = CommandLine.arguments
         guard let index = args.firstIndex(of: flag), args.count > index + 1 else { return nil }
@@ -42,18 +44,21 @@ enum PanelSnapshot {
             return draw(MenuBarView().environmentObject(client), width: nil, to: panelPath)
         }
 
-        let metric = value(after: "--metric").flatMap(TrendMetric.init(rawValue:)) ?? .cpu
+        let metric = value(after: "--metric").flatMap(TrendMetric.init(rawValue:))
         let width = value(after: "--width").flatMap(Double.init) ?? 800
         guard let dashboardPath else { return false }
         if CommandLine.arguments.contains("--with-sidebar") {
             let height = value(after: "--height").flatMap(Double.init) ?? 760
-            let dashboard = ContentView()
+            let dashboard = ContentView(previewMetric: metric)
                 .frame(width: width, height: height)
                 .environmentObject(client)
             return draw(dashboard, width: width, to: dashboardPath)
         }
-        let dashboard = SystemDashboard(metric: metric)
-            .padding(20)
+        let dashboard = SystemDashboard(metric: metric, width: width - 32)
+            .padding(16)
+            .background(DashboardPalette.canvas)
+            .tint(DashboardPalette.series)
+            .buttonStyle(GuardianControlStyle())
             .environmentObject(client)
         return draw(dashboard, width: width, to: dashboardPath)
     }
@@ -81,10 +86,30 @@ enum PanelSnapshot {
         view.cacheDisplay(in: view.bounds, to: bitmap)
         guard let png = bitmap.representation(using: .png, properties: [:]) else { return false }
         do {
+            if let file = value(after: "--render-links") {
+                try JSONEncoder().encode(links).write(to: URL(fileURLWithPath: file))
+            }
             try png.write(to: URL(fileURLWithPath: path))
             return true
         } catch {
             return false
+        }
+    }
+}
+
+/// Only the local, read-only web preview records these navigation targets.
+/// Native layout supplies their positions even when the sidebar or text changes size.
+extension View {
+    @MainActor @ViewBuilder
+    func previewLink(_ action: String) -> some View {
+        if PanelSnapshot.web {
+            background(GeometryReader { geometry in
+                Color.clear.onChange(of: geometry.frame(in: .global), initial: true) { _, rect in
+                    PanelSnapshot.links[action] = [rect.minX, rect.minY, rect.width, rect.height]
+                }
+            })
+        } else {
+            self
         }
     }
 }

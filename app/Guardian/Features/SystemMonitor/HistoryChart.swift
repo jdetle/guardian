@@ -97,12 +97,12 @@ struct HistoryChart: View {
 
             if points.count > 2 {
                 chart
-                    .frame(height: 170)
+                    .frame(height: 132)
                 legend
             } else {
                 Text("Collecting samples…")
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 170)
+                    .frame(maxWidth: .infinity, minHeight: 132)
             }
         }
     }

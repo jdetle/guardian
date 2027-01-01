@@ -13,7 +13,7 @@ struct DashboardCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
             if let title {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
@@ -28,7 +28,7 @@ struct DashboardCard<Content: View>: View {
             }
             content
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .top) {
             Rectangle().fill(DashboardPalette.hairline).frame(height: 1)
@@ -56,6 +56,7 @@ struct StatusLabel: View {
 /// One headline reading: value, what it is measured against, where it sits relative to
 /// its limits, and how it has moved lately.
 struct VitalTile: View {
+    var compact = false
     let title: String
     let value: String
     let status: ReadingStatus
@@ -67,23 +68,27 @@ struct VitalTile: View {
     var limits: [Double] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 if status != .unknown {
-                    StatusLabel(status: status, text: statusText)
+                    if compact {
+                        Image(systemName: status.symbol).foregroundStyle(status.color)
+                    } else {
+                        StatusLabel(status: status, text: statusText)
+                    }
                 }
             }
             Text(value)
-                .font(.system(size: 26, weight: .medium).monospacedDigit())
+                .font(.system(size: compact ? 20 : 24, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(details, id: \.self) { line in
+                ForEach(compact ? [statusText] : details, id: \.self) { line in
                     Text(line)
                         .lineLimit(1)
                 }
@@ -95,11 +100,13 @@ struct VitalTile: View {
             Spacer(minLength: 0)
             Meter(fraction: fraction, color: status.color, limits: limits)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, compact ? 8 : 12)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DashboardPalette.card)
         .overlay { Rectangle().strokeBorder(DashboardPalette.hairline) }
         .accessibilityElement(children: .combine)
+        .help(details.joined(separator: " · "))
         .accessibilityLabel("\(title): \(value), \(statusText). \(details.joined(separator: ". "))")
     }
 }

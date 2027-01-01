@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    var previewMetric: TrendMetric?
     private enum Destination: String, Hashable {
         case system, sessions, docker, errors, alerts, settings
 
@@ -54,7 +55,7 @@ struct ContentView: View {
         } detail: {
             Group {
                 switch destination {
-                case .system: SystemView()
+                case .system: SystemView(metric: previewMetric)
                 case .sessions: SessionsView()
                 case .docker: DockerView()
                 case .errors: ProdErrorsView().environmentObject(ProdErrorsClient.shared)
@@ -95,6 +96,7 @@ struct ContentView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(destination == item ? DashboardPalette.series : Color.primary)
             .background(destination == item ? DashboardPalette.selection : .clear)
             .overlay(alignment: .leading) {
                 if destination == item {
@@ -106,5 +108,6 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(destination == item ? .isSelected : [])
         .keyboardShortcut(shortcut, modifiers: .command)
+        .previewLink("tab-" + item.rawValue)
     }
 }
