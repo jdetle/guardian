@@ -22,16 +22,24 @@ codex_emit_allow() {
 }
 
 codex_emit_allow_advisory() {
-    local text="$1"
+    local text="$1" visible="" sid
+    # Keep guidance available to the agent, but limit repeat UI warnings.
+    if [ -n "$PG_WARNING_LEVEL" ]; then
+        source "$SCRIPT_DIR/tool-gate-common.sh"
+        sid=$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null || true)
+        if guardian_advise_due "prompt-${GUARDIAN_HOOK_FORMAT}-$sid" "$PG_WARNING_LEVEL"; then
+            visible="$text"
+        fi
+    fi
     jq -n \
-        --arg ctx "$text" \
+        --arg ctx "$text" --arg visible "$visible" \
         '{
             continue: true,
             hookSpecificOutput: {
                 hookEventName: "UserPromptSubmit",
                 additionalContext: $ctx
             }
-        }'
+        } + (if $visible == "" then {} else {systemMessage: $visible} end)'
 }
 
 codex_emit_block() {

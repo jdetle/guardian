@@ -6,7 +6,13 @@ changed Codex hooks in `/hooks` or Settings → Hooks and open fresh sessions.
 Use `guardian hooks status` to check installation and recent tool events.
 An event confirms that the adapter ran. It cannot verify a client's response.
 
-Start with `guardian budget --profile advisory`. Run ordinary reads and targeted
+For warnings only, run `guardian blocking off` and `guardian budget --profile advisory`.
+Claude Code and Codex show resource advice in the UI and pass it to the agent.
+Repeated prompt warnings stay quiet for ten minutes per session unless pressure
+worsens. Tool warnings have a separate cooldown. Normal permission checks and
+the separate cloud spending guard still apply.
+
+Run ordinary reads and targeted
 tests in each client. Check `guardian budget` or the System tab for activity.
 Select `guardian budget --profile balanced` for two shared heavy slots or
 `guardian budget --profile responsive` for one slot and earlier intervention.

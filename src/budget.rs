@@ -625,7 +625,7 @@ fn reply(client: &str, deny: bool, msg: &str) -> String {
             "permissionDecisionReason": msg
         }})
     } else if !msg.is_empty() {
-        json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}})
+        json!({"systemMessage": msg, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}})
     } else {
         return String::new();
     };

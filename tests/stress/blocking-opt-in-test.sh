@@ -104,13 +104,26 @@ for pressure in strained critical; do
     for agent in claude codex; do
         hook "$agent/user-prompt-submit.sh" "{\"session_id\":\"a-$agent\",\"prompt\":\"$HEAVY\"}"
         check "$agent prompt, strictest settings, $pressure load: sent with a warning" "0|warn" "$HOOK_RC|$(prompt_verdict "$HOOK_OUT")"
+        check "$agent shows pressure in the UI" "$(prompt_text "$HOOK_OUT")" "$(jq -r .systemMessage <<<"$HOOK_OUT")"
+        hook "$agent/user-prompt-submit.sh" "{\"session_id\":\"a-$agent\",\"prompt\":\"$HEAVY\"}"
+        check "$agent keeps guidance without repeating the UI warning" "warn|null" "$(prompt_verdict "$HOOK_OUT")|$(jq -r .systemMessage <<<"$HOOK_OUT")"
         for tool in Agent Task spawn_agent; do
             hook "$agent/pre-tool-use.sh" "{\"session_id\":\"t-$agent-$tool-$pressure\",\"tool_name\":\"$tool\"}"
+            check "$agent shows tool pressure in the UI" "$(prompt_text "$HOOK_OUT")" "$(jq -r .systemMessage <<<"$HOOK_OUT")"
             check "$agent $tool, deny configured, $pressure load: allowed with a warning, no decision" "warn" "$(tool_verdict "$HOOK_OUT")"
         done
     done
     hook pre-tool-use.sh '{"tool_name":"Task"}'
     check "Cursor Task, deny configured, $pressure load: allowed with a warning" "allow|warn" "$(printf '%s' "$HOOK_OUT" | jq -r '.permission')|$(tool_verdict "$HOOK_OUT")"
+done
+
+# Escalation should break through the same session's cooldown.
+for agent in claude codex; do
+    setup strained "$STRICT"
+    hook "$agent/user-prompt-submit.sh" '{"session_id":"rising","prompt":"run all tests"}'
+    jq '.pressure = "critical"' "$G/state.json" > "$G/new.json" && mv "$G/new.json" "$G/state.json"
+    hook "$agent/user-prompt-submit.sh" '{"session_id":"rising","prompt":"run all tests"}'
+    contains "$agent shows escalation immediately" "critical" "$(jq -r .systemMessage <<<"$HOOK_OUT")"
 done
 
 setup critical "$STRICT"

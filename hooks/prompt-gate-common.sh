@@ -55,6 +55,7 @@ guardian_prompt_gate_eval() {
     local input="$1"
     PG_OUTCOME="pass"
     PG_MESSAGE=""
+    PG_WARNING_LEVEL=""
 
     if guardian_snooze_active; then
         return 0
@@ -195,6 +196,7 @@ guardian_prompt_gate_eval() {
         PG_OUTCOME="block"
         PG_MESSAGE="$msg"
     elif [ -n "$would_block" ]; then
+        PG_WARNING_LEVEL="$pressure"
         local warning
         guardian_log_gate_event prompt_warned "$pressure" "$would_block"
         if [ "$would_block" = "session_budget" ]; then
@@ -215,6 +217,7 @@ guardian_prompt_gate_eval() {
         PG_OUTCOME="pass_msg"
         PG_MESSAGE="$attach_notes$advisory"
         if [ -n "$advisory" ]; then
+            PG_WARNING_LEVEL="$pressure"
             guardian_log_gate_event prompt_warned "$pressure" pressure
         fi
     fi

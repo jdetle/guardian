@@ -65,6 +65,7 @@ case "$TG_OUTCOME" in
         if guardian_advise_due "$session_id" "$TG_PRESSURE"; then
             json_output "$(jq -n --arg ctx "$TG_MESSAGE" \
                 '{
+                    systemMessage: $ctx,
                     hookSpecificOutput: {
                         hookEventName: "PreToolUse",
                         additionalContext: $ctx
